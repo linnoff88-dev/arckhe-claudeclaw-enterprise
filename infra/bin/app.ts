@@ -37,13 +37,22 @@ const dynamo = new DynamoStack(app, `${stackPrefix}-Dynamo`, {
   dataKey: storage.dataKey,
 });
 
-// IAM depends on storage + secrets + dynamo for least-privilege grants (session 2 wires these)
-const iam = new IamStack(app, `${stackPrefix}-Iam`, baseProps);
+// IAM with least-privilege grants from storage, secrets, and dynamo
+const iam = new IamStack(app, `${stackPrefix}-Iam`, {
+  ...baseProps,
+  storage,
+  secrets,
+  dynamo,
+});
 
-// Compute depends on network (and on iam, storage, dynamo for service role permissions in session 2)
+// Compute consumes network (VPC + SGs), iam (task role), secrets (for env injection)
 const compute = new ComputeStack(app, `${stackPrefix}-Compute`, {
   ...baseProps,
   vpc: network.vpc,
+  albSecurityGroup: network.albSecurityGroup,
+  fargateSecurityGroup: network.fargateSecurityGroup,
+  taskRole: iam.taskRole,
+  secrets,
 });
 
 // Observability depends on storage logsKey
@@ -55,11 +64,13 @@ const observability = new ObservabilityStack(app, `${stackPrefix}-Observability`
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 secrets.addDependency(storage);
 dynamo.addDependency(storage);
+iam.addDependency(storage);
+iam.addDependency(secrets);
+iam.addDependency(dynamo);
 compute.addDependency(network);
+compute.addDependency(iam);
 observability.addDependency(storage);
 
-// Reference unused for now; locked in session 2 when IAM grants resources
-void iam;
 void guardrails;
 void compute;
 void observability;

@@ -7,24 +7,30 @@ import {
   SecurityGroup,
   Peer,
   Port,
+  InterfaceVpcEndpoint,
+  InterfaceVpcEndpointAwsService,
+  GatewayVpcEndpoint,
+  GatewayVpcEndpointAwsService,
 } from 'aws-cdk-lib/aws-ec2';
 import { TIER_DEFAULTS, TAGS } from './constants.js';
 import type { BaseStackProps, NetworkOutputs } from './interfaces.js';
 
 /**
- * VPC, subnets, NAT, security groups.
+ * VPC, subnets, NAT, security groups, VPC endpoints.
  *
- * Session 1: core VPC structure only. VPC endpoints (Bedrock, S3, DDB,
- * Secrets, SQS/SNS, ECR, Logs) are added in session 2 when we wire the
- * Fargate task to actually call AWS services privately.
- *
- * Per the post-Codex review: 2 NATs across 2 AZs, not 1.
+ * Per Codex review:
+ *   - 2 NATs across 2 AZs (not 1)
+ *   - Full interface-endpoint coverage so private Fargate tasks can call
+ *     every AWS service without traversing the public internet
+ *   - Gateway endpoints (free) for S3 and DynamoDB
+ *   - Conditional endpoints at tier 2: bedrock-agent-runtime, Athena, Glue
  */
 export class NetworkStack extends Stack implements NetworkOutputs {
   public readonly vpc: Vpc;
   public readonly albSecurityGroup: SecurityGroup;
   public readonly fargateSecurityGroup: SecurityGroup;
   public readonly endpointsSecurityGroup: SecurityGroup;
+  public readonly endpoints: { [name: string]: InterfaceVpcEndpoint | GatewayVpcEndpoint } = {};
 
   constructor(scope: Construct, id: string, props: BaseStackProps) {
     super(scope, id, props);
@@ -35,16 +41,8 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       maxAzs: 2,
       natGateways: TIER_DEFAULTS.natGatewayCount,
       subnetConfiguration: [
-        {
-          name: 'public',
-          subnetType: SubnetType.PUBLIC,
-          cidrMask: 24,
-        },
-        {
-          name: 'private',
-          subnetType: SubnetType.PRIVATE_WITH_EGRESS,
-          cidrMask: 24,
-        },
+        { name: 'public', subnetType: SubnetType.PUBLIC, cidrMask: 24 },
+        { name: 'private', subnetType: SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 24 },
       ],
     });
 
@@ -66,8 +64,6 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       Port.tcp(3000),
       'ALB to Fargate',
     );
-
-    // ALB → Fargate egress
     this.albSecurityGroup.addEgressRule(
       this.fargateSecurityGroup,
       Port.tcp(3000),
@@ -84,5 +80,54 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       Port.tcp(443),
       'Fargate to VPC endpoints',
     );
+
+    // ── Gateway endpoints (free, no hourly charge) ─────────────────
+    this.endpoints.s3 = this.vpc.addGatewayEndpoint('S3Gateway', {
+      service: GatewayVpcEndpointAwsService.S3,
+    });
+    this.endpoints.dynamodb = this.vpc.addGatewayEndpoint('DynamoDbGateway', {
+      service: GatewayVpcEndpointAwsService.DYNAMODB,
+    });
+
+    // ── Interface endpoints (priced per AZ-hour + per-GB) ──────────
+    const ifaceCommon = {
+      securityGroups: [this.endpointsSecurityGroup],
+      subnets: { subnetType: SubnetType.PRIVATE_WITH_EGRESS },
+      privateDnsEnabled: true,
+    };
+
+    const addIface = (
+      logicalId: string,
+      service: InterfaceVpcEndpointAwsService,
+      key: string,
+    ): void => {
+      this.endpoints[key] = new InterfaceVpcEndpoint(this, logicalId, {
+        vpc: this.vpc,
+        service,
+        ...ifaceCommon,
+      });
+    };
+
+    // Always-on interface endpoints
+    addIface('BedrockRuntimeEndpoint', InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME, 'bedrockRuntime');
+    addIface('SecretsManagerEndpoint', InterfaceVpcEndpointAwsService.SECRETS_MANAGER, 'secrets');
+    addIface('EcrApiEndpoint', InterfaceVpcEndpointAwsService.ECR, 'ecrApi');
+    addIface('EcrDkrEndpoint', InterfaceVpcEndpointAwsService.ECR_DOCKER, 'ecrDkr');
+    addIface('CloudWatchLogsEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS, 'cwLogs');
+    addIface('CloudWatchEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH, 'cw');
+    addIface('SnsEndpoint', InterfaceVpcEndpointAwsService.SNS, 'sns');
+    addIface('SqsEndpoint', InterfaceVpcEndpointAwsService.SQS, 'sqs');
+    addIface('StsEndpoint', InterfaceVpcEndpointAwsService.STS, 'sts');
+
+    // Tier 2: Bedrock Agent Runtime (for Bedrock KB retrieve), Athena, Glue
+    if (props.tier >= 2) {
+      addIface(
+        'BedrockAgentRuntimeEndpoint',
+        InterfaceVpcEndpointAwsService.BEDROCK_AGENT_RUNTIME,
+        'bedrockAgentRuntime',
+      );
+      addIface('AthenaEndpoint', InterfaceVpcEndpointAwsService.ATHENA, 'athena');
+      addIface('GlueEndpoint', InterfaceVpcEndpointAwsService.GLUE, 'glue');
+    }
   }
 }

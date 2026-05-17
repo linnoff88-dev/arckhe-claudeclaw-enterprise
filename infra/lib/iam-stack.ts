@@ -2,75 +2,234 @@ import { Stack } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { Role, ServicePrincipal, PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';
 import { TAGS } from './constants.js';
-import type { BaseStackProps, IamOutputs } from './interfaces.js';
+import type {
+  BaseStackProps,
+  IamOutputs,
+  StorageOutputs,
+  SecretsOutputs,
+  DynamoOutputs,
+} from './interfaces.js';
+
+export interface IamStackProps extends BaseStackProps {
+  storage: StorageOutputs;
+  secrets: SecretsOutputs;
+  dynamo: DynamoOutputs;
+}
 
 /**
  * IAM roles for the Fargate task.
  *
- * Session 1: shape only. Full least-privilege policies derived from each
- * stack's resources are added in session 2 by importing the resource ARNs
- * and granting per-action access. For now we have placeholder roles with
- * the right principals and trust relationships.
+ * Grants are expressed exclusively as PolicyStatements on the task role,
+ * never as `.grantX(role)` calls into resources owned by other stacks.
+ * The bidirectional grants would create circular cross-stack dependencies.
+ * KMS, S3, Secrets, and DDB rely on their default account-root key/resource
+ * policies to permit IAM-based access in conjunction with our role policy.
  */
-export interface IamStackProps extends BaseStackProps {
-  // Future: storage, secrets, dynamo, guardrails refs for least-privilege grants
-}
-
 export class IamStack extends Stack implements IamOutputs {
   public readonly taskRole: Role;
-  public readonly taskExecutionRole: Role;
 
   constructor(scope: Construct, id: string, props: IamStackProps) {
     super(scope, id, props);
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
-    // Task execution role: pulls image from ECR, writes logs, reads secrets.
-    // ECS uses this role on behalf of the task to bootstrap.
-    this.taskExecutionRole = new Role(this, 'TaskExecutionRole', {
-      assumedBy: new ServicePrincipal('ecs-tasks.amazonaws.com'),
-      description: 'ECS task execution role for ClaudeClaw orchestrator',
-    });
+    const secretArns = [
+      props.secrets.slackSecret.secretArn,
+      props.secrets.telegramSecret.secretArn,
+      props.secrets.dashboardSecret.secretArn,
+      props.secrets.dbEncryptionSecret.secretArn,
+      props.secrets.bedrockGuardrailsSecret.secretArn,
+    ];
+    const tableArns = [
+      props.dynamo.sessionsTable.tableArn,
+      props.dynamo.hiveMindTable.tableArn,
+      props.dynamo.auditLogTable.tableArn,
+      props.dynamo.chatConfigTable.tableArn,
+      props.dynamo.tokenUsageTable.tableArn,
+      props.dynamo.memoriesTable.tableArn,
+      props.dynamo.consolidationsTable.tableArn,
+      props.dynamo.agentFileHistoryTable.tableArn,
+      props.dynamo.missionTasksTable.tableArn,
+      props.dynamo.scheduledTasksTable.tableArn,
+      props.dynamo.killSwitchesTable.tableArn,
+      props.dynamo.interAgentTasksTable.tableArn,
+      props.dynamo.compactionEventsTable.tableArn,
+      props.dynamo.queueLeaseTable.tableArn,
+    ];
+    const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
+    const bucketArns = [
+      props.storage.configBucket.bucketArn,
+      props.storage.rawBucket.bucketArn,
+      props.storage.curatedBucket.bucketArn,
+      props.storage.vectorsStagingBucket.bucketArn,
+    ];
+    const bucketObjectArns = bucketArns.map((arn) => `${arn}/*`);
+    const kmsKeyArns = [
+      props.storage.dataKey.keyArn,
+      props.storage.curatedKey.keyArn,
+    ];
 
-    // Minimum permissions for the execution role. Real ECR and Logs ARNs
-    // are wired in session 2 once ComputeStack + ObservabilityStack exist.
-    this.taskExecutionRole.addToPolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ['ecr:GetAuthorizationToken'],
-        resources: ['*'],
-      }),
-    );
-
-    // Task role: the application's runtime identity. Calls Bedrock,
-    // reads/writes DDB and S3, reads Secrets Manager.
+    // ─── Task role (application runtime) ────────────────────────
     this.taskRole = new Role(this, 'TaskRole', {
       assumedBy: new ServicePrincipal('ecs-tasks.amazonaws.com'),
       description: 'Application runtime role for ClaudeClaw orchestrator',
     });
-    // Bedrock invoke permissions. We scope to claude foundation models
-    // across the cross-region inference profile destination regions.
-    // Tightened in session 2 with explicit profile destination region lookup.
+
+    // Bedrock model invoke + Guardrails + cross-region inference profiles.
+    // Codex #3: must cover source region foundation model + every
+    // destination region the profile fans out to.
     this.taskRole.addToPolicy(
       new PolicyStatement({
+        sid: 'BedrockInvoke',
         effect: Effect.ALLOW,
         actions: [
           'bedrock:InvokeModel',
           'bedrock:InvokeModelWithResponseStream',
+          'bedrock:Converse',
+          'bedrock:ConverseStream',
           'bedrock:ApplyGuardrail',
         ],
         resources: [
           `arn:aws:bedrock:${this.region}::foundation-model/anthropic.claude-*`,
+          `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-*`,
-          `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-*`,
-          `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
+          `arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-*`,
+          `arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
+          `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
         ],
       }),
     );
-    // CloudWatch metric put (scoped to CCE namespace only)
     this.taskRole.addToPolicy(
       new PolicyStatement({
+        sid: 'BedrockListing',
+        effect: Effect.ALLOW,
+        actions: [
+          'bedrock:ListFoundationModels',
+          'bedrock:ListInferenceProfiles',
+          'bedrock:GetFoundationModel',
+          'bedrock:GetInferenceProfile',
+        ],
+        resources: ['*'],
+      }),
+    );
+    if (props.tier >= 2) {
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'BedrockKbRetrieve',
+          effect: Effect.ALLOW,
+          actions: ['bedrock:Retrieve', 'bedrock:RetrieveAndGenerate'],
+          resources: [`arn:aws:bedrock:${this.region}:${this.account}:knowledge-base/*`],
+        }),
+      );
+    }
+
+    // S3 read/write per bucket
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'S3List',
+        effect: Effect.ALLOW,
+        actions: ['s3:ListBucket'],
+        resources: bucketArns,
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'S3ConfigRead',
+        effect: Effect.ALLOW,
+        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        resources: [`${props.storage.configBucket.bucketArn}/*`],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'S3DataReadWrite',
+        effect: Effect.ALLOW,
+        actions: [
+          's3:GetObject',
+          's3:PutObject',
+          's3:DeleteObject',
+          's3:GetObjectVersion',
+        ],
+        resources: [
+          `${props.storage.rawBucket.bucketArn}/*`,
+          `${props.storage.curatedBucket.bucketArn}/*`,
+          `${props.storage.vectorsStagingBucket.bucketArn}/*`,
+        ],
+      }),
+    );
+
+    // KMS encrypt+decrypt on data and curated CMKs.
+    // The default CMK key policy allows account-root principals with
+    // matching IAM permissions; our role policy here is enough.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'KmsDataOps',
+        effect: Effect.ALLOW,
+        actions: [
+          'kms:Decrypt',
+          'kms:Encrypt',
+          'kms:GenerateDataKey',
+          'kms:DescribeKey',
+        ],
+        resources: kmsKeyArns,
+      }),
+    );
+
+    // DynamoDB read/write per table
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'DdbRW',
+        effect: Effect.ALLOW,
+        actions: [
+          'dynamodb:GetItem',
+          'dynamodb:BatchGetItem',
+          'dynamodb:Query',
+          'dynamodb:Scan',
+          'dynamodb:PutItem',
+          'dynamodb:UpdateItem',
+          'dynamodb:DeleteItem',
+          'dynamodb:BatchWriteItem',
+          'dynamodb:TransactWriteItems',
+          'dynamodb:TransactGetItems',
+          'dynamodb:ConditionCheckItem',
+        ],
+        resources: tableArnsWithIndexes,
+      }),
+    );
+
+    // Audit log: append-only. Deny delete/update on the audit table.
+    // Codex #40: audit retention is not audit immutability without this.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'AuditAppendOnly',
+        effect: Effect.DENY,
+        actions: [
+          'dynamodb:DeleteItem',
+          'dynamodb:DeleteTable',
+          'dynamodb:UpdateItem',
+        ],
+        resources: [
+          props.dynamo.auditLogTable.tableArn,
+          `${props.dynamo.auditLogTable.tableArn}/index/*`,
+        ],
+      }),
+    );
+
+    // Secrets read at runtime
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SecretsRead',
+        effect: Effect.ALLOW,
+        actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+        resources: secretArns,
+      }),
+    );
+
+    // CloudWatch metric publishing in our namespace only
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'CloudWatchMetrics',
         effect: Effect.ALLOW,
         actions: ['cloudwatch:PutMetricData'],
         resources: ['*'],
@@ -79,5 +238,62 @@ export class IamStack extends Stack implements IamOutputs {
         },
       }),
     );
+
+    // SNS publish for ops alerts + config invalidation fanout
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SnsPublish',
+        effect: Effect.ALLOW,
+        actions: ['sns:Publish', 'sns:Subscribe', 'sns:Unsubscribe'],
+        resources: [`arn:aws:sns:${this.region}:${this.account}:claudeclaw-*`],
+      }),
+    );
+
+    // SQS for config invalidation + ingest
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SqsQueueOps',
+        effect: Effect.ALLOW,
+        actions: [
+          'sqs:ReceiveMessage',
+          'sqs:DeleteMessage',
+          'sqs:GetQueueAttributes',
+          'sqs:GetQueueUrl',
+          'sqs:SendMessage',
+          'sqs:CreateQueue',
+          'sqs:DeleteQueue',
+        ],
+        resources: [`arn:aws:sqs:${this.region}:${this.account}:claudeclaw-*`],
+      }),
+    );
+
+    // Tier 2: Athena + Glue catalog reads
+    if (props.tier >= 2) {
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'AthenaTier2',
+          effect: Effect.ALLOW,
+          actions: [
+            'athena:StartQueryExecution',
+            'athena:GetQueryExecution',
+            'athena:GetQueryResults',
+            'athena:StopQueryExecution',
+          ],
+          resources: [`arn:aws:athena:${this.region}:${this.account}:workgroup/claudeclaw`],
+        }),
+      );
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'GlueTier2',
+          effect: Effect.ALLOW,
+          actions: ['glue:GetTable', 'glue:GetDatabase', 'glue:GetPartitions'],
+          resources: [
+            `arn:aws:glue:${this.region}:${this.account}:catalog`,
+            `arn:aws:glue:${this.region}:${this.account}:database/claudeclaw_*`,
+            `arn:aws:glue:${this.region}:${this.account}:table/claudeclaw_*/*`,
+          ],
+        }),
+      );
+    }
   }
 }

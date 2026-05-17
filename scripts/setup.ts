@@ -4,26 +4,25 @@
  * Twelve-question interactive setup. Each question must enable the next.
  * Hard gates exit non-zero so CI can detect a broken bootstrap.
  *
- * Session 1 scope: Q1 through Q4 are fully implemented.
- *   Q1 AWS credentials check (passive, hard gate)
- *   Q2 AWS region confirmation
- *   Q3 Bedrock model access verification (real InvokeModel call)
- *   Q4 Docker daemon check (hard gate)
- *
- * Q5-Q12 are stubbed out and will land in session 2 alongside the
- * deploy script.
+ *   Q1  AWS credentials check (passive, hard gate)
+ *   Q2  AWS region confirmation
+ *   Q3  Bedrock model access verification (real InvokeModel call)
+ *   Q4  Docker daemon check (hard gate)
+ *   Q5  ECR repository name
+ *   Q6  CDK stack name + deployment tier
+ *   Q7  Slack bot token + signing secret (optional)
+ *   Q8  Telegram bot token (optional, but at least one of Slack/Telegram required)
+ *   Q9  Dashboard token + optional PIN + kill phrase
+ *   Q10 S3 deployment manifest bucket
+ *   Q11 Config directory
+ *   Q12 Write .env and claudeclaw.config.yaml
  */
 
-import { writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync, existsSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dirname } from 'node:path';
-import {
-  ask,
-  confirm,
-  spinner,
-  closePrompt,
-} from './lib/prompt.js';
+import { homedir } from 'node:os';
+import { ask, confirm, spinner, closePrompt } from './lib/prompt.js';
 import { bold, cyan, dim, fail, gray, info, ok, red, section, warn, yellow } from './lib/ansi.js';
 import {
   getCallerIdentity,
@@ -32,20 +31,39 @@ import {
   classifyBedrockError,
 } from './lib/aws-checks.js';
 import { checkDocker } from './lib/docker-check.js';
+import { validateSlackToken, validateSlackSigningSecret } from './lib/slack-check.js';
+import { validateTelegramToken } from './lib/telegram-check.js';
+import { generateHexToken, generateKillPhrase, hashPin } from './lib/crypto.js';
+import { renderConfigYaml, type ClaudeClawConfig } from './lib/config-yaml.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = dirname(dirname(__filename));
 const envPath = join(repoRoot, '.env');
+const configYamlPath = join(repoRoot, 'claudeclaw.config.yaml');
 
 interface SetupState {
   awsAccountId?: string;
   awsRegion?: string;
   callerArn?: string;
-  bedrockHaikuModel?: string;
-  bedrockSonnetModel?: string;
   bedrockOpusModel?: string;
+  bedrockSonnetModel?: string;
+  bedrockHaikuModel?: string;
   dockerVersion?: string;
-  // Q5-Q12 fields land in session 2
+  ecrRepoName?: string;
+  cdkStackName?: string;
+  deployTier?: 0 | 1 | 2;
+  slackBotToken?: string;
+  slackSigningSecret?: string;
+  slackTeam?: string;
+  telegramTokensJson?: string;
+  telegramBotUsername?: string;
+  dashboardToken?: string;
+  securityPinHash?: string;
+  emergencyKillPhrase?: string;
+  manifestBucket?: string;
+  configDir?: string;
+  appEncryptionKey?: string;
+  telegramWebhookSecret?: string;
 }
 
 const banner = `
@@ -61,9 +79,9 @@ async function main(): Promise<void> {
 
   if (existsSync(envPath)) {
     // eslint-disable-next-line no-console
-    console.log(warn(`Found existing .env at ${envPath}`));
-    const overwrite = await confirm('Continue setup and merge into existing .env?', true);
-    if (!overwrite) {
+    console.log(warn(`Found existing .env at ${dim(envPath)}`));
+    const cont = await confirm('Continue setup and merge into existing .env?', true);
+    if (!cont) {
       // eslint-disable-next-line no-console
       console.log(info('Setup cancelled. No changes made.'));
       closePrompt();
@@ -71,223 +89,531 @@ async function main(): Promise<void> {
     }
   }
 
-  const state: SetupState = {};
+  const state: SetupState = loadStateFromEnv();
 
-  // Q1 ─ AWS credentials ────────────────────────────────────────────
-  section('Q1 / 12 · AWS credentials');
-  {
-    const stop = spinner('detecting AWS identity');
-    try {
-      const probeRegion = process.env.AWS_REGION ?? 'us-east-1';
-      const identity = await getCallerIdentity(probeRegion);
-      stop(
-        ok(
-          `account ${bold(identity.account)} · ${dim(identity.arn)}`,
-        ),
-      );
-      state.awsAccountId = identity.account;
-      state.callerArn = identity.arn;
-      if (identity.arn.endsWith(':root')) {
-        // eslint-disable-next-line no-console
-        console.log(
-          warn(
-            'You are using the AWS root account. Consider creating an IAM user with AdministratorAccess for this deployment.',
-          ),
-        );
-      }
-    } catch (err) {
-      stop(fail('AWS credentials not configured or invalid'));
-      const e = err as { message?: string };
-      // eslint-disable-next-line no-console
-      console.log(dim(`  ${e.message ?? String(err)}`));
-      // eslint-disable-next-line no-console
-      console.log(
-        info(
-          'Fix: run `aws configure` to set credentials, or set AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY + AWS_DEFAULT_REGION.',
-        ),
-      );
-      closePrompt();
-      process.exit(1);
-    }
-  }
+  await q1AwsCreds(state);
+  await q2Region(state);
+  await q3BedrockAccess(state);
+  await q4Docker(state);
+  await q5EcrRepo(state);
+  await q6StackAndTier(state);
+  await q7Slack(state);
+  await q8Telegram(state);
+  await ensureAtLeastOneSurface(state);
+  await q9Dashboard(state);
+  await q10ManifestBucket(state);
+  await q11ConfigDir(state);
+  await q12WriteArtifacts(state);
 
-  // Q2 ─ AWS region ─────────────────────────────────────────────────
-  section('Q2 / 12 · AWS region');
-  {
-    const detected = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? 'us-east-1';
-    const region = await ask('Region for ClaudeClaw Enterprise?', detected);
-    if (!/^[a-z]{2}-[a-z]+-\d$/.test(region)) {
-      // eslint-disable-next-line no-console
-      console.log(fail(`'${region}' does not look like a valid AWS region.`));
-      closePrompt();
-      process.exit(1);
-    }
-    state.awsRegion = region;
-    const supported = ['us-east-1', 'us-west-2', 'eu-west-1', 'eu-central-1', 'ap-northeast-1'];
-    if (!supported.includes(region)) {
-      // eslint-disable-next-line no-console
-      console.log(
-        warn(
-          `Bedrock coverage outside ${supported.join(', ')} is sparser. Verify model availability before proceeding.`,
-        ),
-      );
-    } else {
-      // eslint-disable-next-line no-console
-      console.log(ok(`region ${bold(region)}`));
-    }
-  }
-
-  // Q3 ─ Bedrock model access ───────────────────────────────────────
-  section('Q3 / 12 · Bedrock model access');
-  {
-    const region = state.awsRegion!;
-    const listStop = spinner(`listing Claude inference profiles in ${region}`);
-    let profiles;
-    try {
-      profiles = await listClaudeInferenceProfiles(region);
-    } catch (err) {
-      listStop(fail('failed to list inference profiles'));
-      const cls = classifyBedrockError(err);
-      // eslint-disable-next-line no-console
-      console.log(dim(`  ${cls.code}: ${cls.raw}`));
-      // eslint-disable-next-line no-console
-      console.log(info(`Fix: ${cls.remedy}`));
-      closePrompt();
-      process.exit(1);
-    }
-    listStop(ok(`found ${profiles.all.length} Claude inference profile(s)`));
-
-    if (!profiles.haiku) {
-      // eslint-disable-next-line no-console
-      console.log(fail('No Claude Haiku profile found in this region.'));
-      // eslint-disable-next-line no-console
-      console.log(
-        info('Enable Anthropic model access in the Bedrock console for this region: ') +
-          cyan('https://console.aws.amazon.com/bedrock/home#/modelaccess'),
-      );
-      closePrompt();
-      process.exit(1);
-    }
-
-    const haikuId =
-      profiles.haiku.inferenceProfileId ?? profiles.haiku.inferenceProfileArn ?? '';
-    if (!haikuId) {
-      // eslint-disable-next-line no-console
-      console.log(fail('Haiku profile has no usable identifier.'));
-      closePrompt();
-      process.exit(1);
-    }
-
-    const pingStop = spinner(
-      `invoking ${profiles.haiku.inferenceProfileName} to confirm model access`,
-    );
-    try {
-      const { outputText, latencyMs } = await pingBedrockModel(region, haikuId);
-      pingStop(
-        ok(
-          `model access confirmed · ${dim(`${latencyMs}ms · "${outputText.slice(0, 40)}"`)}`,
-        ),
-      );
-    } catch (err) {
-      pingStop(fail('InvokeModel failed'));
-      const cls = classifyBedrockError(err);
-      // eslint-disable-next-line no-console
-      console.log(dim(`  ${cls.code}: ${cls.raw}`));
-      // eslint-disable-next-line no-console
-      console.log(info(`Fix: ${cls.remedy}`));
-      closePrompt();
-      process.exit(1);
-    }
-
-    state.bedrockHaikuModel = haikuId;
-    state.bedrockSonnetModel =
-      profiles.sonnet?.inferenceProfileId ?? profiles.sonnet?.inferenceProfileArn;
-    state.bedrockOpusModel =
-      profiles.opus?.inferenceProfileId ?? profiles.opus?.inferenceProfileArn;
-
-    const lines = [
-      profiles.opus
-        ? ok(`Opus  · ${profiles.opus.inferenceProfileName}`)
-        : warn('Opus  · not available (request model access)'),
-      profiles.sonnet
-        ? ok(`Sonnet · ${profiles.sonnet.inferenceProfileName}`)
-        : warn('Sonnet · not available (request model access)'),
-      ok(`Haiku · ${profiles.haiku.inferenceProfileName}`),
-    ];
-    lines.forEach((l) => {
-      // eslint-disable-next-line no-console
-      console.log('  ' + l);
-    });
-  }
-
-  // Q4 ─ Docker daemon ──────────────────────────────────────────────
-  section('Q4 / 12 · Docker');
-  {
-    const stop = spinner('checking docker daemon');
-    const status = await checkDocker();
-    if (!status.installed) {
-      stop(fail('docker binary not found'));
-      // eslint-disable-next-line no-console
-      console.log(info('Install Docker Desktop: https://docs.docker.com/get-docker/'));
-      closePrompt();
-      process.exit(1);
-    }
-    if (!status.running) {
-      stop(fail('docker installed but daemon not running'));
-      // eslint-disable-next-line no-console
-      console.log(dim(`  ${status.error ?? ''}`));
-      // eslint-disable-next-line no-console
-      console.log(info('Start Docker Desktop (or the daemon) and re-run setup.'));
-      closePrompt();
-      process.exit(1);
-    }
-    stop(ok(`docker engine ${bold(status.version ?? 'unknown')}`));
-    state.dockerVersion = status.version;
-  }
-
-  // Q5-Q12 land in session 2.
-  section('Q5-Q12 / 12');
+  // eslint-disable-next-line no-console
+  console.log('\n' + bold('Setup complete.'));
+  // eslint-disable-next-line no-console
+  console.log('  ' + ok(`.env written to ${dim(envPath)}`));
+  // eslint-disable-next-line no-console
+  console.log('  ' + ok(`claudeclaw.config.yaml written to ${dim(configYamlPath)}`));
+  // eslint-disable-next-line no-console
+  console.log('\nNext steps:');
+  // eslint-disable-next-line no-console
+  console.log('  ' + info('npm run status   — confirm health'));
+  // eslint-disable-next-line no-console
+  console.log('  ' + info('npm run deploy   — build, push, deploy to AWS'));
   // eslint-disable-next-line no-console
   console.log(
-    yellow(
-      '  remaining questions (ECR repo, tier, Slack tokens, Telegram tokens, dashboard token, deployment bucket, config dir, artifact write) ship in session 2',
-    ),
+    '  ' +
+      info(
+        'After deploy: paste the printed ALB URL into your Slack app at api.slack.com (Event Subscriptions).',
+      ),
   );
-
-  // Write partial .env so subsequent sessions/scripts can pick up progress
-  writePartialEnv(state);
-  // eslint-disable-next-line no-console
-  console.log('\n' + ok(`wrote partial .env to ${dim(envPath)}`));
-  // eslint-disable-next-line no-console
-  console.log(info('Run `npm run status` to verify your environment.'));
 
   closePrompt();
 }
 
-function writePartialEnv(state: SetupState): void {
+function loadStateFromEnv(): SetupState {
+  if (!existsSync(envPath)) return {};
+  const text = readFileSync(envPath, 'utf-8');
+  const env: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return {
+    awsAccountId: env.AWS_ACCOUNT_ID,
+    awsRegion: env.AWS_REGION,
+    bedrockOpusModel: env.BEDROCK_OPUS_MODEL,
+    bedrockSonnetModel: env.BEDROCK_SONNET_MODEL,
+    bedrockHaikuModel: env.BEDROCK_HAIKU_MODEL,
+    ecrRepoName: env.ECR_REPO_NAME,
+    cdkStackName: env.CDK_STACK_NAME,
+    deployTier: env.DEPLOY_TIER ? (Number(env.DEPLOY_TIER) as 0 | 1 | 2) : undefined,
+    slackBotToken: env.SLACK_BOT_TOKEN,
+    slackSigningSecret: env.SLACK_SIGNING_SECRET,
+    telegramTokensJson: env.TELEGRAM_TOKENS_JSON,
+    dashboardToken: env.DASHBOARD_TOKEN,
+    manifestBucket: env.DEPLOY_MANIFEST_BUCKET,
+    configDir: env.CLAUDECLAW_CONFIG,
+    appEncryptionKey: env.APP_ENCRYPTION_KEY,
+    telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q1
+// ─────────────────────────────────────────────────────────────────────
+async function q1AwsCreds(state: SetupState): Promise<void> {
+  section('Q1 / 12 · AWS credentials');
+  const stop = spinner('detecting AWS identity');
+  try {
+    const probeRegion = state.awsRegion ?? process.env.AWS_REGION ?? 'us-east-1';
+    const identity = await getCallerIdentity(probeRegion);
+    stop(ok(`account ${bold(identity.account)} · ${dim(identity.arn)}`));
+    state.awsAccountId = identity.account;
+    state.callerArn = identity.arn;
+    if (identity.arn.endsWith(':root')) {
+      // eslint-disable-next-line no-console
+      console.log(
+        warn(
+          'You are using the AWS root account. Consider creating an IAM user with AdministratorAccess.',
+        ),
+      );
+    }
+  } catch (err) {
+    stop(fail('AWS credentials not configured or invalid'));
+    const e = err as { message?: string };
+    // eslint-disable-next-line no-console
+    console.log(dim(`  ${e.message ?? String(err)}`));
+    // eslint-disable-next-line no-console
+    console.log(info('Fix: run `aws configure` and re-run setup.'));
+    closePrompt();
+    process.exit(1);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q2
+// ─────────────────────────────────────────────────────────────────────
+async function q2Region(state: SetupState): Promise<void> {
+  section('Q2 / 12 · AWS region');
+  const detected = state.awsRegion ?? process.env.AWS_REGION ?? 'us-east-1';
+  const region = await ask('Region?', detected);
+  if (!/^[a-z]{2}-[a-z]+-\d$/.test(region)) {
+    // eslint-disable-next-line no-console
+    console.log(fail(`'${region}' does not look like a valid AWS region.`));
+    closePrompt();
+    process.exit(1);
+  }
+  state.awsRegion = region;
+  const supported = ['us-east-1', 'us-west-2', 'eu-west-1', 'eu-central-1', 'ap-northeast-1'];
+  if (!supported.includes(region)) {
+    // eslint-disable-next-line no-console
+    console.log(warn('Bedrock coverage outside common regions is sparser. Verify model availability.'));
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`region ${bold(region)}`));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q3
+// ─────────────────────────────────────────────────────────────────────
+async function q3BedrockAccess(state: SetupState): Promise<void> {
+  section('Q3 / 12 · Bedrock model access');
+  const region = state.awsRegion!;
+  const listStop = spinner(`listing Claude inference profiles in ${region}`);
+  let profiles;
+  try {
+    profiles = await listClaudeInferenceProfiles(region);
+  } catch (err) {
+    listStop(fail('failed to list inference profiles'));
+    const cls = classifyBedrockError(err);
+    // eslint-disable-next-line no-console
+    console.log(dim(`  ${cls.code}: ${cls.raw}`));
+    // eslint-disable-next-line no-console
+    console.log(info(`Fix: ${cls.remedy}`));
+    closePrompt();
+    process.exit(1);
+  }
+  listStop(ok(`found ${profiles.all.length} Claude inference profile(s)`));
+
+  if (!profiles.haiku) {
+    // eslint-disable-next-line no-console
+    console.log(fail('No Claude Haiku profile found in this region.'));
+    // eslint-disable-next-line no-console
+    console.log(
+      info('Enable model access: ') + cyan('https://console.aws.amazon.com/bedrock/home#/modelaccess'),
+    );
+    closePrompt();
+    process.exit(1);
+  }
+
+  const haikuId = profiles.haiku.inferenceProfileId ?? profiles.haiku.inferenceProfileArn ?? '';
+  const pingStop = spinner(`invoking ${profiles.haiku.inferenceProfileName} to confirm access`);
+  try {
+    const { outputText, latencyMs } = await pingBedrockModel(region, haikuId);
+    pingStop(ok(`model access confirmed · ${dim(`${latencyMs}ms · "${outputText.slice(0, 40)}"`)}`));
+  } catch (err) {
+    pingStop(fail('InvokeModel failed'));
+    const cls = classifyBedrockError(err);
+    // eslint-disable-next-line no-console
+    console.log(dim(`  ${cls.code}: ${cls.raw}`));
+    // eslint-disable-next-line no-console
+    console.log(info(`Fix: ${cls.remedy}`));
+    closePrompt();
+    process.exit(1);
+  }
+  state.bedrockHaikuModel = haikuId;
+  state.bedrockSonnetModel =
+    profiles.sonnet?.inferenceProfileId ?? profiles.sonnet?.inferenceProfileArn;
+  state.bedrockOpusModel =
+    profiles.opus?.inferenceProfileId ?? profiles.opus?.inferenceProfileArn;
+
+  const lines = [
+    profiles.opus
+      ? ok(`Opus  · ${profiles.opus.inferenceProfileName}`)
+      : warn('Opus  · not available (request access)'),
+    profiles.sonnet
+      ? ok(`Sonnet · ${profiles.sonnet.inferenceProfileName}`)
+      : warn('Sonnet · not available (request access)'),
+    ok(`Haiku · ${profiles.haiku.inferenceProfileName}`),
+  ];
+  lines.forEach((l) => {
+    // eslint-disable-next-line no-console
+    console.log('  ' + l);
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q4
+// ─────────────────────────────────────────────────────────────────────
+async function q4Docker(state: SetupState): Promise<void> {
+  section('Q4 / 12 · Docker');
+  const stop = spinner('checking docker daemon');
+  const status = await checkDocker();
+  if (!status.installed) {
+    stop(fail('docker binary not found'));
+    // eslint-disable-next-line no-console
+    console.log(info('Install Docker Desktop: https://docs.docker.com/get-docker/'));
+    closePrompt();
+    process.exit(1);
+  }
+  if (!status.running) {
+    stop(fail('docker installed but daemon not running'));
+    // eslint-disable-next-line no-console
+    console.log(dim(`  ${status.error ?? ''}`));
+    // eslint-disable-next-line no-console
+    console.log(info('Start Docker Desktop and re-run setup.'));
+    closePrompt();
+    process.exit(1);
+  }
+  stop(ok(`docker engine ${bold(status.version ?? 'unknown')}`));
+  state.dockerVersion = status.version;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q5
+// ─────────────────────────────────────────────────────────────────────
+async function q5EcrRepo(state: SetupState): Promise<void> {
+  section('Q5 / 12 · ECR repository name');
+  const defaultName = state.ecrRepoName ?? 'claudeclaw-orchestrator';
+  const name = await ask('ECR repository name?', defaultName);
+  if (!/^[a-z0-9][a-z0-9_\-/]{1,255}$/.test(name)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Name must match ECR rules: lowercase alphanumeric, _, -, /.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.ecrRepoName = name;
+  // eslint-disable-next-line no-console
+  console.log(ok(`will create or reuse repo ${bold(name)} on first deploy`));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q6
+// ─────────────────────────────────────────────────────────────────────
+async function q6StackAndTier(state: SetupState): Promise<void> {
+  section('Q6 / 12 · CDK stack and tier');
+  const stackName = await ask('CDK stack name prefix?', state.cdkStackName ?? 'CCE');
+  if (!/^[a-zA-Z][a-zA-Z0-9-]{0,127}$/.test(stackName)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Stack name must match CloudFormation rules.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.cdkStackName = stackName;
+
+  // eslint-disable-next-line no-console
+  console.log('\n  Deployment tiers:');
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('0  no knowledge stores (DDB only)         ~$170/mo'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('1  + S3 Vectors (recommended)             ~$230/mo'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('2  + Athena + Bedrock Knowledge Bases     ~$260/mo'));
+
+  const raw = await ask('Tier?', String(state.deployTier ?? 1));
+  const tier = Number(raw);
+  if (![0, 1, 2].includes(tier)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Tier must be 0, 1, or 2.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.deployTier = tier as 0 | 1 | 2;
+  // eslint-disable-next-line no-console
+  console.log(ok(`stack prefix ${bold(stackName)}, tier ${bold(String(tier))}`));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q7
+// ─────────────────────────────────────────────────────────────────────
+async function q7Slack(state: SetupState): Promise<void> {
+  section('Q7 / 12 · Slack');
+  const wantSlack = await confirm('Configure Slack now?', true);
+  if (!wantSlack) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  skipped'));
+    return;
+  }
+  const token = (await ask('Slack Bot User OAuth Token (xoxb-...)?', state.slackBotToken ?? '')).trim();
+  if (!token) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  skipped'));
+    return;
+  }
+  const stop = spinner('validating bot token via auth.test');
+  const result = await validateSlackToken(token);
+  if (!result.ok) {
+    stop(fail(`Slack validation failed: ${result.error ?? 'unknown'}`));
+    closePrompt();
+    process.exit(1);
+  }
+  stop(ok(`token belongs to ${bold(result.user ?? 'bot')} in ${bold(result.team ?? 'workspace')}`));
+  state.slackBotToken = token;
+  state.slackTeam = result.team;
+
+  const secret = (await ask('Slack Signing Secret?', state.slackSigningSecret ?? '')).trim();
+  if (!validateSlackSigningSecret(secret)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Signing secret must be a 32-char hex string.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.slackSigningSecret = secret;
+  // eslint-disable-next-line no-console
+  console.log(ok('signing secret saved'));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q8
+// ─────────────────────────────────────────────────────────────────────
+async function q8Telegram(state: SetupState): Promise<void> {
+  section('Q8 / 12 · Telegram');
+  const wantTg = await confirm('Configure Telegram now?', true);
+  if (!wantTg) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  skipped'));
+    return;
+  }
+  // eslint-disable-next-line no-console
+  console.log(
+    dim(
+      '  Telegram identity is per-bot-token. Each agent can have its own @BotFather bot.\n  For now we collect one "main" token; add more agents later via the CLI.',
+    ),
+  );
+  const token = (await ask('Telegram Bot Token (main agent)?', '')).trim();
+  if (!token) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  skipped'));
+    return;
+  }
+  const stop = spinner('validating token via getMe');
+  const result = await validateTelegramToken(token);
+  if (!result.ok) {
+    stop(fail(`Telegram validation failed: ${result.error ?? 'unknown'}`));
+    closePrompt();
+    process.exit(1);
+  }
+  stop(ok(`bot ${bold('@' + (result.username ?? '?'))} · "${result.firstName ?? ''}"`));
+  state.telegramTokensJson = JSON.stringify({ main: token });
+  state.telegramBotUsername = result.username;
+  state.telegramWebhookSecret = state.telegramWebhookSecret ?? generateHexToken(32);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// At least one surface required
+// ─────────────────────────────────────────────────────────────────────
+async function ensureAtLeastOneSurface(state: SetupState): Promise<void> {
+  if (!state.slackBotToken && !state.telegramTokensJson) {
+    // eslint-disable-next-line no-console
+    console.log(fail('At least one of Slack or Telegram must be configured.'));
+    // eslint-disable-next-line no-console
+    console.log(info('Re-run setup and configure at least one surface.'));
+    closePrompt();
+    process.exit(1);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q9
+// ─────────────────────────────────────────────────────────────────────
+async function q9Dashboard(state: SetupState): Promise<void> {
+  section('Q9 / 12 · Dashboard token + kill phrase');
+
+  const token = state.dashboardToken ?? generateHexToken(32);
+  state.dashboardToken = token;
+  // eslint-disable-next-line no-console
+  console.log(ok(`dashboard token (save this once):`));
+  // eslint-disable-next-line no-console
+  console.log('  ' + bold(token));
+
+  const pinInput = (await ask('Optional PIN (4+ chars, Enter to skip)?', '')).trim();
+  if (pinInput) {
+    if (pinInput.length < 4) {
+      // eslint-disable-next-line no-console
+      console.log(fail('PIN must be at least 4 characters.'));
+      closePrompt();
+      process.exit(1);
+    }
+    state.securityPinHash = hashPin(pinInput);
+    // eslint-disable-next-line no-console
+    console.log(ok('PIN hashed and saved'));
+  } else {
+    // eslint-disable-next-line no-console
+    console.log(dim('  no PIN set'));
+  }
+
+  const killPhrase = state.emergencyKillPhrase ?? generateKillPhrase();
+  state.emergencyKillPhrase = killPhrase;
+  // eslint-disable-next-line no-console
+  console.log(
+    info(
+      `emergency kill phrase (say or type this anywhere to halt all agents): ${bold(killPhrase)}`,
+    ),
+  );
+
+  state.appEncryptionKey = state.appEncryptionKey ?? generateHexToken(32);
+  // eslint-disable-next-line no-console
+  console.log(ok('application encryption key generated'));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q10
+// ─────────────────────────────────────────────────────────────────────
+async function q10ManifestBucket(state: SetupState): Promise<void> {
+  section('Q10 / 12 · Deployment manifest bucket');
+  const defaultName =
+    state.manifestBucket ?? `claudeclaw-deploy-${state.awsAccountId}-${state.awsRegion}`;
+  const name = await ask('S3 bucket name for deployment manifests?', defaultName);
+  if (!/^[a-z0-9.][a-z0-9.\-]{1,61}[a-z0-9]$/.test(name)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Invalid S3 bucket name. Use lowercase alphanumerics, dots, dashes.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.manifestBucket = name;
+  // eslint-disable-next-line no-console
+  console.log(ok(`will create or reuse bucket ${bold(name)} on first deploy`));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q11
+// ─────────────────────────────────────────────────────────────────────
+async function q11ConfigDir(state: SetupState): Promise<void> {
+  section('Q11 / 12 · Config directory');
+  const defaultDir =
+    state.configDir ?? join(homedir(), '.claudeclaw-enterprise');
+  const dir = (await ask('Where should agent CLAUDE.md and configs live?', defaultDir)).trim();
+  if (!dir.startsWith('/') && !dir.startsWith('~') && !dir.startsWith('.')) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Path must be absolute, home-relative (~), or repo-relative (.).'));
+    closePrompt();
+    process.exit(1);
+  }
+  const expanded = dir.startsWith('~') ? join(homedir(), dir.slice(1)) : dir;
+  if (!existsSync(expanded)) {
+    mkdirSync(expanded, { recursive: true });
+    // eslint-disable-next-line no-console
+    console.log(ok(`created ${bold(expanded)}`));
+  } else {
+    // eslint-disable-next-line no-console
+    console.log(ok(`using existing ${bold(expanded)}`));
+  }
+  state.configDir = expanded;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q12
+// ─────────────────────────────────────────────────────────────────────
+async function q12WriteArtifacts(state: SetupState): Promise<void> {
+  section('Q12 / 12 · Writing artifacts');
+
+  // .env
   const existing: Record<string, string> = existsSync(envPath)
     ? parseEnvFile(readFileSync(envPath, 'utf-8'))
     : {};
+  const updated: Record<string, string> = {
+    ...existing,
+    AWS_ACCOUNT_ID: state.awsAccountId ?? '',
+    AWS_REGION: state.awsRegion ?? '',
+    BEDROCK_OPUS_MODEL: state.bedrockOpusModel ?? '',
+    BEDROCK_SONNET_MODEL: state.bedrockSonnetModel ?? '',
+    BEDROCK_DEFAULT_MODEL: state.bedrockSonnetModel ?? '',
+    BEDROCK_HAIKU_MODEL: state.bedrockHaikuModel ?? '',
+    ECR_REPO_NAME: state.ecrRepoName ?? '',
+    CDK_STACK_NAME: state.cdkStackName ?? '',
+    DEPLOY_TIER: String(state.deployTier ?? 1),
+    DEPLOY_MANIFEST_BUCKET: state.manifestBucket ?? '',
+    CLAUDECLAW_CONFIG: state.configDir ?? '',
+    DASHBOARD_TOKEN: state.dashboardToken ?? '',
+    APP_ENCRYPTION_KEY: state.appEncryptionKey ?? '',
+    EMERGENCY_KILL_PHRASE: state.emergencyKillPhrase ?? '',
+  };
+  if (state.securityPinHash) updated.SECURITY_PIN_HASH = state.securityPinHash;
+  if (state.slackBotToken) updated.SLACK_BOT_TOKEN = state.slackBotToken;
+  if (state.slackSigningSecret) updated.SLACK_SIGNING_SECRET = state.slackSigningSecret;
+  if (state.telegramTokensJson) updated.TELEGRAM_TOKENS_JSON = state.telegramTokensJson;
+  if (state.telegramWebhookSecret) updated.TELEGRAM_WEBHOOK_SECRET = state.telegramWebhookSecret;
 
-  const updated: Record<string, string> = { ...existing };
-  if (state.awsAccountId) updated.AWS_ACCOUNT_ID = state.awsAccountId;
-  if (state.awsRegion) updated.AWS_REGION = state.awsRegion;
-  if (state.bedrockOpusModel) updated.BEDROCK_OPUS_MODEL = state.bedrockOpusModel;
-  if (state.bedrockSonnetModel) {
-    updated.BEDROCK_SONNET_MODEL = state.bedrockSonnetModel;
-    updated.BEDROCK_DEFAULT_MODEL = state.bedrockSonnetModel;
-  }
-  if (state.bedrockHaikuModel) updated.BEDROCK_HAIKU_MODEL = state.bedrockHaikuModel;
-
-  const lines = [
-    '# ClaudeClaw Enterprise · generated by setup wizard',
+  const envLines = [
+    '# ClaudeClaw Enterprise · generated by `npm run setup`',
     `# Last updated: ${new Date().toISOString()}`,
+    '# DO NOT COMMIT. .env is in .gitignore.',
     '',
   ];
   Object.entries(updated).forEach(([k, v]) => {
-    if (v != null && v !== '') lines.push(`${k}=${v}`);
+    if (v != null && v !== '') envLines.push(`${k}=${v}`);
   });
-  writeFileSync(envPath, lines.join('\n') + '\n', { mode: 0o600 });
+  writeFileSync(envPath, envLines.join('\n') + '\n', { mode: 0o600 });
+  chmodSync(envPath, 0o600);
+
+  // claudeclaw.config.yaml
+  const cfg: ClaudeClawConfig = {
+    version: 1,
+    stack: state.cdkStackName!,
+    region: state.awsRegion!,
+    account: state.awsAccountId!,
+    tier: state.deployTier ?? 1,
+    ecr: { repo: state.ecrRepoName! },
+    bedrock: {
+      opus: state.bedrockOpusModel,
+      sonnet: state.bedrockSonnetModel!,
+      haiku: state.bedrockHaikuModel!,
+    },
+    adapters: {
+      slack: Boolean(state.slackBotToken),
+      telegram: Boolean(state.telegramTokensJson),
+    },
+    dashboard: {
+      token_hint: state.dashboardToken!.slice(0, 8) + '…',
+    },
+    config_dir: state.configDir!,
+    agents: [],
+  };
+  writeFileSync(configYamlPath, renderConfigYaml(cfg));
+
+  // eslint-disable-next-line no-console
+  console.log(ok('artifacts written'));
 }
 
 function parseEnvFile(content: string): Record<string, string> {
@@ -297,7 +623,6 @@ function parseEnvFile(content: string): Record<string, string> {
     if (!line || line.startsWith('#')) continue;
     const eq = line.indexOf('=');
     if (eq < 0) continue;
-    const key = line.slice(0, eq).trim();
     let value = line.slice(eq + 1).trim();
     if (
       (value.startsWith('"') && value.endsWith('"')) ||
@@ -305,7 +630,7 @@ function parseEnvFile(content: string): Record<string, string> {
     ) {
       value = value.slice(1, -1);
     }
-    out[key] = value;
+    out[line.slice(0, eq).trim()] = value;
   }
   return out;
 }

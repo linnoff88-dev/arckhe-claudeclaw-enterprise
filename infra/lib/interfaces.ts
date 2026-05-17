@@ -11,7 +11,6 @@ import type { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import type { ISecret } from 'aws-cdk-lib/aws-secretsmanager';
 import type { IRole } from 'aws-cdk-lib/aws-iam';
 import type { ITopic } from 'aws-cdk-lib/aws-sns';
-import type { Repository } from 'aws-cdk-lib/aws-ecr';
 import type { DeployTier } from './constants.js';
 
 /**
@@ -78,10 +77,14 @@ export interface DynamoOutputs {
 
 /**
  * IamStack exports.
+ *
+ * Only the task role lives here (the application's runtime identity).
+ * The task execution role is created in ComputeStack because it grants
+ * permissions on secrets that are wired in by EcsSecret.fromSecretsManager,
+ * and that bidirectional grant would otherwise cycle through stacks.
  */
 export interface IamOutputs {
   taskRole: IRole;
-  taskExecutionRole: IRole;
 }
 
 /**
@@ -96,7 +99,6 @@ export interface GuardrailsOutputs {
  * ComputeStack exports.
  */
 export interface ComputeOutputs {
-  ecrRepository: Repository;
   albDnsName: string;
 }
 

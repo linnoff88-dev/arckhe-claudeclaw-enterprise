@@ -1,46 +1,80 @@
-import { Stack, RemovalPolicy } from 'aws-cdk-lib';
+import { Stack, Duration, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { Repository, TagMutability } from 'aws-cdk-lib/aws-ecr';
-import { Cluster, ContainerInsights } from 'aws-cdk-lib/aws-ecs';
-import type { IVpc } from 'aws-cdk-lib/aws-ec2';
-import { RESOURCE_NAMES, TAGS } from './constants.js';
-import type { BaseStackProps, ComputeOutputs } from './interfaces.js';
+import { Repository } from 'aws-cdk-lib/aws-ecr';
+import {
+  Cluster,
+  ContainerInsights,
+  ContainerImage,
+  CpuArchitecture,
+  FargateTaskDefinition,
+  LogDrivers,
+  OperatingSystemFamily,
+  FargateService,
+  Secret as EcsSecret,
+  PropagatedTagSource,
+} from 'aws-cdk-lib/aws-ecs';
+import type { IVpc, SecurityGroup } from 'aws-cdk-lib/aws-ec2';
+import {
+  ApplicationLoadBalancer,
+  ApplicationProtocol,
+  ApplicationTargetGroup,
+  TargetType,
+  ListenerAction,
+} from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import { LogGroup } from 'aws-cdk-lib/aws-logs';
+import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
+import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
+import { Key } from 'aws-cdk-lib/aws-kms';
+import { RESOURCE_NAMES, TAGS, TIER_DEFAULTS, bucketName } from './constants.js';
+import type {
+  BaseStackProps,
+  ComputeOutputs,
+  SecretsOutputs,
+} from './interfaces.js';
 
 export interface ComputeStackProps extends BaseStackProps {
   vpc: IVpc;
+  albSecurityGroup: SecurityGroup;
+  fargateSecurityGroup: SecurityGroup;
+  taskRole: IRole;
+  secrets: SecretsOutputs;
 }
 
 /**
- * ECR repository, ECS cluster.
+ * Fargate task definition, ECS service, ALB, target group, auto-scaling.
  *
- * Session 1: scaffolding only. Fargate task definition, ALB, target group,
- * service, and auto-scaling policy are added in session 2 once the
- * orchestrator Docker image exists and the env-var contract is locked.
+ * Per Codex #29 + #30: desired count = 2 spread across 2 AZs so the ALB
+ * always has a healthy target during deploys, replacements, and AZ events.
+ *
+ * Per Codex #31: ALB idle timeout = 4000s for SSE. The orchestrator must
+ * still send heartbeat comments below this threshold; the timeout is just
+ * the ceiling.
+ *
+ * The container image is imported from ECR by name. The deploy script
+ * (`scripts/deploy.ts`) is responsible for creating the repo and pushing
+ * the image BEFORE this stack deploys.
  */
 export class ComputeStack extends Stack implements ComputeOutputs {
-  public readonly ecrRepository: Repository;
   public readonly albDnsName: string;
   public readonly cluster: Cluster;
+  public readonly service: FargateService;
+  public readonly loadBalancer: ApplicationLoadBalancer;
 
   constructor(scope: Construct, id: string, props: ComputeStackProps) {
     super(scope, id, props);
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
-    this.ecrRepository = new Repository(this, 'OrchestratorRepo', {
-      repositoryName: RESOURCE_NAMES.ecrRepo,
-      imageTagMutability: TagMutability.MUTABLE,
-      imageScanOnPush: true,
-      removalPolicy: RemovalPolicy.RETAIN,
-      lifecycleRules: [
-        {
-          description: 'Expire untagged images after 1 day',
-          tagStatus: undefined,
-          maxImageAge: { toDays: () => 1, toMilliseconds: () => 86400000 } as never,
-          rulePriority: 1,
-        },
-      ],
-    });
+    const account = this.account;
+    const region = this.region;
 
+    // ── Import ECR repo (deploy script creates it before this stack runs) ──
+    const ecrRepo = Repository.fromRepositoryName(
+      this,
+      'OrchestratorRepo',
+      RESOURCE_NAMES.ecrRepo,
+    );
+
+    // ── ECS cluster ─────────────────────────────────────────────
     this.cluster = new Cluster(this, 'Cluster', {
       vpc: props.vpc,
       clusterName: RESOURCE_NAMES.ecsCluster,
@@ -48,7 +82,254 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       enableFargateCapacityProviders: true,
     });
 
-    // Placeholder until ALB is wired in session 2
-    this.albDnsName = 'not-yet-deployed';
+    // ── Log group (imported by deterministic name from observability) ──
+    const logGroup = LogGroup.fromLogGroupName(
+      this,
+      'OrchestratorLogGroup',
+      RESOURCE_NAMES.logGroupOrchestrator,
+    );
+
+    // ── Task execution role (in this stack to avoid cross-stack cycle) ──
+    // CDK's EcsSecret.fromSecretsManager automatically grants the
+    // execution role read on the secret. Keeping the role local avoids
+    // the bidirectional cross-stack reference.
+    const taskExecutionRole = new Role(this, 'TaskExecutionRole', {
+      assumedBy: new ServicePrincipal('ecs-tasks.amazonaws.com'),
+      description: 'ECS task execution role for ClaudeClaw orchestrator',
+    });
+    taskExecutionRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcrAuth',
+        effect: Effect.ALLOW,
+        actions: ['ecr:GetAuthorizationToken'],
+        resources: ['*'],
+      }),
+    );
+    taskExecutionRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcrPull',
+        effect: Effect.ALLOW,
+        actions: [
+          'ecr:BatchCheckLayerAvailability',
+          'ecr:GetDownloadUrlForLayer',
+          'ecr:BatchGetImage',
+        ],
+        resources: [`arn:aws:ecr:${region}:${account}:repository/*`],
+      }),
+    );
+    taskExecutionRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'Logs',
+        effect: Effect.ALLOW,
+        actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+        resources: [`arn:aws:logs:${region}:${account}:log-group:/claudeclaw/*`],
+      }),
+    );
+
+    // Re-import secrets and KMS key by ARN. We do this to prevent CDK's
+    // auto-grant from modifying the source stack's resource policies,
+    // which would create a cross-stack dependency cycle.
+    const reimportSecret = (id: string, arn: string): SmSecret =>
+      SmSecret.fromSecretCompleteArn(this, id, arn) as SmSecret;
+    const slackSecret = reimportSecret('SlackSecretImport', props.secrets.slackSecret.secretArn);
+    const telegramSecret = reimportSecret(
+      'TelegramSecretImport',
+      props.secrets.telegramSecret.secretArn,
+    );
+    const dashboardSecret = reimportSecret(
+      'DashboardSecretImport',
+      props.secrets.dashboardSecret.secretArn,
+    );
+    const dbEncryptionSecret = reimportSecret(
+      'DbEncryptionSecretImport',
+      props.secrets.dbEncryptionSecret.secretArn,
+    );
+    const guardrailsSecret = reimportSecret(
+      'GuardrailsSecretImport',
+      props.secrets.bedrockGuardrailsSecret.secretArn,
+    );
+
+    // Grant exec role secretsmanager + KMS decrypt manually
+    const allSecretArns = [
+      props.secrets.slackSecret.secretArn,
+      props.secrets.telegramSecret.secretArn,
+      props.secrets.dashboardSecret.secretArn,
+      props.secrets.dbEncryptionSecret.secretArn,
+      props.secrets.bedrockGuardrailsSecret.secretArn,
+    ];
+    taskExecutionRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SecretsRead',
+        effect: Effect.ALLOW,
+        actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+        resources: allSecretArns,
+      }),
+    );
+    // KMS decrypt comes via the default CMK key policy granting account root +
+    // any IAM principal with explicit kms:Decrypt. Add the explicit grant.
+    taskExecutionRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'KmsDecryptForSecrets',
+        effect: Effect.ALLOW,
+        actions: ['kms:Decrypt', 'kms:DescribeKey'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'kms:ViaService': `secretsmanager.${region}.amazonaws.com`,
+          },
+        },
+      }),
+    );
+
+    // ── Task definition ─────────────────────────────────────────
+    const taskDef = new FargateTaskDefinition(this, 'TaskDef', {
+      family: RESOURCE_NAMES.taskFamily,
+      cpu: TIER_DEFAULTS.fargateCpu,
+      memoryLimitMiB: TIER_DEFAULTS.fargateMemoryMb,
+      runtimePlatform: {
+        operatingSystemFamily: OperatingSystemFamily.LINUX,
+        cpuArchitecture: CpuArchitecture.X86_64,
+      },
+      taskRole: props.taskRole,
+      executionRole: taskExecutionRole,
+    });
+
+    // ── Container ───────────────────────────────────────────────
+    taskDef.addContainer('orchestrator', {
+      image: ContainerImage.fromEcrRepository(ecrRepo, 'latest'),
+      containerName: 'orchestrator',
+      portMappings: [{ containerPort: 3000 }],
+      essential: true,
+      logging: LogDrivers.awsLogs({
+        streamPrefix: 'task',
+        logGroup,
+      }),
+      environment: {
+        NODE_ENV: 'production',
+        PORT: '3000',
+        LOG_LEVEL: 'info',
+        AWS_REGION: region,
+        AWS_ACCOUNT_ID: account,
+        CONFIG_BUCKET: bucketName(RESOURCE_NAMES.configBucket, account, region),
+        RAW_BUCKET: bucketName(RESOURCE_NAMES.rawBucket, account, region),
+        CURATED_BUCKET: bucketName(RESOURCE_NAMES.curatedBucket, account, region),
+        VECTORS_STAGING_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
+        TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,
+        TABLE_HIVE_MIND: RESOURCE_NAMES.ddb.hiveMind,
+        TABLE_AUDIT_LOG: RESOURCE_NAMES.ddb.auditLog,
+        TABLE_CHAT_CONFIG: RESOURCE_NAMES.ddb.chatConfig,
+        TABLE_TOKEN_USAGE: RESOURCE_NAMES.ddb.tokenUsage,
+        TABLE_MEMORIES: RESOURCE_NAMES.ddb.memories,
+        TABLE_CONSOLIDATIONS: RESOURCE_NAMES.ddb.consolidations,
+        TABLE_AGENT_FILE_HISTORY: RESOURCE_NAMES.ddb.agentFileHistory,
+        TABLE_MISSION_TASKS: RESOURCE_NAMES.ddb.missionTasks,
+        TABLE_SCHEDULED_TASKS: RESOURCE_NAMES.ddb.scheduledTasks,
+        TABLE_KILL_SWITCHES: RESOURCE_NAMES.ddb.killSwitches,
+        TABLE_INTER_AGENT_TASKS: RESOURCE_NAMES.ddb.interAgentTasks,
+        TABLE_COMPACTION_EVENTS: RESOURCE_NAMES.ddb.compactionEvents,
+        TABLE_QUEUE_LEASE: RESOURCE_NAMES.ddb.queueLease,
+      },
+      secrets: {
+        SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),
+        SLACK_SIGNING_SECRET: EcsSecret.fromSecretsManager(slackSecret, 'signing_secret'),
+        TELEGRAM_TOKENS_JSON: EcsSecret.fromSecretsManager(telegramSecret),
+        DASHBOARD_TOKEN: EcsSecret.fromSecretsManager(dashboardSecret, 'token'),
+        APP_ENCRYPTION_KEY: EcsSecret.fromSecretsManager(dbEncryptionSecret, 'key'),
+        BEDROCK_GUARDRAIL_ID: EcsSecret.fromSecretsManager(guardrailsSecret, 'guardrail_id'),
+        BEDROCK_GUARDRAIL_VERSION: EcsSecret.fromSecretsManager(
+          guardrailsSecret,
+          'guardrail_version',
+        ),
+      },
+      healthCheck: {
+        command: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health || exit 1'],
+        interval: Duration.seconds(30),
+        timeout: Duration.seconds(5),
+        retries: 3,
+        startPeriod: Duration.seconds(60),
+      },
+    });
+
+    // ── ALB ─────────────────────────────────────────────────────
+    this.loadBalancer = new ApplicationLoadBalancer(this, 'Alb', {
+      vpc: props.vpc,
+      internetFacing: true,
+      loadBalancerName: RESOURCE_NAMES.alb,
+      securityGroup: props.albSecurityGroup,
+      idleTimeout: Duration.seconds(TIER_DEFAULTS.albIdleTimeoutSec),
+    });
+
+    const targetGroup = new ApplicationTargetGroup(this, 'TargetGroup', {
+      vpc: props.vpc,
+      targetGroupName: RESOURCE_NAMES.targetGroup,
+      port: 3000,
+      protocol: ApplicationProtocol.HTTP,
+      targetType: TargetType.IP,
+      healthCheck: {
+        path: '/health',
+        healthyHttpCodes: '200',
+        interval: Duration.seconds(30),
+        timeout: Duration.seconds(5),
+        healthyThresholdCount: 2,
+        unhealthyThresholdCount: 3,
+      },
+      deregistrationDelay: Duration.seconds(20),
+    });
+
+    // HTTP listener. HTTPS is added in session 3 once a domain + ACM cert
+    // are configured. For now, Slack and Telegram require HTTPS so the
+    // user puts CloudFront or a custom domain in front before going live.
+    this.loadBalancer.addListener('HttpListener', {
+      port: 80,
+      protocol: ApplicationProtocol.HTTP,
+      defaultAction: ListenerAction.forward([targetGroup]),
+    });
+
+    // ── ECS Service ─────────────────────────────────────────────
+    this.service = new FargateService(this, 'Service', {
+      serviceName: RESOURCE_NAMES.fargateService,
+      cluster: this.cluster,
+      taskDefinition: taskDef,
+      desiredCount: TIER_DEFAULTS.fargateMinTasks,
+      securityGroups: [props.fargateSecurityGroup],
+      assignPublicIp: false,
+      enableExecuteCommand: true,
+      circuitBreaker: { rollback: true },
+      minHealthyPercent: 50,
+      maxHealthyPercent: 200,
+      propagateTags: PropagatedTagSource.SERVICE,
+      healthCheckGracePeriod: Duration.seconds(90),
+    });
+    this.service.attachToApplicationTargetGroup(targetGroup);
+
+    // Auto-scaling: scale on CPU and RequestCountPerTarget
+    const scaling = this.service.autoScaleTaskCount({
+      minCapacity: TIER_DEFAULTS.fargateMinTasks,
+      maxCapacity: TIER_DEFAULTS.fargateMaxTasks,
+    });
+    scaling.scaleOnCpuUtilization('CpuScaling', {
+      targetUtilizationPercent: 70,
+      scaleInCooldown: Duration.seconds(300),
+      scaleOutCooldown: Duration.seconds(120),
+    });
+    scaling.scaleOnRequestCount('RequestScaling', {
+      requestsPerTarget: 500,
+      targetGroup,
+      scaleInCooldown: Duration.seconds(300),
+      scaleOutCooldown: Duration.seconds(120),
+    });
+
+    // ── Outputs ─────────────────────────────────────────────────
+    this.albDnsName = this.loadBalancer.loadBalancerDnsName;
+    new CfnOutput(this, 'AlbDnsName', {
+      value: this.albDnsName,
+      description: 'Public DNS for the orchestrator ALB',
+    });
+    new CfnOutput(this, 'FargateClusterArn', {
+      value: this.cluster.clusterArn,
+    });
+    new CfnOutput(this, 'FargateServiceName', {
+      value: this.service.serviceName,
+    });
   }
 }

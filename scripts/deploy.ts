@@ -1,0 +1,642 @@
+/**
+ * ClaudeClaw Enterprise — Deploy CLI
+ *
+ * Single linear pipeline. Each step prints its outcome before starting
+ * the next. The pipeline is idempotent so re-running after a failure
+ * picks up cleanly.
+ *
+ *   1. Pre-check (subset of `npm run status`)
+ *   2. CDK bootstrap detection, auto-run if missing
+ *   3. Docker build of the orchestrator image
+ *   4. ECR login + push (with retry on transient failures)
+ *   5. CONFIRMATION GATE (this is the Tier B money gate)
+ *   6. `cdk deploy --all` with outputs file
+ *   7. Parse outputs, update .env, write deployment manifest to S3
+ *   8. Print post-deploy instructions (Slack URL to paste, Telegram webhook auto-set option)
+ *   9. ALB health poll (up to 5 minutes)
+ *
+ * Re-runs without --yes always require interactive confirmation at step 5.
+ */
+
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ask, confirm, spinner, closePrompt } from './lib/prompt.js';
+import { bold, cyan, dim, fail, gray, info, ok, red, section, warn, yellow } from './lib/ansi.js';
+import { run, capture, pipe } from './lib/shell.js';
+import { getCallerIdentity } from './lib/aws-checks.js';
+import { checkDocker } from './lib/docker-check.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const repoRoot = dirname(dirname(__filename));
+const envPath = join(repoRoot, '.env');
+const outputsPath = join(repoRoot, 'cdk-outputs.json');
+
+interface EnvBag {
+  AWS_ACCOUNT_ID: string;
+  AWS_REGION: string;
+  ECR_REPO_NAME: string;
+  CDK_STACK_NAME: string;
+  DEPLOY_TIER: string;
+  DEPLOY_MANIFEST_BUCKET: string;
+  [k: string]: string;
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const skipConfirm = args.includes('--yes') || args.includes('-y');
+  const imageOnly = args.includes('--image-only');
+  const tierArg = args.find((a) => a.startsWith('--tier='))?.split('=')[1];
+
+  // eslint-disable-next-line no-console
+  console.log('\n' + bold('ClaudeClaw Enterprise · Deploy'));
+  // eslint-disable-next-line no-console
+  console.log(gray('─'.repeat(36)));
+
+  const env = await preCheck(tierArg);
+  if (!imageOnly) {
+    await ensureCdkBootstrap(env);
+  }
+  const imageTag = await dockerBuild(env);
+  await ecrLoginAndPush(env, imageTag);
+
+  if (imageOnly) {
+    // eslint-disable-next-line no-console
+    console.log('\n' + ok('image-only deploy complete'));
+    // eslint-disable-next-line no-console
+    console.log(info('Rolling Fargate task with new image: `aws ecs update-service`'));
+    await rollFargateService(env);
+    closePrompt();
+    return;
+  }
+
+  await confirmationGate(env, skipConfirm);
+  const outputs = await cdkDeploy(env);
+  await writeDeployManifest(env, imageTag, outputs);
+  await postDeployInstructions(env, outputs);
+  await waitForAlbHealthy(outputs);
+
+  // eslint-disable-next-line no-console
+  console.log('\n' + bold('Deploy complete.'));
+  // eslint-disable-next-line no-console
+  console.log(info('Run `npm run status` to verify health.'));
+  closePrompt();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Pre-check
+// ─────────────────────────────────────────────────────────────────────
+async function preCheck(tierOverride?: string): Promise<EnvBag> {
+  section('Pre-check');
+  if (!existsSync(envPath)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('No .env file found. Run `npm run setup` first.'));
+    closePrompt();
+    process.exit(1);
+  }
+  const env = parseEnvFile(readFileSync(envPath, 'utf-8')) as EnvBag;
+  const required = [
+    'AWS_ACCOUNT_ID',
+    'AWS_REGION',
+    'ECR_REPO_NAME',
+    'CDK_STACK_NAME',
+  ];
+  for (const k of required) {
+    if (!env[k]) {
+      // eslint-disable-next-line no-console
+      console.log(fail(`Missing required env var ${k}. Re-run \`npm run setup\`.`));
+      closePrompt();
+      process.exit(1);
+    }
+  }
+  if (tierOverride && ['0', '1', '2'].includes(tierOverride)) {
+    env.DEPLOY_TIER = tierOverride;
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`account ${env.AWS_ACCOUNT_ID} · region ${env.AWS_REGION} · tier ${env.DEPLOY_TIER ?? '1'}`));
+
+  // AWS creds sanity
+  const stop = spinner('verifying AWS credentials');
+  try {
+    await getCallerIdentity(env.AWS_REGION);
+    stop(ok('AWS credentials valid'));
+  } catch (err) {
+    const e = err as { message?: string };
+    stop(fail(`AWS credentials invalid: ${e.message ?? err}`));
+    closePrompt();
+    process.exit(1);
+  }
+
+  // Docker
+  const dock = await checkDocker();
+  if (!dock.running) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Docker daemon not running.'));
+    closePrompt();
+    process.exit(1);
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`docker engine ${dock.version ?? 'ok'}`));
+
+  return env;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// CDK bootstrap detection
+// ─────────────────────────────────────────────────────────────────────
+async function ensureCdkBootstrap(env: EnvBag): Promise<void> {
+  section('CDK bootstrap');
+  const stop = spinner('checking for CDKToolkit stack');
+  const { code, stderr } = await capture('aws', [
+    'cloudformation',
+    'describe-stacks',
+    '--stack-name',
+    'CDKToolkit',
+    '--region',
+    env.AWS_REGION,
+  ]);
+  if (code === 0) {
+    stop(ok('CDK toolkit already bootstrapped'));
+    return;
+  }
+  if (/does not exist/i.test(stderr)) {
+    stop(warn('CDK toolkit not bootstrapped. Running bootstrap...'));
+    const bootCode = await run(
+      'npx',
+      ['cdk', 'bootstrap', `aws://${env.AWS_ACCOUNT_ID}/${env.AWS_REGION}`],
+      { cwd: repoRoot },
+    );
+    if (bootCode !== 0) {
+      // eslint-disable-next-line no-console
+      console.log(fail('cdk bootstrap failed'));
+      closePrompt();
+      process.exit(1);
+    }
+    // eslint-disable-next-line no-console
+    console.log(ok('CDK bootstrap complete'));
+    return;
+  }
+  stop(fail(`unexpected error: ${stderr.trim()}`));
+  closePrompt();
+  process.exit(1);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Docker build
+// ─────────────────────────────────────────────────────────────────────
+async function dockerBuild(env: EnvBag): Promise<string> {
+  section('Docker build');
+  const gitSha = await currentGitSha();
+  const tag = gitSha || new Date().toISOString().replace(/[:.]/g, '-');
+  const localImage = `${env.ECR_REPO_NAME}:${tag}`;
+  // eslint-disable-next-line no-console
+  console.log(info(`building ${localImage}`));
+  const code = await run(
+    'docker',
+    [
+      'build',
+      '-t',
+      localImage,
+      '--build-arg',
+      `DEPLOY_TIER=${env.DEPLOY_TIER ?? '1'}`,
+      '-f',
+      'Dockerfile',
+      '.',
+    ],
+    { cwd: repoRoot },
+  );
+  if (code !== 0) {
+    // eslint-disable-next-line no-console
+    console.log(fail('docker build failed'));
+    closePrompt();
+    process.exit(1);
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`image built · tag ${bold(tag)}`));
+  return tag;
+}
+
+async function currentGitSha(): Promise<string | null> {
+  const { code, stdout } = await capture('git', ['rev-parse', '--short=12', 'HEAD'], {
+    cwd: repoRoot,
+  });
+  return code === 0 ? stdout.trim() : null;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// ECR push
+// ─────────────────────────────────────────────────────────────────────
+async function ecrLoginAndPush(env: EnvBag, tag: string): Promise<void> {
+  section('ECR push');
+  const ecrHost = `${env.AWS_ACCOUNT_ID}.dkr.ecr.${env.AWS_REGION}.amazonaws.com`;
+
+  // Ensure repo exists (idempotent create)
+  const desc = await capture('aws', [
+    'ecr',
+    'describe-repositories',
+    '--repository-names',
+    env.ECR_REPO_NAME,
+    '--region',
+    env.AWS_REGION,
+  ]);
+  if (desc.code !== 0) {
+    // eslint-disable-next-line no-console
+    console.log(info(`creating ECR repo ${env.ECR_REPO_NAME}`));
+    const created = await run('aws', [
+      'ecr',
+      'create-repository',
+      '--repository-name',
+      env.ECR_REPO_NAME,
+      '--image-scanning-configuration',
+      'scanOnPush=true',
+      '--region',
+      env.AWS_REGION,
+    ]);
+    if (created !== 0) {
+      // eslint-disable-next-line no-console
+      console.log(fail('failed to create ECR repository'));
+      closePrompt();
+      process.exit(1);
+    }
+  }
+
+  // Login
+  const loginCode = await pipe(
+    { cmd: 'aws', args: ['ecr', 'get-login-password', '--region', env.AWS_REGION] },
+    {
+      cmd: 'docker',
+      args: ['login', '--username', 'AWS', '--password-stdin', ecrHost],
+    },
+  );
+  if (loginCode !== 0) {
+    // eslint-disable-next-line no-console
+    console.log(fail('docker login to ECR failed'));
+    closePrompt();
+    process.exit(1);
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`logged in to ${ecrHost}`));
+
+  // Tag and push
+  const localImage = `${env.ECR_REPO_NAME}:${tag}`;
+  const remoteSha = `${ecrHost}/${env.ECR_REPO_NAME}:${tag}`;
+  const remoteLatest = `${ecrHost}/${env.ECR_REPO_NAME}:latest`;
+
+  await run('docker', ['tag', localImage, remoteSha]);
+  await run('docker', ['tag', localImage, remoteLatest]);
+
+  // Push with up to 3 retries on transient failures
+  for (let i = 1; i <= 3; i++) {
+    const code = await run('docker', ['push', remoteSha]);
+    if (code === 0) break;
+    if (i === 3) {
+      // eslint-disable-next-line no-console
+      console.log(fail('docker push failed after 3 attempts'));
+      closePrompt();
+      process.exit(1);
+    }
+    // eslint-disable-next-line no-console
+    console.log(warn(`push attempt ${i} failed, retrying in 10s`));
+    await sleep(10_000);
+  }
+  await run('docker', ['push', remoteLatest]);
+  // eslint-disable-next-line no-console
+  console.log(ok(`pushed ${bold(remoteSha)}`));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Confirmation gate (Tier B money gate)
+// ─────────────────────────────────────────────────────────────────────
+async function confirmationGate(env: EnvBag, skipConfirm: boolean): Promise<void> {
+  section('Confirmation · this is the money gate');
+  // eslint-disable-next-line no-console
+  console.log(
+    [
+      `  ${dim('account ')}${bold(env.AWS_ACCOUNT_ID)}`,
+      `  ${dim('region  ')}${bold(env.AWS_REGION)}`,
+      `  ${dim('stack   ')}${bold(env.CDK_STACK_NAME)}`,
+      `  ${dim('tier    ')}${bold(env.DEPLOY_TIER ?? '1')}`,
+    ].join('\n'),
+  );
+  // eslint-disable-next-line no-console
+  console.log(
+    '\n' +
+      yellow(
+        '  A first deploy creates ALB + NAT + VPC endpoints + DynamoDB + KMS + Fargate.\n  Approximate monthly fixed cost: $140 + Bedrock token spend.\n  Resources are RETAINED on stack destroy and require manual deletion.',
+      ),
+  );
+  if (skipConfirm) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  --yes flag set, proceeding without prompt'));
+    return;
+  }
+  const proceed = await confirm('\nProceed with cdk deploy?', false);
+  if (!proceed) {
+    // eslint-disable-next-line no-console
+    console.log(info('Deploy aborted. Image was already pushed to ECR; re-run when ready.'));
+    closePrompt();
+    process.exit(0);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// cdk deploy
+// ─────────────────────────────────────────────────────────────────────
+async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, string>>> {
+  section('cdk deploy');
+  if (existsSync(outputsPath)) {
+    writeFileSync(outputsPath, '{}'); // clear stale outputs
+  }
+  const code = await run(
+    'npx',
+    [
+      'cdk',
+      'deploy',
+      '--all',
+      '--require-approval',
+      'never',
+      '--outputs-file',
+      outputsPath,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        CDK_DEFAULT_ACCOUNT: env.AWS_ACCOUNT_ID,
+        CDK_DEFAULT_REGION: env.AWS_REGION,
+        DEPLOY_TIER: env.DEPLOY_TIER ?? '1',
+        CDK_STACK_NAME: env.CDK_STACK_NAME,
+      },
+    },
+  );
+  if (code !== 0) {
+    // eslint-disable-next-line no-console
+    console.log(fail('cdk deploy failed. Inspect CloudFormation events:'));
+    // eslint-disable-next-line no-console
+    console.log(
+      info(`aws cloudformation describe-stack-events --stack-name ${env.CDK_STACK_NAME}-Compute --region ${env.AWS_REGION}`),
+    );
+    closePrompt();
+    process.exit(1);
+  }
+  if (!existsSync(outputsPath)) {
+    // eslint-disable-next-line no-console
+    console.log(fail('cdk-outputs.json missing after deploy'));
+    closePrompt();
+    process.exit(1);
+  }
+  return JSON.parse(readFileSync(outputsPath, 'utf-8')) as Record<string, Record<string, string>>;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Deploy manifest
+// ─────────────────────────────────────────────────────────────────────
+async function writeDeployManifest(
+  env: EnvBag,
+  imageTag: string,
+  outputs: Record<string, Record<string, string>>,
+): Promise<void> {
+  section('Deploy manifest');
+  const manifest = {
+    version: imageTag,
+    deployedAt: new Date().toISOString(),
+    tier: Number(env.DEPLOY_TIER ?? '1'),
+    region: env.AWS_REGION,
+    account: env.AWS_ACCOUNT_ID,
+    stack: env.CDK_STACK_NAME,
+    outputs,
+  };
+  const tmpPath = join(repoRoot, 'deployment-manifest.json');
+  writeFileSync(tmpPath, JSON.stringify(manifest, null, 2));
+
+  if (env.DEPLOY_MANIFEST_BUCKET) {
+    // Ensure bucket exists; create if not.
+    const headBucket = await capture('aws', [
+      's3api',
+      'head-bucket',
+      '--bucket',
+      env.DEPLOY_MANIFEST_BUCKET,
+      '--region',
+      env.AWS_REGION,
+    ]);
+    if (headBucket.code !== 0) {
+      // eslint-disable-next-line no-console
+      console.log(info(`creating deployment manifest bucket ${env.DEPLOY_MANIFEST_BUCKET}`));
+      const createArgs =
+        env.AWS_REGION === 'us-east-1'
+          ? ['s3api', 'create-bucket', '--bucket', env.DEPLOY_MANIFEST_BUCKET, '--region', env.AWS_REGION]
+          : [
+              's3api',
+              'create-bucket',
+              '--bucket',
+              env.DEPLOY_MANIFEST_BUCKET,
+              '--region',
+              env.AWS_REGION,
+              '--create-bucket-configuration',
+              `LocationConstraint=${env.AWS_REGION}`,
+            ];
+      await run('aws', createArgs);
+    }
+    const cp = await run('aws', [
+      's3',
+      'cp',
+      tmpPath,
+      `s3://${env.DEPLOY_MANIFEST_BUCKET}/deployments/${imageTag}/manifest.json`,
+      '--region',
+      env.AWS_REGION,
+    ]);
+    if (cp === 0) {
+      // eslint-disable-next-line no-console
+      console.log(ok(`manifest uploaded to s3://${env.DEPLOY_MANIFEST_BUCKET}/deployments/${imageTag}/manifest.json`));
+    } else {
+      // eslint-disable-next-line no-console
+      console.log(warn('manifest upload failed; local copy retained'));
+    }
+  } else {
+    // eslint-disable-next-line no-console
+    console.log(dim('  no DEPLOY_MANIFEST_BUCKET configured; skipping S3 upload'));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Post-deploy instructions
+// ─────────────────────────────────────────────────────────────────────
+async function postDeployInstructions(
+  env: EnvBag,
+  outputs: Record<string, Record<string, string>>,
+): Promise<void> {
+  section('Post-deploy · manual steps');
+
+  const computeOutputs = findStackOutputs(outputs, 'Compute');
+  const albDns = computeOutputs?.AlbDnsName ?? null;
+
+  if (!albDns) {
+    // eslint-disable-next-line no-console
+    console.log(
+      warn(
+        'ALB DNS name not found in CDK outputs yet. Compute stack will expose it in session 3.',
+      ),
+    );
+    return;
+  }
+  // eslint-disable-next-line no-console
+  console.log(ok(`ALB ${bold(albDns)}`));
+  // eslint-disable-next-line no-console
+  console.log('\n  1. Slack Event Subscription URL:');
+  // eslint-disable-next-line no-console
+  console.log('     ' + cyan(`https://${albDns}/slack/events`));
+  // eslint-disable-next-line no-console
+  console.log('     ' + dim('paste into api.slack.com > your app > Event Subscriptions'));
+
+  const envParsed = parseEnvFile(readFileSync(envPath, 'utf-8'));
+  if (envParsed.TELEGRAM_TOKENS_JSON) {
+    // eslint-disable-next-line no-console
+    console.log('\n  2. Telegram webhook URL:');
+    // eslint-disable-next-line no-console
+    console.log('     ' + cyan(`https://${albDns}/tg/main/webhook`));
+    // eslint-disable-next-line no-console
+    console.log('     ' + dim('we can set this for you now'));
+    const autoSet = await confirm('Auto-set Telegram webhook?', true);
+    if (autoSet) {
+      try {
+        const tokens = JSON.parse(envParsed.TELEGRAM_TOKENS_JSON) as Record<string, string>;
+        const mainToken = tokens.main;
+        if (mainToken) {
+          const setResult = await fetch(
+            `https://api.telegram.org/bot${mainToken}/setWebhook`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: `https://${albDns}/tg/main/webhook`,
+                secret_token: envParsed.TELEGRAM_WEBHOOK_SECRET ?? '',
+                allowed_updates: ['message', 'callback_query', 'my_chat_member'],
+              }),
+            },
+          );
+          const json = (await setResult.json()) as { ok: boolean; description?: string };
+          if (json.ok) {
+            // eslint-disable-next-line no-console
+            console.log(ok('Telegram webhook set'));
+          } else {
+            // eslint-disable-next-line no-console
+            console.log(warn(`Telegram webhook failed: ${json.description ?? 'unknown'}`));
+          }
+        }
+      } catch (err) {
+        const e = err as { message?: string };
+        // eslint-disable-next-line no-console
+        console.log(warn(`Telegram setWebhook error: ${e.message ?? err}`));
+      }
+    }
+  }
+
+  // Persist ALB DNS to .env for status to find
+  const updatedEnv = parseEnvFile(readFileSync(envPath, 'utf-8'));
+  updatedEnv.ALB_DNS_NAME = albDns;
+  updatedEnv.DASHBOARD_URL = `https://${albDns}`;
+  updatedEnv.DEPLOYED_AT = new Date().toISOString();
+  writeFileSync(
+    envPath,
+    Object.entries(updatedEnv)
+      .filter(([_, v]) => v != null && v !== '')
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n') + '\n',
+    { mode: 0o600 },
+  );
+}
+
+function findStackOutputs(
+  outputs: Record<string, Record<string, string>>,
+  partialName: string,
+): Record<string, string> | undefined {
+  const key = Object.keys(outputs).find((k) => k.includes(partialName));
+  return key ? outputs[key] : undefined;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// ALB health poll
+// ─────────────────────────────────────────────────────────────────────
+async function waitForAlbHealthy(
+  outputs: Record<string, Record<string, string>>,
+): Promise<void> {
+  section('ALB health · waiting for healthy target');
+  const compute = findStackOutputs(outputs, 'Compute');
+  const albDns = compute?.AlbDnsName;
+  if (!albDns) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  no ALB DNS yet, skipping health poll'));
+    return;
+  }
+  const stop = spinner('polling /health');
+  for (let i = 1; i <= 20; i++) {
+    try {
+      const r = await fetch(`https://${albDns}/health`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (r.ok) {
+        stop(ok(`ALB healthy in ${i * 15}s`));
+        return;
+      }
+    } catch {
+      // expected during early boot; keep polling
+    }
+    await sleep(15_000);
+  }
+  stop(warn('ALB never reached healthy in 5 minutes. Check CloudWatch logs.'));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Fargate image-only redeploy
+// ─────────────────────────────────────────────────────────────────────
+async function rollFargateService(env: EnvBag): Promise<void> {
+  section('Rolling Fargate service');
+  const cluster = 'claudeclaw-cluster';
+  const service = 'claudeclaw-service';
+  const code = await run('aws', [
+    'ecs',
+    'update-service',
+    '--cluster',
+    cluster,
+    '--service',
+    service,
+    '--force-new-deployment',
+    '--region',
+    env.AWS_REGION,
+  ]);
+  if (code === 0) {
+    // eslint-disable-next-line no-console
+    console.log(ok('rolling deployment started'));
+  } else {
+    // eslint-disable-next-line no-console
+    console.log(warn('update-service failed (service may not exist yet)'));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Utils
+// ─────────────────────────────────────────────────────────────────────
+function parseEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+main().catch((err) => {
+  // eslint-disable-next-line no-console
+  console.error(red('\nfatal error during deploy:'));
+  // eslint-disable-next-line no-console
+  console.error(err);
+  closePrompt();
+  process.exit(1);
+});
