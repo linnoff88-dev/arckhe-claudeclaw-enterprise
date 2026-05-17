@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+build/
+*.tsbuildinfo
+
+# CDK
+cdk.out/
+cdk-outputs.json
+.cdk.staging/
+cdk.context.json
+
+# Per-machine Claude state
+.claude/
+
+# Environment and config (state, not source)
+.env
+.env.local
+.env.*.local
+claudeclaw.config.yaml
+
+# Test coverage
+coverage/
+*.lcov
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/*
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Local workspaces
+workspace/
+tmp/
+.tmp/
+
+# Deployment artifacts
+deploy-outputs.json
+deployment-manifest.json

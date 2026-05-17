@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1.7
+
+# ─────────────────────────────────────────────────────────────────────
+# Stage 1 · deps
+# Install dependencies in a layer separate from source so changes to
+# code don't bust the dependency cache.
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS deps
+WORKDIR /app
+
+# Copy only manifest files first
+COPY package.json package-lock.json* ./
+
+# `npm ci` is reproducible and respects package-lock.
+# `--omit=dev` keeps the runtime image lean.
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --ignore-scripts
+
+# ─────────────────────────────────────────────────────────────────────
+# Stage 2 · build
+# Install full deps (including TypeScript), compile src/ to dist/.
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS build
+WORKDIR /app
+
+COPY package.json package-lock.json* ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts
+
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+
+RUN npx tsc -p tsconfig.build.json
+
+# ─────────────────────────────────────────────────────────────────────
+# Stage 3 · runtime
+# Minimal image: alpine base, non-root user, just the production deps
+# and the compiled JS. Health check probes /health.
+# ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS runtime
+
+# Run as a non-root user. The node base image ships a `node` UID 1000.
+USER node
+WORKDIR /home/node/app
+
+ENV NODE_ENV=production \
+    PORT=3000
+
+COPY --from=deps --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --chown=node:node package.json ./
+
+EXPOSE 3000
+
+# Container-native healthcheck. ECS health checks override this at the
+# task definition level, but it's useful for `docker run` smoke tests.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
+
+CMD ["node", "dist/index.js"]

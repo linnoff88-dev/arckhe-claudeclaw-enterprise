@@ -1,0 +1,63 @@
+/**
+ * Hono HTTP server. Mounts:
+ *   - GET  /health    liveness, always 200 if the process is up
+ *   - GET  /ready     readiness, 200 only when configured to serve traffic
+ *   - GET  /          minimal banner for sanity checks during deploy
+ *
+ * Surface routes (/slack/*, /tg/*, /api/*) are added in later sessions
+ * when the adapters and dashboard handlers land.
+ */
+
+import { Hono } from 'hono';
+import { logger } from './observability/logger.js';
+import { type Env, isReadyForTraffic, loadEnv } from './config/env.js';
+
+export function buildApp(env: Env = loadEnv()): Hono {
+  const app = new Hono();
+
+  app.get('/health', (c) =>
+    c.json({
+      status: 'ok',
+      uptime: process.uptime(),
+      time: new Date().toISOString(),
+    }),
+  );
+
+  app.get('/ready', (c) => {
+    const ready = isReadyForTraffic(env);
+    return c.json(
+      {
+        status: ready ? 'ready' : 'not_ready',
+        bedrock: Boolean(env.BEDROCK_DEFAULT_MODEL ?? env.BEDROCK_SONNET_MODEL),
+        slack: Boolean(env.SLACK_BOT_TOKEN),
+        telegram: Boolean(env.TELEGRAM_TOKENS_JSON),
+      },
+      ready ? 200 : 503,
+    );
+  });
+
+  app.get('/', (c) =>
+    c.text(
+      [
+        'ClaudeClaw Enterprise',
+        `env: ${env.NODE_ENV}`,
+        `region: ${env.AWS_REGION}`,
+        'See /health and /ready for status.',
+      ].join('\n'),
+    ),
+  );
+
+  // Surface routes (added in later sessions):
+  //   app.route('/slack', slackAdapter);
+  //   app.route('/tg', telegramAdapter);
+  //   app.route('/api', dashboardApi);
+
+  app.onError((err, c) => {
+    logger.error({ err: err instanceof Error ? err.message : String(err) }, 'unhandled error');
+    return c.json({ error: 'internal_error' }, 500);
+  });
+
+  app.notFound((c) => c.json({ error: 'not_found', path: c.req.path }, 404));
+
+  return app;
+}

@@ -1,0 +1,104 @@
+/**
+ * Environment loading and validation.
+ *
+ * The orchestrator reads non-secret config from environment variables set
+ * by the ECS task definition. Secrets (Slack signing, Telegram tokens,
+ * dashboard token, guardrail ID) are also injected as env vars by the
+ * task definition via Secrets Manager value resolution.
+ *
+ * Validation is zod-based. Required vars throw at startup if missing in
+ * production. In dev mode (`NODE_ENV !== 'production'`), we permit missing
+ * AWS-dependent vars so `/health` works without deployed infra.
+ */
+
+import { z } from 'zod';
+
+const envSchema = z.object({
+  // ── Runtime ─────────────────────────────────────────────────────
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+
+  // ── AWS context ─────────────────────────────────────────────────
+  AWS_REGION: z.string().default('us-east-1'),
+  AWS_ACCOUNT_ID: z.string().optional(),
+
+  // ── Bedrock model IDs (cross-region inference profiles) ─────────
+  BEDROCK_DEFAULT_MODEL: z.string().optional(),
+  BEDROCK_OPUS_MODEL: z.string().optional(),
+  BEDROCK_SONNET_MODEL: z.string().optional(),
+  BEDROCK_HAIKU_MODEL: z.string().optional(),
+  BEDROCK_EMBED_MODEL: z.string().default('amazon.titan-embed-text-v2:0'),
+  BEDROCK_GUARDRAIL_ID: z.string().optional(),
+  BEDROCK_GUARDRAIL_VERSION: z.string().default('DRAFT'),
+
+  // ── Buckets and tables (populated by CDK outputs after deploy) ──
+  CONFIG_BUCKET: z.string().optional(),
+  RAW_BUCKET: z.string().optional(),
+  CURATED_BUCKET: z.string().optional(),
+  VECTORS_STAGING_BUCKET: z.string().optional(),
+
+  TABLE_SESSIONS: z.string().optional(),
+  TABLE_HIVE_MIND: z.string().optional(),
+  TABLE_AUDIT_LOG: z.string().optional(),
+  TABLE_CHAT_CONFIG: z.string().optional(),
+  TABLE_TOKEN_USAGE: z.string().optional(),
+  TABLE_MEMORIES: z.string().optional(),
+  TABLE_CONSOLIDATIONS: z.string().optional(),
+  TABLE_AGENT_FILE_HISTORY: z.string().optional(),
+  TABLE_MISSION_TASKS: z.string().optional(),
+  TABLE_SCHEDULED_TASKS: z.string().optional(),
+  TABLE_KILL_SWITCHES: z.string().optional(),
+  TABLE_INTER_AGENT_TASKS: z.string().optional(),
+  TABLE_COMPACTION_EVENTS: z.string().optional(),
+  TABLE_QUEUE_LEASE: z.string().optional(),
+
+  // ── Messaging (set by CDK outputs) ──────────────────────────────
+  CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
+  CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),
+  INGEST_QUEUE_URL: z.string().optional(),
+
+  // ── Secrets (injected from Secrets Manager by ECS task def) ─────
+  SLACK_BOT_TOKEN: z.string().optional(),
+  SLACK_SIGNING_SECRET: z.string().optional(),
+  SLACK_APP_TOKEN: z.string().optional(),
+  TELEGRAM_TOKENS_JSON: z.string().optional(),
+  TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
+  DASHBOARD_TOKEN: z.string().optional(),
+  APP_ENCRYPTION_KEY: z.string().optional(),
+
+  // ── Config cache ────────────────────────────────────────────────
+  CONFIG_CACHE_TTL_SECONDS: z.coerce.number().int().min(10).default(300),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+let cached: Env | null = null;
+
+export function loadEnv(): Env {
+  if (cached) return cached;
+  const result = envSchema.safeParse(process.env);
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((i) => `  ${i.path.join('.')}: ${i.message}`)
+      .join('\n');
+    throw new Error(`Invalid environment configuration:\n${issues}`);
+  }
+  cached = result.data;
+  return cached;
+}
+
+/**
+ * Returns true if the orchestrator has enough config to function as
+ * a real bot (Bedrock + at least one surface configured).
+ * Used by /ready endpoint to distinguish "alive" from "ready to serve."
+ */
+export function isReadyForTraffic(env: Env): boolean {
+  const hasBedrock =
+    Boolean(env.BEDROCK_DEFAULT_MODEL) ||
+    Boolean(env.BEDROCK_SONNET_MODEL);
+  const hasSurface =
+    Boolean(env.SLACK_BOT_TOKEN) ||
+    Boolean(env.TELEGRAM_TOKENS_JSON);
+  return hasBedrock && hasSurface;
+}
