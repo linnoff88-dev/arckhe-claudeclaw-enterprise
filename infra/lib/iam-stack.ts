@@ -123,6 +123,25 @@ export class IamStack extends Stack implements IamOutputs {
         resources: ['*'],
       }),
     );
+
+    // AWS Marketplace permissions for Bedrock to auto-verify foundation
+    // model subscriptions on first invocation per region. Required for
+    // cross-region inference profiles that route to multiple destination
+    // regions. Without these, the first call may succeed (cached) but
+    // subsequent calls to other destinations fail with "Model access
+    // is denied due to AWS Marketplace actions required".
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'BedrockMarketplaceSubscription',
+        effect: Effect.ALLOW,
+        actions: [
+          'aws-marketplace:ViewSubscriptions',
+          'aws-marketplace:Subscribe',
+          'aws-marketplace:Unsubscribe',
+        ],
+        resources: ['*'],
+      }),
+    );
     if (props.tier >= 2) {
       this.taskRole.addToPolicy(
         new PolicyStatement({
