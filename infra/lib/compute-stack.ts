@@ -277,8 +277,9 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       securityGroup: props.albSecurityGroup,
       idleTimeout: Duration.seconds(TIER_DEFAULTS.albIdleTimeoutSec),
     });
-    // ALB access logs to the logs bucket
-    this.loadBalancer.logAccessLogs(props.logsBucket, 'alb/');
+    // ALB access logs to the logs bucket. ALB rejects prefixes that start
+    // or end with '/'; use bare segment.
+    this.loadBalancer.logAccessLogs(props.logsBucket, 'alb');
 
     const targetGroup = new ApplicationTargetGroup(this, 'TargetGroup', {
       vpc: props.vpc,
