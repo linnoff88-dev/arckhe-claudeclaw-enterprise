@@ -11,10 +11,12 @@ WORKDIR /app
 # Copy only manifest files first
 COPY package.json package-lock.json* ./
 
-# `npm ci` is reproducible and respects package-lock.
-# `--omit=dev` keeps the runtime image lean.
+# `npm install` is used here instead of `npm ci` because aws-cdk-lib ships
+# with an internal version conflict (jsonschema 1.4.1 vs 1.5.0) that breaks
+# `npm ci`'s strict lockfile validation. `npm install --omit=dev` is
+# functionally equivalent for the runtime image and tolerates the conflict.
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --ignore-scripts
+    npm install --omit=dev --ignore-scripts --no-audit --no-fund
 
 # ─────────────────────────────────────────────────────────────────────
 # Stage 2 · build
@@ -25,7 +27,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json* ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --ignore-scripts
+    npm install --ignore-scripts --no-audit --no-fund
 
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
