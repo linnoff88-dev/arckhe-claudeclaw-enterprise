@@ -65,6 +65,12 @@ export async function sendChatAction(
   }
 }
 
+export interface SendMessageResult {
+  ok: boolean;
+  messageId?: number;
+  error?: string;
+}
+
 export async function sendMessage(
   agentId: string,
   chatId: string | number,
@@ -73,7 +79,7 @@ export async function sendMessage(
     replyToMessageId?: number;
     parseMode?: 'MarkdownV2' | 'HTML';
   } = {},
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<SendMessageResult> {
   const token = getBotToken(agentId);
   if (!token) {
     return { ok: false, error: `no Telegram token for agent '${agentId}'` };
@@ -88,19 +94,62 @@ export async function sendMessage(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!r.ok) {
-      const errBody = await r.text();
+    const json = (await r.json().catch(() => null)) as
+      | { ok?: boolean; result?: { message_id?: number }; description?: string }
+      | null;
+    if (!r.ok || !json?.ok) {
       logger.warn(
-        { agentId, chatId, status: r.status, body: truncateForLog(errBody, 200) },
+        {
+          agentId,
+          chatId,
+          status: r.status,
+          description: truncateForLog(json?.description ?? '', 200),
+        },
         'telegram sendMessage failed',
       );
-      return { ok: false, error: `HTTP ${r.status}` };
+      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
     }
-    return { ok: true };
+    return { ok: true, messageId: json.result?.message_id };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn({ agentId, chatId, err: msg }, 'telegram sendMessage threw');
     return { ok: false, error: msg };
+  }
+}
+
+/**
+ * Edit an existing message's text. Used for streaming.
+ * Telegram throws "message is not modified" if the text matches the
+ * current value verbatim — we swallow that since it's harmless.
+ */
+export async function editMessage(
+  agentId: string,
+  chatId: string | number,
+  messageId: number,
+  text: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const token = getBotToken(agentId);
+  if (!token) return { ok: false, error: 'no token' };
+  if (!text) return { ok: false, error: 'empty text' };
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+    });
+    const json = (await r.json().catch(() => null)) as
+      | { ok?: boolean; description?: string }
+      | null;
+    if (!r.ok || !json?.ok) {
+      // "message is not modified" is benign — same text as before
+      if (json?.description?.includes('not modified')) {
+        return { ok: true };
+      }
+      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

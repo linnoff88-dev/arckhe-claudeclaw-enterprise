@@ -1,0 +1,158 @@
+/**
+ * Sessions repository: per-(agent, chat) conversation history.
+ *
+ * Schema (DDB sessions table):
+ *   PK: AGENT#{agentId}
+ *   SK: CHAT#{chatId}
+ *   turns: Array<{role, text, ts}>  (last N turns; we cap on write)
+ *   modelOverride: string | undefined
+ *   updatedAt: epoch seconds
+ *   ttl: epoch seconds (7 days from updatedAt; auto-deletes idle sessions)
+ *
+ * Item-size budget: ~50KB (well under DDB's 400KB cap). Turns trimmed
+ * to 20 most-recent on every write.
+ */
+
+import {
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+  DeleteCommand,
+} from '@aws-sdk/lib-dynamodb';
+import { ddb } from './ddb.js';
+
+const TABLE = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
+const MAX_TURNS = 20;
+const TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+
+export interface Turn {
+  role: 'user' | 'assistant';
+  text: string;
+  ts: number; // epoch seconds
+}
+
+export interface Session {
+  agentId: string;
+  chatId: string;
+  turns: Turn[];
+  modelOverride?: string;
+  updatedAt: number;
+}
+
+function pk(agentId: string): string {
+  return `AGENT#${agentId}`;
+}
+function sk(chatId: string): string {
+  return `CHAT#${chatId}`;
+}
+
+export async function getSession(
+  agentId: string,
+  chatId: string,
+): Promise<Session | null> {
+  const out = await ddb().send(
+    new GetCommand({
+      TableName: TABLE,
+      Key: { PK: pk(agentId), SK: sk(chatId) },
+    }),
+  );
+  if (!out.Item) return null;
+  return {
+    agentId,
+    chatId,
+    turns: (out.Item.turns as Turn[] | undefined) ?? [],
+    modelOverride: out.Item.modelOverride as string | undefined,
+    updatedAt: (out.Item.updatedAt as number | undefined) ?? 0,
+  };
+}
+
+/**
+ * Append two turns (user + assistant) to the session, trimming to
+ * MAX_TURNS most recent. Creates the session if missing. Refreshes TTL.
+ */
+export async function appendTurns(
+  agentId: string,
+  chatId: string,
+  newTurns: Turn[],
+): Promise<void> {
+  const existing = await getSession(agentId, chatId);
+  const merged = [...(existing?.turns ?? []), ...newTurns].slice(-MAX_TURNS);
+  const now = Math.floor(Date.now() / 1000);
+  await ddb().send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: pk(agentId),
+        SK: sk(chatId),
+        turns: merged,
+        ...(existing?.modelOverride ? { modelOverride: existing.modelOverride } : {}),
+        updatedAt: now,
+        ttl: now + TTL_SECONDS,
+      },
+    }),
+  );
+}
+
+/** Set or clear the per-chat model override. */
+export async function setModelOverride(
+  agentId: string,
+  chatId: string,
+  modelId: string | null,
+): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  if (modelId) {
+    await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: pk(agentId), SK: sk(chatId) },
+        UpdateExpression: 'SET modelOverride = :m, updatedAt = :u, #t = :t',
+        ExpressionAttributeNames: { '#t': 'ttl' },
+        ExpressionAttributeValues: {
+          ':m': modelId,
+          ':u': now,
+          ':t': now + TTL_SECONDS,
+        },
+      }),
+    );
+  } else {
+    await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: pk(agentId), SK: sk(chatId) },
+        UpdateExpression: 'REMOVE modelOverride SET updatedAt = :u',
+        ExpressionAttributeValues: { ':u': now },
+      }),
+    );
+  }
+}
+
+/** /newchat — wipe history but keep the row so model override persists. */
+export async function clearSession(agentId: string, chatId: string): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  await ddb().send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: pk(agentId), SK: sk(chatId) },
+      UpdateExpression: 'SET turns = :empty, updatedAt = :u, #t = :t',
+      ExpressionAttributeNames: { '#t': 'ttl' },
+      ExpressionAttributeValues: {
+        ':empty': [],
+        ':u': now,
+        ':t': now + TTL_SECONDS,
+      },
+    }),
+  );
+}
+
+/** Delete the session entirely. */
+export async function deleteSession(
+  agentId: string,
+  chatId: string,
+): Promise<void> {
+  await ddb().send(
+    new DeleteCommand({
+      TableName: TABLE,
+      Key: { PK: pk(agentId), SK: sk(chatId) },
+    }),
+  );
+}

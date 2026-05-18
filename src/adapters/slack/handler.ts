@@ -1,0 +1,216 @@
+/**
+ * Slack Events API + slash command handlers.
+ *
+ * Mounted at /slack/* from server.ts. Three routes:
+ *   POST /slack/events       Events API (app_mention, message.im, etc.)
+ *   POST /slack/commands     Slash commands (/claw, /model, /agent)
+ *   POST /slack/interactive  Modal + button callbacks (placeholder)
+ *
+ * Signature verification runs first on raw body. 3-second ack pattern:
+ *   - URL verification handshake replies inline with the challenge
+ *   - Everything else acks 200 immediately, processes async
+ */
+
+import { Hono } from 'hono';
+import { logger, truncateForLog } from '../../observability/logger.js';
+import { verifySlackSignature } from './verify.js';
+import { postMessage, updateMessage, describeSenderError } from './send.js';
+import type { SlackEventCallback, SlackInbound } from './types.js';
+import { runAgentTurn } from '../../agent/agent-loop.js';
+import { runCommand } from '../../agent/commands.js';
+import { pickAgent } from '../../agent/picker.js';
+import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
+import { loadAgent } from '../../lib/config/agent-loader.js';
+
+const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
+
+/** In-memory dedup set (Slack retries on non-200 within 3s). */
+const seenEventIds = new Set<string>();
+function rememberEvent(id: string): boolean {
+  if (seenEventIds.has(id)) return false;
+  seenEventIds.add(id);
+  // Cap memory: drop oldest 100 entries when the set gets big
+  if (seenEventIds.size > 500) {
+    const it = seenEventIds.values();
+    for (let i = 0; i < 100; i++) seenEventIds.delete(it.next().value!);
+  }
+  return true;
+}
+
+export function buildSlackRouter(): Hono {
+  const router = new Hono();
+
+  router.post('/events', async (c) => {
+    const rawBody = await c.req.text();
+    const signature = c.req.header('x-slack-signature');
+    const timestamp = c.req.header('x-slack-request-timestamp');
+    const signingSecret = process.env.SLACK_SIGNING_SECRET ?? '';
+
+    if (signingSecret && signingSecret !== 'REPLACE_ME') {
+      const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
+      if (!v.ok) {
+        logger.warn({ reason: v.reason }, 'slack signature rejected');
+        return c.json({ error: 'unauthorized', reason: v.reason }, 401);
+      }
+    } else {
+      logger.warn({}, 'slack signing secret not configured; accepting unsigned');
+    }
+
+    let payload: SlackInbound;
+    try {
+      payload = JSON.parse(rawBody) as SlackInbound;
+    } catch {
+      return c.json({ error: 'invalid_json' }, 400);
+    }
+
+    // URL verification handshake (one-time, when wiring the app)
+    if (payload.type === 'url_verification') {
+      return c.json({ challenge: payload.challenge });
+    }
+
+    if (payload.type !== 'event_callback') {
+      return c.json({ ok: true, ignored: (payload as { type: string }).type });
+    }
+    const callback = payload;
+
+    // Dedupe Slack retries
+    if (!rememberEvent(callback.event_id)) {
+      return c.json({ ok: true, duplicate: true });
+    }
+
+    // Drop bot messages (avoid feedback loops) and non-text events
+    const ev = callback.event;
+    if (ev.bot_id) return c.json({ ok: true, ignored: 'bot_message' });
+    if (!ev.text || !ev.channel) return c.json({ ok: true, ignored: 'no_text' });
+
+    logger.info(
+      {
+        type: ev.type,
+        channel: ev.channel,
+        channelType: ev.channel_type,
+        text: truncateForLog(ev.text, 80),
+      },
+      'slack event received',
+    );
+
+    void handleSlackEvent(callback);
+    return c.json({ ok: true });
+  });
+
+  router.post('/commands', async (c) => {
+    const rawBody = await c.req.text();
+    const signature = c.req.header('x-slack-signature');
+    const timestamp = c.req.header('x-slack-request-timestamp');
+    const signingSecret = process.env.SLACK_SIGNING_SECRET ?? '';
+    if (signingSecret && signingSecret !== 'REPLACE_ME') {
+      const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
+      if (!v.ok) return c.json({ error: 'unauthorized' }, 401);
+    }
+    // Slash commands come as form-encoded
+    const params = new URLSearchParams(rawBody);
+    const channel = params.get('channel_id') ?? '';
+    const text = params.get('text') ?? '';
+    const command = params.get('command') ?? '';
+    const userId = params.get('user_id') ?? '';
+
+    logger.info(
+      { command, channel, userId, text: truncateForLog(text, 80) },
+      'slack slash command',
+    );
+
+    // Run command synchronously and reply ephemerally
+    const result = await runCommand('main', `slack:${channel}`, `${command} ${text}`);
+    return c.json({
+      response_type: 'ephemeral',
+      text: result?.reply ?? `Unknown command ${command}.`,
+    });
+  });
+
+  router.post('/interactive', async (c) => {
+    // Block Kit modal submissions / button clicks. Placeholder for now.
+    return c.json({ ok: true });
+  });
+
+  return router;
+}
+
+async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
+  const ev = callback.event;
+  const channel = ev.channel!;
+  const rawText = stripSlackMentions(ev.text ?? '');
+  const chatId = `slack:${channel}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+
+  const sticky = (await getSession('main', chatId))?.turns.length ? 'main' : undefined;
+  const picked = pickAgent(rawText, sticky);
+  const targetAgentId = picked.agentId;
+  const userText = picked.cleanText || rawText;
+
+  // Slash command routing inside a regular message (rare, but supported)
+  const cmd = await runCommand(targetAgentId, chatId, userText);
+  if (cmd && cmd.reply) {
+    await postMessage(channel, cmd.reply, { threadTs: ev.thread_ts });
+    return;
+  }
+
+  // Load context
+  const session = await getSession(targetAgentId, chatId);
+  const history = session?.turns ?? [];
+  const modelOverride = session?.modelOverride;
+  const agent = await loadAgent(targetAgentId);
+
+  // Post a placeholder we'll edit as the stream flows in
+  const placeholder = await postMessage(channel, '…', {
+    threadTs: ev.thread_ts,
+    persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
+  });
+  if (!placeholder.ok || !placeholder.ts) {
+    logger.error(
+      { channel, err: describeSenderError(placeholder.error) },
+      'slack placeholder send failed',
+    );
+    return;
+  }
+  const placeholderTs = placeholder.ts;
+
+  let lastEditAt = 0;
+  let lastSent = '';
+  const onChunk = (text: string): void => {
+    const now = Date.now();
+    if (now - lastEditAt < 1_400) return;
+    if (text === lastSent) return;
+    lastSent = text;
+    lastEditAt = now;
+    void updateMessage(channel, placeholderTs, text);
+  };
+
+  try {
+    const result = await runAgentTurn({
+      agentId: targetAgentId,
+      chatId,
+      userText,
+      history,
+      modelOverride,
+      onChunk,
+    });
+
+    const footer = SHOW_FOOTER
+      ? `\n\n_${result.modelId.split('.').pop()} · ${Math.round(result.latencyMs)}ms · $${result.costUsd.toFixed(4)}_`
+      : '';
+    await updateMessage(channel, placeholderTs, result.text + footer);
+
+    const now = Math.floor(Date.now() / 1000);
+    await appendTurns(targetAgentId, chatId, [
+      { role: 'user', text: userText, ts: now },
+      { role: 'assistant', text: result.text, ts: now },
+    ]);
+  } catch (err) {
+    const errMessage = err instanceof Error ? err.message : String(err);
+    logger.error({ channel, agentId: targetAgentId, errMessage }, 'agent turn failed');
+    await updateMessage(channel, placeholderTs, `Something went wrong: ${errMessage.slice(0, 300)}`);
+  }
+}
+
+/** Strip <@U123> mentions Slack inserts around the bot user. */
+function stripSlackMentions(text: string): string {
+  return text.replace(/<@[A-Z0-9]+>/g, '').replace(/\s+/g, ' ').trim();
+}

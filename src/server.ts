@@ -13,6 +13,12 @@ import { secureHeaders } from 'hono/secure-headers';
 import { logger } from './observability/logger.js';
 import { type Env, isReadyForTraffic } from './config/env.js';
 import { buildTelegramRouter } from './adapters/telegram/handler.js';
+import { buildSlackRouter } from './adapters/slack/handler.js';
+// Side-effect import: registers get_time / list_agents / s3_vectors_search
+// into the global ToolRegistry. Imported here (not inside registry.ts)
+// to avoid the circular-init issue where `tools` was undefined under
+// ESM hoisting when builtin-tools loaded first.
+import './lib/tools/builtin-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();
@@ -23,6 +29,7 @@ export function buildApp(env: Env): Hono {
   app.use('*', secureHeaders());
 
   app.route('/tg', buildTelegramRouter());
+  app.route('/slack', buildSlackRouter());
 
   app.get('/health', (c) =>
     c.json({

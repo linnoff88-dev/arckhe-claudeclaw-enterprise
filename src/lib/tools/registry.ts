@@ -1,0 +1,74 @@
+/**
+ * Tool registry: a minimal abstraction over Bedrock Converse tool use.
+ *
+ * Each tool exposes a JSON schema (`spec`) that gets passed to Bedrock,
+ * and a handler that runs when the model decides to call it. The agent
+ * loop iterates: model emits toolUse → handler runs → result goes back
+ * to the model → repeat until end_turn.
+ *
+ * v1 ships with synchronous, single-process tools. Long-running tools
+ * (Athena queries, web search, etc.) get deferred to async dispatch
+ * later.
+ */
+
+import type { Tool as BedrockTool } from '@aws-sdk/client-bedrock-runtime';
+
+export interface ToolContext {
+  agentId: string;
+  chatId: string;
+}
+
+export interface ToolResult {
+  /** Free-form text returned to the model. */
+  text: string;
+  /** Mark this as an error result so the model knows. */
+  isError?: boolean;
+}
+
+export interface ToolHandler {
+  /** Bedrock spec — what the model sees. */
+  spec: BedrockTool;
+  /** Implementation. */
+  invoke: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
+  /** Allowlist gate. Only agents in this set get the tool. Empty = all. */
+  allowedAgents?: Set<string>;
+}
+
+class ToolRegistry {
+  private tools = new Map<string, ToolHandler>();
+
+  register(name: string, handler: ToolHandler): void {
+    this.tools.set(name, handler);
+  }
+
+  /** Bedrock toolConfig.tools list filtered for a given agent. */
+  listFor(agentId: string): BedrockTool[] {
+    const out: BedrockTool[] = [];
+    for (const [, h] of this.tools) {
+      if (h.allowedAgents && h.allowedAgents.size > 0 && !h.allowedAgents.has(agentId)) {
+        continue;
+      }
+      out.push(h.spec);
+    }
+    return out;
+  }
+
+  async invoke(
+    name: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+  ): Promise<ToolResult> {
+    const handler = this.tools.get(name);
+    if (!handler) {
+      return { text: `Unknown tool: ${name}`, isError: true };
+    }
+    try {
+      return await handler.invoke(args, ctx);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { text: `Tool '${name}' failed: ${msg}`, isError: true };
+    }
+  }
+}
+
+export const tools = new ToolRegistry();

@@ -1,21 +1,25 @@
 /**
- * Thin wrapper around the Bedrock Runtime client.
+ * Bedrock Runtime client wrapper.
  *
- * Session 4 scope: non-streaming Converse with retry, fallback model
- * chain on AccessDeniedException, optional guardrail attachment. No
- * tool dispatch yet (that lands when the tool registry does).
+ * Exposes:
+ *   - converseTurn: single-shot, returns final text + usage
+ *   - converseStreamTurn: streams text deltas via callback, returns final stats
  *
- * Cross-region inference profiles (model ids prefixed with `us.` or
- * `eu.`) work transparently here — Bedrock routes the call internally.
+ * Cross-region inference profiles work transparently. Retry on
+ * ThrottlingException + ServiceUnavailableException + ModelNotReady.
+ * Tool dispatch (toolUse handling) lands in a follow-up commit once
+ * the tool registry is wired.
  */
 
 import {
   BedrockRuntimeClient,
   ConverseCommand,
+  ConverseStreamCommand,
   type ConverseCommandInput,
   type ConverseCommandOutput,
   type Message,
   type SystemContentBlock,
+  type Tool as BedrockTool,
 } from '@aws-sdk/client-bedrock-runtime';
 import { logger } from '../../observability/logger.js';
 import { turnCost } from './models.js';
@@ -36,10 +40,12 @@ export interface ConverseTurnInput {
   history?: Message[];
   maxTokens?: number;
   temperature?: number;
-  /** Optional Bedrock Guardrail. Off by default in session 4. */
+  /** Optional Bedrock Guardrail. Off when guardrail.id is empty or 'REPLACE_ME'. */
   guardrail?: { id: string; version: string };
   /** Retry budget. Default 3. */
   maxRetries?: number;
+  /** Optional tool config. When set, Bedrock may emit toolUse blocks. */
+  tools?: BedrockTool[];
 }
 
 export interface ConverseTurnOutput {
@@ -52,7 +58,12 @@ export interface ConverseTurnOutput {
   latencyMs: number;
 }
 
-export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTurnOutput> {
+export interface ConverseStreamCallbacks {
+  /** Called with cumulative text after each chunk. */
+  onChunk?: (cumulativeText: string) => void;
+}
+
+function buildParams(input: ConverseTurnInput): ConverseCommandInput {
   const messages: Message[] = [
     ...(input.history ?? []),
     { role: 'user', content: [{ text: input.userText }] },
@@ -60,7 +71,6 @@ export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTu
   const system: SystemContentBlock[] = input.systemPrompt
     ? [{ text: input.systemPrompt }]
     : [];
-
   const params: ConverseCommandInput = {
     modelId: input.modelId,
     system,
@@ -70,64 +80,127 @@ export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTu
       temperature: input.temperature ?? 0.7,
     },
   };
-  if (input.guardrail && input.guardrail.id) {
+  if (input.guardrail && input.guardrail.id && input.guardrail.id !== 'REPLACE_ME') {
     params.guardrailConfig = {
       guardrailIdentifier: input.guardrail.id,
       guardrailVersion: input.guardrail.version,
     };
   }
+  if (input.tools && input.tools.length > 0) {
+    params.toolConfig = { tools: input.tools };
+  }
+  return params;
+}
 
-  const maxRetries = input.maxRetries ?? 3;
+function isRetryable(name: string): boolean {
+  return (
+    name === 'ThrottlingException' ||
+    name === 'ServiceUnavailableException' ||
+    name === 'ModelNotReadyException' ||
+    name === 'ModelTimeoutException'
+  );
+}
+
+async function withRetry<T>(
+  modelId: string,
+  maxRetries: number,
+  op: () => Promise<T>,
+): Promise<T> {
   let lastErr: unknown = null;
-  const t0 = Date.now();
-
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
-      const out: ConverseCommandOutput = await client().send(new ConverseCommand(params));
-      const blocks = out.output?.message?.content ?? [];
-      const text = blocks
-        .map((b) => ('text' in b ? b.text ?? '' : ''))
-        .join('')
-        .trim();
-      const inputTokens = out.usage?.inputTokens ?? 0;
-      const outputTokens = out.usage?.outputTokens ?? 0;
-      return {
-        text,
-        modelId: input.modelId,
-        inputTokens,
-        outputTokens,
-        costUsd: turnCost(input.modelId, inputTokens, outputTokens),
-        stopReason: out.stopReason ?? 'unknown',
-        latencyMs: Date.now() - t0,
-      };
+      return await op();
     } catch (err) {
       lastErr = err;
       const name = (err as { name?: string }).name ?? '';
-      const isRetryable =
-        name === 'ThrottlingException' ||
-        name === 'ServiceUnavailableException' ||
-        name === 'ModelNotReadyException' ||
-        name === 'ModelTimeoutException';
-      if (!isRetryable || attempt === maxRetries - 1) {
+      if (!isRetryable(name) || attempt === maxRetries - 1) {
         logger.error(
           {
-            modelId: input.modelId,
+            modelId,
             errName: name,
             attempt,
             errMessage: err instanceof Error ? err.message : String(err),
           },
-          'bedrock converse failed',
+          'bedrock call failed',
         );
         throw err;
       }
-      // exponential backoff: 500ms, 1s, 2s
       const wait = 500 * Math.pow(2, attempt);
-      logger.warn(
-        { modelId: input.modelId, errName: name, attempt, wait },
-        'bedrock retry',
-      );
+      logger.warn({ modelId, errName: name, attempt, wait }, 'bedrock retry');
       await new Promise((r) => setTimeout(r, wait));
     }
   }
   throw lastErr;
+}
+
+export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTurnOutput> {
+  const params = buildParams(input);
+  const maxRetries = input.maxRetries ?? 3;
+  const t0 = Date.now();
+
+  const out = await withRetry<ConverseCommandOutput>(
+    input.modelId,
+    maxRetries,
+    () => client().send(new ConverseCommand(params)),
+  );
+  const blocks = out.output?.message?.content ?? [];
+  const text = blocks
+    .map((b) => ('text' in b ? b.text ?? '' : ''))
+    .join('')
+    .trim();
+  const inputTokens = out.usage?.inputTokens ?? 0;
+  const outputTokens = out.usage?.outputTokens ?? 0;
+  return {
+    text,
+    modelId: input.modelId,
+    inputTokens,
+    outputTokens,
+    costUsd: turnCost(input.modelId, inputTokens, outputTokens),
+    stopReason: out.stopReason ?? 'unknown',
+    latencyMs: Date.now() - t0,
+  };
+}
+
+export async function converseStreamTurn(
+  input: ConverseTurnInput,
+  callbacks: ConverseStreamCallbacks = {},
+): Promise<ConverseTurnOutput> {
+  const params = buildParams(input);
+  const maxRetries = input.maxRetries ?? 3;
+  const t0 = Date.now();
+
+  const stream = await withRetry(input.modelId, maxRetries, () =>
+    client().send(new ConverseStreamCommand(params)),
+  );
+
+  let text = '';
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let stopReason = 'unknown';
+
+  if (stream.stream) {
+    for await (const event of stream.stream) {
+      if (event.contentBlockDelta?.delta?.text) {
+        text += event.contentBlockDelta.delta.text;
+        callbacks.onChunk?.(text);
+      }
+      if (event.messageStop?.stopReason) {
+        stopReason = event.messageStop.stopReason;
+      }
+      if (event.metadata?.usage) {
+        inputTokens = event.metadata.usage.inputTokens ?? 0;
+        outputTokens = event.metadata.usage.outputTokens ?? 0;
+      }
+    }
+  }
+
+  return {
+    text: text.trim(),
+    modelId: input.modelId,
+    inputTokens,
+    outputTokens,
+    costUsd: turnCost(input.modelId, inputTokens, outputTokens),
+    stopReason,
+    latencyMs: Date.now() - t0,
+  };
 }
