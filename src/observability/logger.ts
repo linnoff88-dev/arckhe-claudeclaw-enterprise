@@ -9,7 +9,10 @@
 
 import { pino, type Logger } from 'pino';
 
-const isDev = process.env.NODE_ENV !== 'production';
+// pino-pretty is a devDependency only. Enable it explicitly via LOG_PRETTY=1
+// in dev shells. In production (and any unknown env) we emit raw JSON so
+// CloudWatch Logs ingests structured fields cleanly.
+const isPretty = process.env.LOG_PRETTY === '1';
 
 export const logger: Logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
@@ -18,7 +21,7 @@ export const logger: Logger = pino({
     env: process.env.NODE_ENV ?? 'development',
   },
   timestamp: pino.stdTimeFunctions.isoTime,
-  transport: isDev
+  transport: isPretty
     ? {
         target: 'pino-pretty',
         options: {

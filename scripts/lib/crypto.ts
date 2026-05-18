@@ -6,7 +6,7 @@
  * - PIN hash: `salt:sha256(salt + pin)` so we can verify without storing the PIN.
  */
 
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 export function generateHexToken(bytes = 32): string {
   return randomBytes(bytes).toString('hex');
@@ -30,5 +30,9 @@ export function verifyPin(pin: string, hashed: string): boolean {
   const [salt, expected] = hashed.split(':');
   if (!salt || !expected) return false;
   const actual = createHash('sha256').update(salt + pin).digest('hex');
-  return actual === expected;
+  // Constant-time comparison to prevent timing attacks
+  const a = Buffer.from(actual, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }

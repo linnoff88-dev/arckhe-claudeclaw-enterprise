@@ -14,13 +14,16 @@ import {
   PropagatedTagSource,
 } from 'aws-cdk-lib/aws-ecs';
 import type { IVpc, SecurityGroup } from 'aws-cdk-lib/aws-ec2';
+import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import {
   ApplicationLoadBalancer,
   ApplicationProtocol,
   ApplicationTargetGroup,
   TargetType,
   ListenerAction,
+  ListenerCertificate,
 } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
@@ -38,6 +41,7 @@ export interface ComputeStackProps extends BaseStackProps {
   fargateSecurityGroup: SecurityGroup;
   taskRole: IRole;
   secrets: SecretsOutputs;
+  logsBucket: IBucket;
 }
 
 /**
@@ -114,7 +118,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
           'ecr:GetDownloadUrlForLayer',
           'ecr:BatchGetImage',
         ],
-        resources: [`arn:aws:ecr:${region}:${account}:repository/*`],
+        resources: [ecrRepo.repositoryArn],
       }),
     );
     taskExecutionRole.addToPolicy(
@@ -210,10 +214,23 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         LOG_LEVEL: 'info',
         AWS_REGION: region,
         AWS_ACCOUNT_ID: account,
+        // Bedrock model IDs are forwarded from the deploy environment.
+        // Empty strings fall through to the orchestrator's `/ready`
+        // check which correctly reports not-ready.
+        BEDROCK_OPUS_MODEL: process.env.BEDROCK_OPUS_MODEL ?? '',
+        BEDROCK_SONNET_MODEL: process.env.BEDROCK_SONNET_MODEL ?? '',
+        BEDROCK_DEFAULT_MODEL:
+          process.env.BEDROCK_DEFAULT_MODEL ??
+          process.env.BEDROCK_SONNET_MODEL ??
+          process.env.BEDROCK_HAIKU_MODEL ??
+          '',
+        BEDROCK_HAIKU_MODEL: process.env.BEDROCK_HAIKU_MODEL ?? '',
+        BEDROCK_EMBED_MODEL: process.env.BEDROCK_EMBED_MODEL ?? 'amazon.titan-embed-text-v2:0',
         CONFIG_BUCKET: bucketName(RESOURCE_NAMES.configBucket, account, region),
         RAW_BUCKET: bucketName(RESOURCE_NAMES.rawBucket, account, region),
         CURATED_BUCKET: bucketName(RESOURCE_NAMES.curatedBucket, account, region),
         VECTORS_STAGING_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
+        AUDIT_LOCK_BUCKET: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
         TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,
         TABLE_HIVE_MIND: RESOURCE_NAMES.ddb.hiveMind,
         TABLE_AUDIT_LOG: RESOURCE_NAMES.ddb.auditLog,
@@ -258,6 +275,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       securityGroup: props.albSecurityGroup,
       idleTimeout: Duration.seconds(TIER_DEFAULTS.albIdleTimeoutSec),
     });
+    // ALB access logs to the logs bucket
+    this.loadBalancer.logAccessLogs(props.logsBucket, 'alb/');
 
     const targetGroup = new ApplicationTargetGroup(this, 'TargetGroup', {
       vpc: props.vpc,
@@ -276,14 +295,36 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       deregistrationDelay: Duration.seconds(20),
     });
 
-    // HTTP listener. HTTPS is added in session 3 once a domain + ACM cert
-    // are configured. For now, Slack and Telegram require HTTPS so the
-    // user puts CloudFront or a custom domain in front before going live.
-    this.loadBalancer.addListener('HttpListener', {
-      port: 80,
-      protocol: ApplicationProtocol.HTTP,
-      defaultAction: ListenerAction.forward([targetGroup]),
-    });
+    // Listener strategy:
+    //   - If ACM_CERT_ARN is provided, add HTTPS:443 with the cert and
+    //     make HTTP:80 redirect to HTTPS.
+    //   - Otherwise add HTTP:80 forwarding directly (dev only). The
+    //     deploy script warns that Slack/Telegram require HTTPS.
+    const acmCertArn = process.env.ACM_CERT_ARN;
+    if (acmCertArn && acmCertArn.length > 0) {
+      const cert = Certificate.fromCertificateArn(this, 'Cert', acmCertArn);
+      this.loadBalancer.addListener('HttpsListener', {
+        port: 443,
+        protocol: ApplicationProtocol.HTTPS,
+        certificates: [ListenerCertificate.fromCertificateManager(cert)],
+        defaultAction: ListenerAction.forward([targetGroup]),
+      });
+      this.loadBalancer.addListener('HttpRedirect', {
+        port: 80,
+        protocol: ApplicationProtocol.HTTP,
+        defaultAction: ListenerAction.redirect({
+          protocol: 'HTTPS',
+          port: '443',
+          permanent: true,
+        }),
+      });
+    } else {
+      this.loadBalancer.addListener('HttpListener', {
+        port: 80,
+        protocol: ApplicationProtocol.HTTP,
+        defaultAction: ListenerAction.forward([targetGroup]),
+      });
+    }
 
     // ── ECS Service ─────────────────────────────────────────────
     this.service = new FargateService(this, 'Service', {
@@ -295,7 +336,10 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       assignPublicIp: false,
       enableExecuteCommand: true,
       circuitBreaker: { rollback: true },
-      minHealthyPercent: 50,
+      // 100% min healthy = never drop below desiredCount during rolling deploy.
+      // 200% max = can run up to 2x desired during deploy (replacements
+      // are healthy before old tasks are stopped). Zero-downtime guarantee.
+      minHealthyPercent: 100,
       maxHealthyPercent: 200,
       propagateTags: PropagatedTagSource.SERVICE,
       healthCheckGracePeriod: Duration.seconds(90),

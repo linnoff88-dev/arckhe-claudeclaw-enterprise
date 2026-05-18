@@ -118,6 +118,11 @@ export class NetworkStack extends Stack implements NetworkOutputs {
     addIface('SnsEndpoint', InterfaceVpcEndpointAwsService.SNS, 'sns');
     addIface('SqsEndpoint', InterfaceVpcEndpointAwsService.SQS, 'sqs');
     addIface('StsEndpoint', InterfaceVpcEndpointAwsService.STS, 'sts');
+    // ECS Exec via SSM Session Manager (Codex finding: enableExecuteCommand
+    // requires these three endpoints in private subnets)
+    addIface('SsmEndpoint', InterfaceVpcEndpointAwsService.SSM, 'ssm');
+    addIface('SsmMessagesEndpoint', InterfaceVpcEndpointAwsService.SSM_MESSAGES, 'ssmMessages');
+    addIface('Ec2MessagesEndpoint', InterfaceVpcEndpointAwsService.EC2_MESSAGES, 'ec2Messages');
 
     // Tier 2: Bedrock Agent Runtime (for Bedrock KB retrieve), Athena, Glue
     if (props.tier >= 2) {

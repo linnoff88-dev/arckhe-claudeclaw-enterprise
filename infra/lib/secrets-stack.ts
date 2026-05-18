@@ -1,4 +1,4 @@
-import { Stack, RemovalPolicy } from 'aws-cdk-lib';
+import { Stack, RemovalPolicy, SecretValue } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
 import { RESOURCE_NAMES, TAGS } from './constants.js';
@@ -10,10 +10,15 @@ export interface SecretsStackProps extends BaseStackProps {
 }
 
 /**
- * Secrets Manager entries with placeholder values.
+ * Secrets Manager entries with placeholder JSON shapes.
  *
- * Values are populated post-deploy via the deploy script or
- * `claudeclaw secret set`. CDK never carries plaintext secrets.
+ * Each secret is pre-populated with the JSON keys that the Fargate task
+ * definition references via `EcsSecret.fromSecretsManager(secret, 'fieldName')`.
+ * The values are placeholders ("REPLACE_ME"); the deploy script's
+ * `populate-secrets` step writes real values from `.env` after `cdk deploy`.
+ *
+ * Without the correct JSON shape here, ECS task startup fails because
+ * Secrets Manager value extraction looks up missing keys.
  */
 export class SecretsStack extends Stack implements SecretsOutputs {
   public readonly slackSecret: Secret;
@@ -26,34 +31,54 @@ export class SecretsStack extends Stack implements SecretsOutputs {
     super(scope, id, props);
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
-    const placeholder = (secretName: string, description: string): Secret =>
-      new Secret(this, `Secret${secretName.replace(/[^a-zA-Z0-9]/g, '')}`, {
+    const placeholder = SecretValue.unsafePlainText('REPLACE_ME');
+
+    const makeSecret = (
+      logicalId: string,
+      secretName: string,
+      description: string,
+      fields: string[],
+    ): Secret =>
+      new Secret(this, logicalId, {
         secretName,
         description,
         encryptionKey: props.dataKey,
         removalPolicy: RemovalPolicy.RETAIN,
-        secretObjectValue: {} as Record<string, never>, // populated post-deploy
+        secretObjectValue: Object.fromEntries(fields.map((f) => [f, placeholder])),
       });
 
-    this.slackSecret = placeholder(
+    this.slackSecret = makeSecret(
+      'SecretSlack',
       RESOURCE_NAMES.secrets.slack,
       'Slack bot token, signing secret, app token',
+      ['bot_token', 'signing_secret', 'app_token'],
     );
-    this.telegramSecret = placeholder(
-      RESOURCE_NAMES.secrets.telegram,
-      'JSON map of agentId to Telegram bot token',
-    );
-    this.dashboardSecret = placeholder(
+    // Telegram is stored as a top-level secret string (JSON map); ECS injects
+    // the entire JSON. We pre-populate with a placeholder JSON string.
+    this.telegramSecret = new Secret(this, 'SecretTelegram', {
+      secretName: RESOURCE_NAMES.secrets.telegram,
+      description: 'JSON map of agentId to Telegram bot token',
+      encryptionKey: props.dataKey,
+      removalPolicy: RemovalPolicy.RETAIN,
+      secretStringValue: SecretValue.unsafePlainText('{"main":"REPLACE_ME"}'),
+    });
+    this.dashboardSecret = makeSecret(
+      'SecretDashboard',
       RESOURCE_NAMES.secrets.dashboard,
-      'Dashboard auth token (48-char hex)',
+      'Dashboard auth token + emergency kill phrase',
+      ['token', 'kill_phrase', 'pin_hash'],
     );
-    this.dbEncryptionSecret = placeholder(
+    this.dbEncryptionSecret = makeSecret(
+      'SecretDbEncryption',
       RESOURCE_NAMES.secrets.dbEncryption,
       'AES-256-GCM key for application-layer encryption',
+      ['key'],
     );
-    this.bedrockGuardrailsSecret = placeholder(
+    this.bedrockGuardrailsSecret = makeSecret(
+      'SecretBedrockGuardrails',
       RESOURCE_NAMES.secrets.bedrockGuardrails,
-      'Bedrock Guardrail ID and version (populated after Guardrails stack deploys)',
+      'Bedrock Guardrail ID and version',
+      ['guardrail_id', 'guardrail_version'],
     );
   }
 }

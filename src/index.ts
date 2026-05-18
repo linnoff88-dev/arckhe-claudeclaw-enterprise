@@ -19,11 +19,13 @@ import { buildApp } from './server.js';
 import { loadEnv } from './config/env.js';
 import { logger } from './observability/logger.js';
 
+// Sanity check: the build target uses NodeNext, every relative import in src/
+// must end with `.js`. CI catches missing extensions via `npx tsc --noEmit`.
+
 async function main(): Promise<void> {
   const env = loadEnv();
   logger.info(
     {
-      env: env.NODE_ENV,
       region: env.AWS_REGION,
       port: env.PORT,
       logLevel: env.LOG_LEVEL,

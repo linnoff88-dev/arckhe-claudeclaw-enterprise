@@ -72,6 +72,7 @@ async function main(): Promise<void> {
 
   await confirmationGate(env, skipConfirm);
   const outputs = await cdkDeploy(env);
+  await populateSecrets(env);
   await writeDeployManifest(env, imageTag, outputs);
   await postDeployInstructions(env, outputs);
   await waitForAlbHealthy(outputs);
@@ -366,6 +367,17 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
         CDK_DEFAULT_REGION: env.AWS_REGION,
         DEPLOY_TIER: env.DEPLOY_TIER ?? '1',
         CDK_STACK_NAME: env.CDK_STACK_NAME,
+        // Forward Bedrock model IDs so the compute stack can inject them
+        // into the task definition. Without these forwards, the
+        // `process.env.BEDROCK_*` reads in `compute-stack.ts` would be undefined.
+        BEDROCK_OPUS_MODEL: env.BEDROCK_OPUS_MODEL ?? '',
+        BEDROCK_SONNET_MODEL: env.BEDROCK_SONNET_MODEL ?? '',
+        BEDROCK_DEFAULT_MODEL:
+          env.BEDROCK_DEFAULT_MODEL ?? env.BEDROCK_SONNET_MODEL ?? env.BEDROCK_HAIKU_MODEL ?? '',
+        BEDROCK_HAIKU_MODEL: env.BEDROCK_HAIKU_MODEL ?? '',
+        BEDROCK_EMBED_MODEL: env.BEDROCK_EMBED_MODEL ?? 'amazon.titan-embed-text-v2:0',
+        // Optional ACM cert for HTTPS listener (Block 2 C7)
+        ACM_CERT_ARN: env.ACM_CERT_ARN ?? '',
       },
     },
   );
@@ -386,6 +398,76 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
     process.exit(1);
   }
   return JSON.parse(readFileSync(outputsPath, 'utf-8')) as Record<string, Record<string, string>>;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Populate Secrets Manager values from .env
+// ─────────────────────────────────────────────────────────────────────
+async function populateSecrets(env: EnvBag): Promise<void> {
+  section('Populating Secrets Manager from .env');
+  const writes: Array<{ secretId: string; value: string; label: string }> = [];
+
+  // Slack
+  if (env.SLACK_BOT_TOKEN || env.SLACK_SIGNING_SECRET || env.SLACK_APP_TOKEN) {
+    writes.push({
+      secretId: '/claudeclaw/slack',
+      value: JSON.stringify({
+        bot_token: env.SLACK_BOT_TOKEN ?? '',
+        signing_secret: env.SLACK_SIGNING_SECRET ?? '',
+        app_token: env.SLACK_APP_TOKEN ?? '',
+      }),
+      label: 'Slack',
+    });
+  }
+
+  // Telegram (whole JSON map as the secret value)
+  if (env.TELEGRAM_TOKENS_JSON) {
+    writes.push({
+      secretId: '/claudeclaw/telegram',
+      value: env.TELEGRAM_TOKENS_JSON,
+      label: 'Telegram',
+    });
+  }
+
+  // Dashboard token + PIN hash + kill phrase
+  writes.push({
+    secretId: '/claudeclaw/dashboard',
+    value: JSON.stringify({
+      token: env.DASHBOARD_TOKEN ?? '',
+      pin_hash: env.SECURITY_PIN_HASH ?? '',
+      kill_phrase: env.EMERGENCY_KILL_PHRASE ?? '',
+    }),
+    label: 'Dashboard',
+  });
+
+  // App encryption key
+  if (env.APP_ENCRYPTION_KEY) {
+    writes.push({
+      secretId: '/claudeclaw/db-encryption',
+      value: JSON.stringify({ key: env.APP_ENCRYPTION_KEY }),
+      label: 'DB encryption',
+    });
+  }
+
+  for (const w of writes) {
+    const result = await capture('aws', [
+      'secretsmanager',
+      'put-secret-value',
+      '--secret-id',
+      w.secretId,
+      '--secret-string',
+      w.value,
+      '--region',
+      env.AWS_REGION,
+    ]);
+    if (result.code === 0) {
+      // eslint-disable-next-line no-console
+      console.log(ok(`${w.label} secret populated`));
+    } else {
+      // eslint-disable-next-line no-console
+      console.log(warn(`${w.label} secret write failed: ${result.stderr.trim()}`));
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -479,21 +561,30 @@ async function postDeployInstructions(
     );
     return;
   }
+  const scheme = env.ACM_CERT_ARN ? 'https' : 'http';
+  if (scheme === 'http') {
+    // eslint-disable-next-line no-console
+    console.log(
+      warn(
+        'ALB is HTTP-only (no ACM_CERT_ARN configured). Slack and Telegram webhooks require HTTPS and will NOT accept this URL. Add an ACM cert and re-deploy before configuring surfaces.',
+      ),
+    );
+  }
   // eslint-disable-next-line no-console
   console.log(ok(`ALB ${bold(albDns)}`));
   // eslint-disable-next-line no-console
   console.log('\n  1. Slack Event Subscription URL:');
   // eslint-disable-next-line no-console
-  console.log('     ' + cyan(`https://${albDns}/slack/events`));
+  console.log('     ' + cyan(`${scheme}://${albDns}/slack/events`));
   // eslint-disable-next-line no-console
   console.log('     ' + dim('paste into api.slack.com > your app > Event Subscriptions'));
 
   const envParsed = parseEnvFile(readFileSync(envPath, 'utf-8'));
-  if (envParsed.TELEGRAM_TOKENS_JSON) {
+  if (envParsed.TELEGRAM_TOKENS_JSON && scheme === 'https') {
     // eslint-disable-next-line no-console
     console.log('\n  2. Telegram webhook URL:');
     // eslint-disable-next-line no-console
-    console.log('     ' + cyan(`https://${albDns}/tg/main/webhook`));
+    console.log('     ' + cyan(`${scheme}://${albDns}/tg/main/webhook`));
     // eslint-disable-next-line no-console
     console.log('     ' + dim('we can set this for you now'));
     const autoSet = await confirm('Auto-set Telegram webhook?', true);
@@ -508,7 +599,7 @@ async function postDeployInstructions(
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                url: `https://${albDns}/tg/main/webhook`,
+                url: `${scheme}://${albDns}/tg/main/webhook`,
                 secret_token: envParsed.TELEGRAM_WEBHOOK_SECRET ?? '',
                 allowed_updates: ['message', 'callback_query', 'my_chat_member'],
               }),
@@ -568,10 +659,13 @@ async function waitForAlbHealthy(
     console.log(dim('  no ALB DNS yet, skipping health poll'));
     return;
   }
-  const stop = spinner('polling /health');
+  // Prefer HTTPS if an ACM cert is configured; otherwise HTTP.
+  const envCheck = parseEnvFile(readFileSync(envPath, 'utf-8'));
+  const scheme = envCheck.ACM_CERT_ARN ? 'https' : 'http';
+  const stop = spinner(`polling ${scheme}://.../health`);
   for (let i = 1; i <= 20; i++) {
     try {
-      const r = await fetch(`https://${albDns}/health`, {
+      const r = await fetch(`${scheme}://${albDns}/health`, {
         signal: AbortSignal.timeout(5_000),
       });
       if (r.ok) {
@@ -591,8 +685,28 @@ async function waitForAlbHealthy(
 // ─────────────────────────────────────────────────────────────────────
 async function rollFargateService(env: EnvBag): Promise<void> {
   section('Rolling Fargate service');
-  const cluster = 'claudeclaw-cluster';
-  const service = 'claudeclaw-service';
+  // Read the cluster + service names from the latest cdk-outputs.json if it
+  // exists, falling back to the deterministic resource names. This ensures
+  // image-only deploys target the correct service even if the user renamed
+  // the stack prefix.
+  let cluster = 'claudeclaw-cluster';
+  let service = 'claudeclaw-service';
+  if (existsSync(outputsPath)) {
+    try {
+      const outputs = JSON.parse(readFileSync(outputsPath, 'utf-8')) as Record<
+        string,
+        Record<string, string>
+      >;
+      for (const stackOut of Object.values(outputs)) {
+        if (stackOut.FargateClusterArn) {
+          cluster = stackOut.FargateClusterArn.split('/').pop() ?? cluster;
+        }
+        if (stackOut.FargateServiceName) service = stackOut.FargateServiceName;
+      }
+    } catch {
+      // fall back to deterministic names
+    }
+  }
   const code = await run('aws', [
     'ecs',
     'update-service',
@@ -606,7 +720,7 @@ async function rollFargateService(env: EnvBag): Promise<void> {
   ]);
   if (code === 0) {
     // eslint-disable-next-line no-console
-    console.log(ok('rolling deployment started'));
+    console.log(ok(`rolling deployment started for ${service}`));
   } else {
     // eslint-disable-next-line no-console
     console.log(warn('update-service failed (service may not exist yet)'));

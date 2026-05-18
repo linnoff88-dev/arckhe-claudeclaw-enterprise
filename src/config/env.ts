@@ -88,15 +88,25 @@ export function loadEnv(): Env {
   return cached;
 }
 
+/** Reset the cached env. Tests use this; production never calls it. */
+export function resetEnvCache(): void {
+  cached = null;
+}
+
 /**
  * Returns true if the orchestrator has enough config to function as
  * a real bot (Bedrock + at least one surface configured).
  * Used by /ready endpoint to distinguish "alive" from "ready to serve."
+ *
+ * Any Claude model is sufficient (Sonnet preferred, Haiku acceptable).
+ * Embed model has its own default.
  */
 export function isReadyForTraffic(env: Env): boolean {
   const hasBedrock =
     Boolean(env.BEDROCK_DEFAULT_MODEL) ||
-    Boolean(env.BEDROCK_SONNET_MODEL);
+    Boolean(env.BEDROCK_SONNET_MODEL) ||
+    Boolean(env.BEDROCK_OPUS_MODEL) ||
+    Boolean(env.BEDROCK_HAIKU_MODEL);
   const hasSurface =
     Boolean(env.SLACK_BOT_TOKEN) ||
     Boolean(env.TELEGRAM_TOKENS_JSON);

@@ -8,6 +8,7 @@ import { IamStack } from '../lib/iam-stack.js';
 import { GuardrailsStack } from '../lib/guardrails-stack.js';
 import { ComputeStack } from '../lib/compute-stack.js';
 import { ObservabilityStack } from '../lib/observability-stack.js';
+import { MessagingStack } from '../lib/messaging-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -53,12 +54,20 @@ const compute = new ComputeStack(app, `${stackPrefix}-Compute`, {
   fargateSecurityGroup: network.fargateSecurityGroup,
   taskRole: iam.taskRole,
   secrets,
+  logsBucket: storage.logsBucket,
 });
 
-// Observability depends on storage logsKey
+// Observability depends on storage (logsKey + logsBucket)
 const observability = new ObservabilityStack(app, `${stackPrefix}-Observability`, {
   ...baseProps,
   logsKey: storage.logsKey,
+  logsBucket: storage.logsBucket,
+});
+
+// Messaging depends on storage (configBucket for the EventBridge rule)
+const messaging = new MessagingStack(app, `${stackPrefix}-Messaging`, {
+  ...baseProps,
+  configBucket: storage.configBucket,
 });
 
 // Mark stack-level dependencies so cdk deploy resolves order automatically
@@ -69,10 +78,13 @@ iam.addDependency(secrets);
 iam.addDependency(dynamo);
 compute.addDependency(network);
 compute.addDependency(iam);
+compute.addDependency(observability); // log group must exist before ECS task def references it
 observability.addDependency(storage);
+messaging.addDependency(storage);
 
 void guardrails;
 void compute;
 void observability;
+void messaging;
 
 app.synth();

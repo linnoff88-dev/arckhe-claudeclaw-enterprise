@@ -9,11 +9,17 @@
  */
 
 import { Hono } from 'hono';
+import { secureHeaders } from 'hono/secure-headers';
 import { logger } from './observability/logger.js';
-import { type Env, isReadyForTraffic, loadEnv } from './config/env.js';
+import { type Env, isReadyForTraffic } from './config/env.js';
 
-export function buildApp(env: Env = loadEnv()): Hono {
+export function buildApp(env: Env): Hono {
   const app = new Hono();
+
+  // Security headers (X-Frame-Options, Referrer-Policy, etc.) on every
+  // response. Token-in-URL auth was moved to header-based in the plan,
+  // but defense-in-depth here keeps headers tight even on /health.
+  app.use('*', secureHeaders());
 
   app.get('/health', (c) =>
     c.json({

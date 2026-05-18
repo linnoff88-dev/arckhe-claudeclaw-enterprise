@@ -1,12 +1,14 @@
-import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Stack, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { Key } from 'aws-cdk-lib/aws-kms';
 import {
   BlockPublicAccess,
   Bucket,
   BucketEncryption,
+  ObjectLockRetention,
   StorageClass,
 } from 'aws-cdk-lib/aws-s3';
+import { PolicyStatement, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { RESOURCE_NAMES, TAGS, bucketName } from './constants.js';
 import type { BaseStackProps, StorageOutputs } from './interfaces.js';
 
@@ -29,6 +31,7 @@ export class StorageStack extends Stack implements StorageOutputs {
   public readonly curatedBucket: Bucket;
   public readonly vectorsStagingBucket: Bucket;
   public readonly logsBucket: Bucket;
+  public readonly auditLockBucket: Bucket;
 
   constructor(scope: Construct, id: string, props: BaseStackProps) {
     super(scope, id, props);
@@ -59,15 +62,57 @@ export class StorageStack extends Stack implements StorageOutputs {
       enableKeyRotation: true,
       pendingWindow: Duration.days(30),
       removalPolicy: RemovalPolicy.RETAIN,
-      description: 'CMK for logs bucket, CloudTrail, CloudWatch Logs',
+      description: 'CMK for CloudWatch Logs and CloudTrail',
     });
 
+    // CloudWatch Logs uses a service-linked principal (not IAM) to write to
+    // KMS-encrypted log groups. The grant must be in the key policy.
+    this.logsKey.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AllowCloudWatchLogs',
+        principals: [new ServicePrincipal(`logs.${this.region}.amazonaws.com`)],
+        actions: [
+          'kms:Encrypt',
+          'kms:Decrypt',
+          'kms:ReEncrypt*',
+          'kms:GenerateDataKey*',
+          'kms:DescribeKey',
+        ],
+        resources: ['*'],
+        conditions: {
+          ArnLike: {
+            'kms:EncryptionContext:aws:logs:arn': `arn:aws:logs:${this.region}:${this.account}:log-group:*`,
+          },
+        },
+      }),
+    );
+    // CloudTrail principal for the audit trail (Block 4 adds the trail)
+    this.logsKey.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AllowCloudTrail',
+        principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+        actions: ['kms:GenerateDataKey*', 'kms:DescribeKey'],
+        resources: ['*'],
+      }),
+    );
+    // SNS for ops alerts encrypted at rest with this key
+    this.logsKey.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AllowSNS',
+        principals: [new ServicePrincipal('sns.amazonaws.com')],
+        actions: ['kms:GenerateDataKey*', 'kms:Decrypt'],
+        resources: ['*'],
+      }),
+    );
+
     // ── Logs bucket (target for server access logs from other buckets) ──
+    // NOTE: S3 server access logging cannot deliver to SSE-KMS buckets, so
+    // we use S3-managed encryption here. ALB access logs and CloudTrail can
+    // still be delivered to this bucket (they use account-managed delivery
+    // paths that bypass the SSE-KMS limitation).
     this.logsBucket = new Bucket(this, 'LogsBucket', {
       bucketName: bucketName(RESOURCE_NAMES.logsBucket, account, region),
-      encryption: BucketEncryption.KMS,
-      encryptionKey: this.logsKey,
-      bucketKeyEnabled: true,
+      encryption: BucketEncryption.S3_MANAGED,
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
       versioned: false,
@@ -82,6 +127,20 @@ export class StorageStack extends Stack implements StorageOutputs {
           ],
         },
       ],
+    });
+
+    // ── Audit lock bucket (S3 Object Lock, write-once-read-many) ─────
+    // Codex finding #40: audit retention is not audit immutability.
+    // Application code double-writes audit events here for true immutability.
+    this.auditLockBucket = new Bucket(this, 'AuditLockBucket', {
+      bucketName: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
+      objectLockEnabled: true,
+      objectLockDefaultRetention: ObjectLockRetention.governance(Duration.days(2555)),
+      encryption: BucketEncryption.S3_MANAGED,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      versioned: true,
+      removalPolicy: RemovalPolicy.RETAIN,
     });
 
     // ── Config bucket ───────────────────────────────────────────────
@@ -152,6 +211,16 @@ export class StorageStack extends Stack implements StorageOutputs {
       ],
     });
 
+    // CfnOutputs (deploy script reads these to populate .env)
+    new CfnOutput(this, 'ConfigBucketName', { value: this.configBucket.bucketName });
+    new CfnOutput(this, 'RawBucketName', { value: this.rawBucket.bucketName });
+    new CfnOutput(this, 'CuratedBucketName', { value: this.curatedBucket.bucketName });
+    new CfnOutput(this, 'LogsBucketName', { value: this.logsBucket.bucketName });
+    new CfnOutput(this, 'AuditLockBucketName', { value: this.auditLockBucket.bucketName });
+    new CfnOutput(this, 'DataKeyArn', { value: this.dataKey.keyArn });
+    new CfnOutput(this, 'CuratedKeyArn', { value: this.curatedKey.keyArn });
+    new CfnOutput(this, 'LogsKeyArn', { value: this.logsKey.keyArn });
+
     // ── Vectors staging bucket ──────────────────────────────────────
     this.vectorsStagingBucket = new Bucket(this, 'VectorsStagingBucket', {
       bucketName: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
@@ -162,6 +231,8 @@ export class StorageStack extends Stack implements StorageOutputs {
       enforceSSL: true,
       versioned: false,
       removalPolicy: RemovalPolicy.RETAIN,
+      serverAccessLogsBucket: this.logsBucket,
+      serverAccessLogsPrefix: 'vectors-staging/',
       lifecycleRules: [
         {
           id: 'expire-staging-fast',

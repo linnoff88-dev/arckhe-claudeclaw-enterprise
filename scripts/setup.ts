@@ -152,6 +152,8 @@ function loadStateFromEnv(): SetupState {
     slackSigningSecret: env.SLACK_SIGNING_SECRET,
     telegramTokensJson: env.TELEGRAM_TOKENS_JSON,
     dashboardToken: env.DASHBOARD_TOKEN,
+    securityPinHash: env.SECURITY_PIN_HASH,
+    emergencyKillPhrase: env.EMERGENCY_KILL_PHRASE,
     manifestBucket: env.DEPLOY_MANIFEST_BUCKET,
     configDir: env.CLAUDECLAW_CONFIG,
     appEncryptionKey: env.APP_ENCRYPTION_KEY,
@@ -315,17 +317,12 @@ async function q4Docker(state: SetupState): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────
 async function q5EcrRepo(state: SetupState): Promise<void> {
   section('Q5 / 12 · ECR repository name');
-  const defaultName = state.ecrRepoName ?? 'claudeclaw-orchestrator';
-  const name = await ask('ECR repository name?', defaultName);
-  if (!/^[a-z0-9][a-z0-9_\-/]{1,255}$/.test(name)) {
-    // eslint-disable-next-line no-console
-    console.log(fail('Name must match ECR rules: lowercase alphanumeric, _, -, /.'));
-    closePrompt();
-    process.exit(1);
-  }
-  state.ecrRepoName = name;
+  // The CDK compute stack imports the repo by a fixed name. We do not
+  // let the user customize this; mismatch would push images to one repo
+  // and have Fargate pull from another. Documented in BUILD_LOG.
+  state.ecrRepoName = 'claudeclaw-orchestrator';
   // eslint-disable-next-line no-console
-  console.log(ok(`will create or reuse repo ${bold(name)} on first deploy`));
+  console.log(ok(`ECR repository ${bold(state.ecrRepoName)} (fixed)`));
 }
 
 // ─────────────────────────────────────────────────────────────────────

@@ -11,6 +11,10 @@ export const TAGS = {
   ManagedBy: 'cdk',
 } as const;
 
+// Re-export the literal string so other files can reference it without a
+// new import; the storage stack uses this in bucket-name construction.
+export { APP as app };
+
 /**
  * Deterministic resource names. We avoid CDK auto-generated hashes
  * so the orchestrator can be configured via env vars without circular
@@ -26,6 +30,7 @@ export const RESOURCE_NAMES = {
   curatedBucket: `${APP}-curated`,
   vectorsStagingBucket: `${APP}-vectors-staging`,
   logsBucket: `${APP}-logs`,
+  auditLockBucket: `${APP}-audit-lock`,
 
   // KMS key aliases
   dataKeyAlias: `alias/${APP}-data`,
@@ -116,3 +121,6 @@ export const TIER_DEFAULTS = {
 export function bucketName(prefix: string, account: string, region: string): string {
   return `${prefix}-${account}-${region}`;
 }
+
+// Convenience re-export for storage-stack's audit lock bucket naming.
+export const APP_PREFIX = APP;

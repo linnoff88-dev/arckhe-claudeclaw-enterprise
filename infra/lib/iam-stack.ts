@@ -89,12 +89,19 @@ export class IamStack extends Stack implements IamOutputs {
           'bedrock:ApplyGuardrail',
         ],
         resources: [
+          // Claude foundation models in source + cross-region destinations
           `arn:aws:bedrock:${this.region}::foundation-model/anthropic.claude-*`,
-          `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-*`,
+          // Titan embeddings — also needs cross-region coverage (Titan
+          // is primarily hosted in us-east-1, even when the deploy region
+          // is elsewhere the cross-region profile can route there).
+          `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-*`,
+          `arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-*`,
+          `arn:aws:bedrock:us-west-2::foundation-model/amazon.titan-embed-*`,
+          // Inference profile + guardrail in our account
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
           `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
         ],
@@ -249,7 +256,8 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
-    // SQS for config invalidation + ingest
+    // SQS for config invalidation + ingest (consume-only; queues are
+    // provisioned by CDK, not at runtime)
     this.taskRole.addToPolicy(
       new PolicyStatement({
         sid: 'SqsQueueOps',
@@ -260,10 +268,37 @@ export class IamStack extends Stack implements IamOutputs {
           'sqs:GetQueueAttributes',
           'sqs:GetQueueUrl',
           'sqs:SendMessage',
-          'sqs:CreateQueue',
-          'sqs:DeleteQueue',
+          'sqs:ChangeMessageVisibility',
         ],
         resources: [`arn:aws:sqs:${this.region}:${this.account}:claudeclaw-*`],
+      }),
+    );
+
+    // ECS Exec (Session Manager) for break-glass debugging
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SsmExec',
+        effect: Effect.ALLOW,
+        actions: [
+          'ssmmessages:CreateControlChannel',
+          'ssmmessages:CreateDataChannel',
+          'ssmmessages:OpenControlChannel',
+          'ssmmessages:OpenDataChannel',
+        ],
+        resources: ['*'],
+      }),
+    );
+
+    // Audit lock bucket: write-only (Object Lock prevents tampering)
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'AuditLockWriteOnly',
+        effect: Effect.ALLOW,
+        actions: ['s3:PutObject', 's3:GetBucketLocation'],
+        resources: [
+          `arn:aws:s3:::claudeclaw-audit-lock-${this.account}-${this.region}`,
+          `arn:aws:s3:::claudeclaw-audit-lock-${this.account}-${this.region}/*`,
+        ],
       }),
     );
 

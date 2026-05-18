@@ -1,4 +1,4 @@
-import { Stack, RemovalPolicy } from 'aws-cdk-lib';
+import { Stack, RemovalPolicy, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import {
   AttributeType,
@@ -235,5 +235,26 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       partitionKey: { name: 'PK', type: AttributeType.STRING },
       timeToLiveAttribute: 'ttl',
     });
+
+    // ── CfnOutputs for deploy-script consumption ─────────────────
+    const tables: Record<string, Table> = {
+      Sessions: this.sessionsTable,
+      HiveMind: this.hiveMindTable,
+      AuditLog: this.auditLogTable,
+      ChatConfig: this.chatConfigTable,
+      TokenUsage: this.tokenUsageTable,
+      Memories: this.memoriesTable,
+      Consolidations: this.consolidationsTable,
+      AgentFileHistory: this.agentFileHistoryTable,
+      MissionTasks: this.missionTasksTable,
+      ScheduledTasks: this.scheduledTasksTable,
+      KillSwitches: this.killSwitchesTable,
+      InterAgentTasks: this.interAgentTasksTable,
+      CompactionEvents: this.compactionEventsTable,
+      QueueLease: this.queueLeaseTable,
+    };
+    for (const [name, table] of Object.entries(tables)) {
+      new CfnOutput(this, `${name}TableName`, { value: table.tableName });
+    }
   }
 }

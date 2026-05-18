@@ -42,6 +42,7 @@ export interface StorageOutputs {
   curatedBucket: IBucket;
   vectorsStagingBucket: IBucket;
   logsBucket: IBucket;
+  auditLockBucket: IBucket;
 }
 
 /**
@@ -107,4 +108,12 @@ export interface ComputeOutputs {
  */
 export interface ObservabilityOutputs {
   alertTopic: ITopic;
+}
+
+/**
+ * MessagingStack exports.
+ */
+export interface MessagingOutputs {
+  configInvalidationTopicArn: string;
+  ingestQueueUrl: string;
 }
