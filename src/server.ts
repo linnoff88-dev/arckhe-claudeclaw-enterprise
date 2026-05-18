@@ -12,6 +12,7 @@ import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import { logger } from './observability/logger.js';
 import { type Env, isReadyForTraffic } from './config/env.js';
+import { buildTelegramRouter } from './adapters/telegram/handler.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();
@@ -20,6 +21,8 @@ export function buildApp(env: Env): Hono {
   // response. Token-in-URL auth was moved to header-based in the plan,
   // but defense-in-depth here keeps headers tight even on /health.
   app.use('*', secureHeaders());
+
+  app.route('/tg', buildTelegramRouter());
 
   app.get('/health', (c) =>
     c.json({
