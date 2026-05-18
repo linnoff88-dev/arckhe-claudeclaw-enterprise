@@ -129,6 +129,61 @@ export class StorageStack extends Stack implements StorageOutputs {
       ],
     });
 
+    // CloudTrail needs explicit bucket-policy grants when its delivery
+    // bucket is created in a separate stack. (When CDK's Trail creates
+    // its own bucket it inserts these automatically; we have to do it
+    // here because Trail imports the bucket cross-stack.)
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSCloudTrailAclCheck',
+        principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+        actions: ['s3:GetBucketAcl'],
+        resources: [this.logsBucket.bucketArn],
+      }),
+    );
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSCloudTrailWrite',
+        principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+        actions: ['s3:PutObject'],
+        resources: [
+          `${this.logsBucket.bucketArn}/cloudtrail/AWSLogs/${account}/*`,
+        ],
+        conditions: {
+          StringEquals: {
+            's3:x-amz-acl': 'bucket-owner-full-control',
+          },
+        },
+      }),
+    );
+
+    // ELBv2 access logs need a specific principal too. In us-east-1 the
+    // ELB account ID is 127311923021. (Different in other regions.)
+    // CDK normally handles this via `loadBalancer.logAccessLogs`, but
+    // that adds the policy to the BUCKET stack only when the bucket
+    // and ALB are in the same stack. Cross-stack we add it explicitly.
+    const elbAccountIdByRegion: Record<string, string> = {
+      'us-east-1': '127311923021',
+      'us-east-2': '033677994240',
+      'us-west-1': '027434742980',
+      'us-west-2': '797873946194',
+      'eu-west-1': '156460612806',
+      'eu-central-1': '054676820928',
+    };
+    const elbAccountId = elbAccountIdByRegion[region];
+    if (elbAccountId) {
+      this.logsBucket.addToResourcePolicy(
+        new PolicyStatement({
+          sid: 'AWSALBAccessLogs',
+          principals: [
+            new ServicePrincipal('logdelivery.elasticloadbalancing.amazonaws.com'),
+          ],
+          actions: ['s3:PutObject'],
+          resources: [`${this.logsBucket.bucketArn}/alb/AWSLogs/${account}/*`],
+        }),
+      );
+    }
+
     // ── Audit lock bucket (S3 Object Lock, write-once-read-many) ─────
     // Codex finding #40: audit retention is not audit immutability.
     // Application code double-writes audit events here for true immutability.
