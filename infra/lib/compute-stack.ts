@@ -336,9 +336,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         }),
       });
       // A record (alias) pointing the user-facing FQDN at the ALB.
+      // For apex records (e.g., claudeclaw-enterprise.com), recordName
+      // must be undefined; the zone's apex is the implicit target.
+      const sub = parts.slice(0, parts.length - 2).join('.');
       new ARecord(this, 'AliasRecord', {
         zone: hostedZone,
-        recordName: parts.slice(0, parts.length - 2).join('.'), // subdomain part
+        recordName: sub.length > 0 ? sub : undefined,
         target: RecordTarget.fromAlias(new LoadBalancerTarget(this.loadBalancer)),
         comment: 'ClaudeClaw Enterprise orchestrator',
       });
