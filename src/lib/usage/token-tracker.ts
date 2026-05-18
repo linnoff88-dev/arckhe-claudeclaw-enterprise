@@ -25,6 +25,8 @@ export interface UsageRow {
   modelId: string;
   inputTokens: number;
   outputTokens: number;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
   costUsd: number;
   latencyMs: number;
   toolCallCount?: number;

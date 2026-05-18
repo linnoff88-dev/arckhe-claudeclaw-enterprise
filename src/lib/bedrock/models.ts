@@ -12,8 +12,12 @@
 export interface ModelSpec {
   id: string;
   family: 'opus' | 'sonnet' | 'haiku';
-  inputPricePer1M: number; // USD
+  inputPricePer1M: number; // USD — uncached input
   outputPricePer1M: number; // USD
+  /** Cache write (5-min TTL): 1.25x input on Anthropic / Bedrock. */
+  cacheWritePricePer1M: number;
+  /** Cache read: 0.10x input (a 90% discount). */
+  cacheReadPricePer1M: number;
   contextWindow: number; // tokens
 }
 
@@ -22,18 +26,24 @@ export const KNOWN_PRICING: Record<string, Omit<ModelSpec, 'id'>> = {
     family: 'opus',
     inputPricePer1M: 15,
     outputPricePer1M: 75,
+    cacheWritePricePer1M: 18.75,
+    cacheReadPricePer1M: 1.5,
     contextWindow: 200_000,
   },
   sonnet: {
     family: 'sonnet',
     inputPricePer1M: 3,
     outputPricePer1M: 15,
+    cacheWritePricePer1M: 3.75,
+    cacheReadPricePer1M: 0.3,
     contextWindow: 200_000,
   },
   haiku: {
     family: 'haiku',
     inputPricePer1M: 0.8,
     outputPricePer1M: 4,
+    cacheWritePricePer1M: 1.0,
+    cacheReadPricePer1M: 0.08,
     contextWindow: 200_000,
   },
 };
@@ -59,15 +69,25 @@ export function pickDefaultModel(env: NodeJS.ProcessEnv): string {
   );
 }
 
-/** Compute USD cost for a single turn. */
+/**
+ * Compute USD cost for a single turn.
+ *
+ * Bedrock reports cache-read and cache-write tokens separately from
+ * `inputTokens`. When both are zero, we fall back to plain input
+ * pricing (older callsites and any non-cached path keep working).
+ */
 export function turnCost(
   modelId: string,
   inputTokens: number,
   outputTokens: number,
+  cacheReadInputTokens = 0,
+  cacheWriteInputTokens = 0,
 ): number {
   const m = resolveModel(modelId);
   return (
     (inputTokens / 1_000_000) * m.inputPricePer1M +
-    (outputTokens / 1_000_000) * m.outputPricePer1M
+    (outputTokens / 1_000_000) * m.outputPricePer1M +
+    (cacheReadInputTokens / 1_000_000) * m.cacheReadPricePer1M +
+    (cacheWriteInputTokens / 1_000_000) * m.cacheWritePricePer1M
   );
 }

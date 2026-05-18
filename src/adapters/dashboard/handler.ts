@@ -116,6 +116,8 @@ export function buildDashboardRouter(): Hono {
     interface Totals {
       inputTokens: number;
       outputTokens: number;
+      cacheReadInputTokens: number;
+      cacheWriteInputTokens: number;
       costUsd: number;
       calls: number;
     }
@@ -123,11 +125,20 @@ export function buildDashboardRouter(): Hono {
       (acc, r) => {
         acc.inputTokens += Number(r.inputTokens ?? 0);
         acc.outputTokens += Number(r.outputTokens ?? 0);
+        acc.cacheReadInputTokens += Number(r.cacheReadInputTokens ?? 0);
+        acc.cacheWriteInputTokens += Number(r.cacheWriteInputTokens ?? 0);
         acc.costUsd += Number(r.costUsd ?? 0);
         acc.calls += 1;
         return acc;
       },
-      { inputTokens: 0, outputTokens: 0, costUsd: 0, calls: 0 },
+      {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheWriteInputTokens: 0,
+        costUsd: 0,
+        calls: 0,
+      },
     );
     return c.json({ days, agentId, totals, rows: out.slice(0, 200) });
   });

@@ -59,6 +59,10 @@ export interface ConverseTurnOutput {
   modelId: string;
   inputTokens: number;
   outputTokens: number;
+  /** Tokens read from the prompt cache (billed at the cache-read rate). */
+  cacheReadInputTokens: number;
+  /** Tokens written to the prompt cache (billed at the cache-write rate). */
+  cacheWriteInputTokens: number;
   costUsd: number;
   stopReason: string;
   latencyMs: number;
@@ -69,6 +73,12 @@ export interface ConverseStreamCallbacks {
   onChunk?: (cumulativeText: string) => void;
 }
 
+// Prompt caching is enabled by default. Set CCE_PROMPT_CACHE=0 to disable.
+// Bedrock requires the cached prefix to be at least 1024 tokens for
+// Sonnet/Opus and 2048 for Haiku, otherwise the cache point is silently
+// ignored (and you just pay regular input pricing — no harm done).
+const CACHE_ENABLED = process.env.CCE_PROMPT_CACHE !== '0';
+
 function buildParams(input: ConverseTurnInput): ConverseCommandInput {
   const userContent =
     input.userContent && input.userContent.length > 0
@@ -78,9 +88,30 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
     ...(input.history ?? []),
     { role: 'user', content: userContent },
   ];
+
+  // System content: text first, cachePoint last so Bedrock caches the
+  // whole system prompt. The cache point is a no-op block — it just
+  // marks the boundary. The runtime SDK accepts it via the same
+  // SystemContentBlock union.
   const system: SystemContentBlock[] = input.systemPrompt
-    ? [{ text: input.systemPrompt }]
+    ? CACHE_ENABLED
+      ? [{ text: input.systemPrompt }, { cachePoint: { type: 'default' } }]
+      : [{ text: input.systemPrompt }]
     : [];
+
+  // Tool defs: cache point after the last tool. Tool schemas often
+  // dominate the input bill, so this is the highest-leverage cache.
+  const toolConfigParam =
+    input.tools && input.tools.length > 0
+      ? {
+          toolConfig: {
+            tools: CACHE_ENABLED
+              ? [...input.tools, { cachePoint: { type: 'default' as const } }]
+              : input.tools,
+          },
+        }
+      : {};
+
   const params: ConverseCommandInput = {
     modelId: input.modelId,
     system,
@@ -89,15 +120,13 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
       maxTokens: input.maxTokens ?? 1024,
       temperature: input.temperature ?? 0.7,
     },
+    ...toolConfigParam,
   };
   if (input.guardrail && input.guardrail.id && input.guardrail.id !== 'REPLACE_ME') {
     params.guardrailConfig = {
       guardrailIdentifier: input.guardrail.id,
       guardrailVersion: input.guardrail.version,
     };
-  }
-  if (input.tools && input.tools.length > 0) {
-    params.toolConfig = { tools: input.tools };
   }
   return params;
 }
@@ -160,12 +189,22 @@ export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTu
     .trim();
   const inputTokens = out.usage?.inputTokens ?? 0;
   const outputTokens = out.usage?.outputTokens ?? 0;
+  const cacheReadInputTokens = out.usage?.cacheReadInputTokens ?? 0;
+  const cacheWriteInputTokens = out.usage?.cacheWriteInputTokens ?? 0;
   return {
     text,
     modelId: input.modelId,
     inputTokens,
     outputTokens,
-    costUsd: turnCost(input.modelId, inputTokens, outputTokens),
+    cacheReadInputTokens,
+    cacheWriteInputTokens,
+    costUsd: turnCost(
+      input.modelId,
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      cacheWriteInputTokens,
+    ),
     stopReason: out.stopReason ?? 'unknown',
     latencyMs: Date.now() - t0,
   };
@@ -186,6 +225,8 @@ export async function converseStreamTurn(
   let text = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  let cacheReadInputTokens = 0;
+  let cacheWriteInputTokens = 0;
   let stopReason = 'unknown';
 
   if (stream.stream) {
@@ -200,6 +241,8 @@ export async function converseStreamTurn(
       if (event.metadata?.usage) {
         inputTokens = event.metadata.usage.inputTokens ?? 0;
         outputTokens = event.metadata.usage.outputTokens ?? 0;
+        cacheReadInputTokens = event.metadata.usage.cacheReadInputTokens ?? 0;
+        cacheWriteInputTokens = event.metadata.usage.cacheWriteInputTokens ?? 0;
       }
     }
   }
@@ -209,7 +252,15 @@ export async function converseStreamTurn(
     modelId: input.modelId,
     inputTokens,
     outputTokens,
-    costUsd: turnCost(input.modelId, inputTokens, outputTokens),
+    cacheReadInputTokens,
+    cacheWriteInputTokens,
+    costUsd: turnCost(
+      input.modelId,
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      cacheWriteInputTokens,
+    ),
     stopReason,
     latencyMs: Date.now() - t0,
   };

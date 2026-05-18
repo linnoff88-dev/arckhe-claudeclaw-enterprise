@@ -230,6 +230,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       modelId: initial.modelId,
       inputTokens: initial.inputTokens,
       outputTokens: initial.outputTokens,
+      cacheReadInputTokens: initial.cacheReadInputTokens,
+      cacheWriteInputTokens: initial.cacheWriteInputTokens,
       costUsd: initial.costUsd,
       latencyMs,
       toolCallCount: 0,
@@ -244,6 +246,10 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       outputTokens: initial.outputTokens,
       costUsd: initial.costUsd,
       latencyMs,
+      detail: {
+        cacheReadInputTokens: initial.cacheReadInputTokens,
+        cacheWriteInputTokens: initial.cacheWriteInputTokens,
+      },
       result: 'ok',
     });
     return {
@@ -267,17 +273,34 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
 
   let totalIn = initial.inputTokens;
   let totalOut = initial.outputTokens;
+  let totalCacheRead = initial.cacheReadInputTokens;
+  let totalCacheWrite = initial.cacheWriteInputTokens;
   let toolCallCount = 0;
   let lastText = '';
+
+  const cacheEnabled = process.env.CCE_PROMPT_CACHE !== '0';
+  const cachedSystem = cacheEnabled
+    ? [{ text: systemPromptWithMemories }, { cachePoint: { type: 'default' as const } }]
+    : [{ text: systemPromptWithMemories }];
+  const cachedTools =
+    toolList.length > 0
+      ? {
+          toolConfig: {
+            tools: cacheEnabled
+              ? [...toolList, { cachePoint: { type: 'default' as const } }]
+              : toolList,
+          },
+        }
+      : {};
 
   for (let turn = 0; turn < TOOL_TURN_LIMIT; turn++) {
     const resp = await client().send(
       new ConverseCommand({
         modelId,
-        system: [{ text: systemPromptWithMemories }],
+        system: cachedSystem,
         messages,
         inferenceConfig: { maxTokens: 1024, temperature: 0.7 },
-        toolConfig: toolList.length > 0 ? { tools: toolList } : undefined,
+        ...cachedTools,
         ...(guardrailId && guardrailId !== 'REPLACE_ME'
           ? {
               guardrailConfig: {
@@ -291,6 +314,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
 
     totalIn += resp.usage?.inputTokens ?? 0;
     totalOut += resp.usage?.outputTokens ?? 0;
+    totalCacheRead += resp.usage?.cacheReadInputTokens ?? 0;
+    totalCacheWrite += resp.usage?.cacheWriteInputTokens ?? 0;
 
     const assistantContent: ContentBlock[] = resp.output?.message?.content ?? [];
     messages.push({ role: 'assistant', content: assistantContent });
@@ -333,7 +358,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   }
 
   const finalText = lastText || '(no response)';
-  const costUsd = turnCost(modelId, totalIn, totalOut);
+  const costUsd = turnCost(modelId, totalIn, totalOut, totalCacheRead, totalCacheWrite);
   const latencyMs = Date.now() - t0;
 
   logger.info(
@@ -343,6 +368,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       modelId,
       inputTokens: totalIn,
       outputTokens: totalOut,
+      cacheReadInputTokens: totalCacheRead,
+      cacheWriteInputTokens: totalCacheWrite,
       toolCallCount,
       costUsd,
       latencyMs,
@@ -356,6 +383,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     modelId,
     inputTokens: totalIn,
     outputTokens: totalOut,
+    cacheReadInputTokens: totalCacheRead,
+    cacheWriteInputTokens: totalCacheWrite,
     costUsd,
     latencyMs,
     toolCallCount,
@@ -370,7 +399,11 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     outputTokens: totalOut,
     costUsd,
     latencyMs,
-    detail: { toolCallCount },
+    detail: {
+      toolCallCount,
+      cacheReadInputTokens: totalCacheRead,
+      cacheWriteInputTokens: totalCacheWrite,
+    },
     result: 'ok',
   });
 
