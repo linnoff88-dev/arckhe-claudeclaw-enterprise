@@ -194,7 +194,9 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       memoryLimitMiB: TIER_DEFAULTS.fargateMemoryMb,
       runtimePlatform: {
         operatingSystemFamily: OperatingSystemFamily.LINUX,
-        cpuArchitecture: CpuArchitecture.X86_64,
+        // ARM64 (Graviton). Matches Apple Silicon dev machines so builds are
+        // native (no QEMU emulation) and Fargate Graviton is ~20% cheaper.
+        cpuArchitecture: CpuArchitecture.ARM64,
       },
       taskRole: props.taskRole,
       executionRole: taskExecutionRole,
