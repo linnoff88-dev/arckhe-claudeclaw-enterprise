@@ -243,6 +243,19 @@ export async function converseStreamTurn(
         outputTokens = event.metadata.usage.outputTokens ?? 0;
         cacheReadInputTokens = event.metadata.usage.cacheReadInputTokens ?? 0;
         cacheWriteInputTokens = event.metadata.usage.cacheWriteInputTokens ?? 0;
+        // Bedrock returns cache fields only when caching is active. Log the
+        // raw usage shape once per call so we can verify whether the cache
+        // is actually engaging.
+        logger.info(
+          {
+            usageKeys: Object.keys(event.metadata.usage),
+            cacheRead: cacheReadInputTokens,
+            cacheWrite: cacheWriteInputTokens,
+            inputTokens,
+            outputTokens,
+          },
+          'bedrock stream usage',
+        );
       }
     }
   }
