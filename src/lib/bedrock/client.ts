@@ -241,21 +241,12 @@ export async function converseStreamTurn(
       if (event.metadata?.usage) {
         inputTokens = event.metadata.usage.inputTokens ?? 0;
         outputTokens = event.metadata.usage.outputTokens ?? 0;
+        // Bedrock omits cacheRead/Write fields entirely when caching is
+        // not engaged. Default to 0 in that case. We keep emitting the
+        // cachePoint blocks in buildParams so this becomes a free win the
+        // moment AWS enables prompt caching for us.anthropic.claude-sonnet-4-6.
         cacheReadInputTokens = event.metadata.usage.cacheReadInputTokens ?? 0;
         cacheWriteInputTokens = event.metadata.usage.cacheWriteInputTokens ?? 0;
-        // Bedrock returns cache fields only when caching is active. Log the
-        // raw usage shape once per call so we can verify whether the cache
-        // is actually engaging.
-        logger.info(
-          {
-            usageKeys: Object.keys(event.metadata.usage),
-            cacheRead: cacheReadInputTokens,
-            cacheWrite: cacheWriteInputTokens,
-            inputTokens,
-            outputTokens,
-          },
-          'bedrock stream usage',
-        );
       }
     }
   }
