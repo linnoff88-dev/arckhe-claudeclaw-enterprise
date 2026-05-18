@@ -19,13 +19,20 @@ import { Hono } from 'hono';
 import { timingSafeEqual } from 'node:crypto';
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../../lib/state/ddb.js';
-import { logger } from '../../observability/logger.js';
+import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent } from '../../lib/config/agent-loader.js';
 import {
   isKillSwitchActive,
   setKillSwitch,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
+import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
+import { runCommand } from '../../agent/commands.js';
+import {
+  appendTurns,
+  getSession,
+} from '../../lib/state/sessions-repo.js';
+import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
@@ -142,6 +149,89 @@ export function buildDashboardRouter(): Hono {
       }),
     );
     return c.json({ switches });
+  });
+
+  // Server-side agent turn — no Telegram/Slack needed. Useful for
+  // smoke tests, scripts, and the future dashboard chat panel. Same
+  // memory + tool + audit + usage path as the surface adapters; just
+  // with surface='dashboard'.
+  router.post('/test-turn', async (c) => {
+    const body = await c.req
+      .json<{
+        agentId?: string;
+        chatId?: string;
+        text: string;
+        modelOverride?: string;
+        persistTurns?: boolean;
+      }>()
+      .catch(() => null);
+    if (!body || !body.text) {
+      return c.json({ error: 'missing_text' }, 400);
+    }
+    const agentId = body.agentId ?? 'main';
+    const chatId = body.chatId ?? `dashboard:${Date.now()}`;
+    const persist = body.persistTurns ?? true;
+
+    // Slash command path — handled inline.
+    const cmd = await runCommand(agentId, chatId, body.text);
+    if (cmd?.reply) {
+      return c.json({ kind: 'command', agentId, chatId, reply: cmd.reply });
+    }
+
+    const session = await getSession(agentId, chatId);
+    const history = session?.turns ?? [];
+    const modelOverride = body.modelOverride ?? session?.modelOverride;
+
+    try {
+      const result = await runAgentTurn({
+        agentId,
+        chatId,
+        userText: body.text,
+        history,
+        modelOverride,
+        surface: 'dashboard',
+      });
+      if (persist) {
+        const now = Math.floor(Date.now() / 1000);
+        await appendTurns(agentId, chatId, [
+          { role: 'user', text: body.text, ts: now },
+          { role: 'assistant', text: result.text, ts: now },
+        ]);
+      }
+      logger.info(
+        {
+          agentId,
+          chatId,
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          costUsd: result.costUsd,
+          toolCallCount: result.toolCallCount,
+          text: truncateForLog(result.text, 100),
+        },
+        'test-turn complete',
+      );
+      return c.json({ kind: 'agent_turn', agentId, chatId, ...result });
+    } catch (err) {
+      if (err instanceof KillSwitchActiveError) {
+        return c.json({ error: 'kill_switch_active', reason: err.reason }, 503);
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(
+        { agentId, chatId, errMessage: msg },
+        'test-turn failed',
+      );
+      return c.json({ error: 'turn_failed', detail: msg }, 500);
+    }
+  });
+
+  router.get('/memories', async (c) => {
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId');
+    if (!chatId) {
+      return c.json({ error: 'chatId_required' }, 400);
+    }
+    const rows = await listMemoriesForChat(agentId, chatId, 50);
+    return c.json({ agentId, chatId, memories: rows });
   });
 
   router.post('/kill-switches', async (c) => {
