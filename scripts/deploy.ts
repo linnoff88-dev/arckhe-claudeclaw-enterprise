@@ -378,6 +378,9 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
         BEDROCK_EMBED_MODEL: env.BEDROCK_EMBED_MODEL ?? 'amazon.titan-embed-text-v2:0',
         // Optional ACM cert for HTTPS listener (Block 2 C7)
         ACM_CERT_ARN: env.ACM_CERT_ARN ?? '',
+        // Optional domain name. If set, CDK auto-issues cert + DNS record
+        // via Route 53 (requires the apex zone to be in Route 53).
+        DOMAIN_NAME: env.DOMAIN_NAME ?? '',
       },
     },
   );
@@ -561,21 +564,28 @@ async function postDeployInstructions(
     );
     return;
   }
-  const scheme = env.ACM_CERT_ARN ? 'https' : 'http';
-  if (scheme === 'http') {
+  const useHttps = Boolean(env.DOMAIN_NAME || env.ACM_CERT_ARN);
+  const scheme = useHttps ? 'https' : 'http';
+  // Prefer the friendly DOMAIN_NAME for URL strings if configured
+  const publicHost = env.DOMAIN_NAME && env.DOMAIN_NAME.length > 0 ? env.DOMAIN_NAME : albDns;
+  if (!useHttps) {
     // eslint-disable-next-line no-console
     console.log(
       warn(
-        'ALB is HTTP-only (no ACM_CERT_ARN configured). Slack and Telegram webhooks require HTTPS and will NOT accept this URL. Add an ACM cert and re-deploy before configuring surfaces.',
+        'ALB is HTTP-only. Slack and Telegram webhooks require HTTPS and will NOT accept this URL. Set DOMAIN_NAME (Route 53 auto-cert) or ACM_CERT_ARN and re-deploy.',
       ),
     );
   }
   // eslint-disable-next-line no-console
   console.log(ok(`ALB ${bold(albDns)}`));
+  if (publicHost !== albDns) {
+    // eslint-disable-next-line no-console
+    console.log(ok(`Domain ${bold(publicHost)}`));
+  }
   // eslint-disable-next-line no-console
   console.log('\n  1. Slack Event Subscription URL:');
   // eslint-disable-next-line no-console
-  console.log('     ' + cyan(`${scheme}://${albDns}/slack/events`));
+  console.log('     ' + cyan(`${scheme}://${publicHost}/slack/events`));
   // eslint-disable-next-line no-console
   console.log('     ' + dim('paste into api.slack.com > your app > Event Subscriptions'));
 
@@ -584,7 +594,7 @@ async function postDeployInstructions(
     // eslint-disable-next-line no-console
     console.log('\n  2. Telegram webhook URL:');
     // eslint-disable-next-line no-console
-    console.log('     ' + cyan(`${scheme}://${albDns}/tg/main/webhook`));
+    console.log('     ' + cyan(`${scheme}://${publicHost}/tg/main/webhook`));
     // eslint-disable-next-line no-console
     console.log('     ' + dim('we can set this for you now'));
     const autoSet = await confirm('Auto-set Telegram webhook?', true);
@@ -599,7 +609,7 @@ async function postDeployInstructions(
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                url: `${scheme}://${albDns}/tg/main/webhook`,
+                url: `${scheme}://${publicHost}/tg/main/webhook`,
                 secret_token: envParsed.TELEGRAM_WEBHOOK_SECRET ?? '',
                 allowed_updates: ['message', 'callback_query', 'my_chat_member'],
               }),
@@ -659,13 +669,18 @@ async function waitForAlbHealthy(
     console.log(dim('  no ALB DNS yet, skipping health poll'));
     return;
   }
-  // Prefer HTTPS if an ACM cert is configured; otherwise HTTP.
+  // Prefer HTTPS if a domain or ACM cert is configured; otherwise HTTP.
   const envCheck = parseEnvFile(readFileSync(envPath, 'utf-8'));
-  const scheme = envCheck.ACM_CERT_ARN ? 'https' : 'http';
-  const stop = spinner(`polling ${scheme}://.../health`);
+  const useHttps = Boolean(envCheck.DOMAIN_NAME || envCheck.ACM_CERT_ARN);
+  const scheme = useHttps ? 'https' : 'http';
+  const publicHost =
+    envCheck.DOMAIN_NAME && envCheck.DOMAIN_NAME.length > 0
+      ? envCheck.DOMAIN_NAME
+      : albDns;
+  const stop = spinner(`polling ${scheme}://${publicHost}/health`);
   for (let i = 1; i <= 20; i++) {
     try {
-      const r = await fetch(`${scheme}://${albDns}/health`, {
+      const r = await fetch(`${scheme}://${publicHost}/health`, {
         signal: AbortSignal.timeout(5_000),
       });
       if (r.ok) {

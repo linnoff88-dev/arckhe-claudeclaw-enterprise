@@ -23,7 +23,9 @@ import {
   ListenerAction,
   ListenerCertificate,
 } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
-import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
+import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
+import { HostedZone, ARecord, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import { LoadBalancerTarget } from 'aws-cdk-lib/aws-route53-targets';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
@@ -296,12 +298,52 @@ export class ComputeStack extends Stack implements ComputeOutputs {
     });
 
     // Listener strategy:
-    //   - If ACM_CERT_ARN is provided, add HTTPS:443 with the cert and
-    //     make HTTP:80 redirect to HTTPS.
-    //   - Otherwise add HTTP:80 forwarding directly (dev only). The
-    //     deploy script warns that Slack/Telegram require HTTPS.
+    //   - If DOMAIN_NAME is provided (e.g. claw.example.com), CDK will:
+    //       1. Look up the parent hosted zone in Route 53
+    //       2. Issue an ACM cert with DNS validation
+    //       3. Add an A record (alias) pointing the FQDN at the ALB
+    //       4. Add HTTPS:443 listener with the cert
+    //       5. Redirect HTTP:80 to HTTPS:443
+    //   - Else if ACM_CERT_ARN is provided, import the cert directly
+    //     (user manages DNS themselves).
+    //   - Else fall back to HTTP-only (dev / test deploys).
+    const domainName = process.env.DOMAIN_NAME;
     const acmCertArn = process.env.ACM_CERT_ARN;
-    if (acmCertArn && acmCertArn.length > 0) {
+
+    if (domainName && domainName.length > 0) {
+      const parts = domainName.split('.');
+      const apex = parts.slice(-2).join('.'); // e.g. example.com
+      const hostedZone = HostedZone.fromLookup(this, 'HostedZone', {
+        domainName: apex,
+      });
+      const cert = new Certificate(this, 'Cert', {
+        domainName,
+        validation: CertificateValidation.fromDns(hostedZone),
+      });
+      this.loadBalancer.addListener('HttpsListener', {
+        port: 443,
+        protocol: ApplicationProtocol.HTTPS,
+        certificates: [ListenerCertificate.fromCertificateManager(cert)],
+        defaultAction: ListenerAction.forward([targetGroup]),
+      });
+      this.loadBalancer.addListener('HttpRedirect', {
+        port: 80,
+        protocol: ApplicationProtocol.HTTP,
+        defaultAction: ListenerAction.redirect({
+          protocol: 'HTTPS',
+          port: '443',
+          permanent: true,
+        }),
+      });
+      // A record (alias) pointing the user-facing FQDN at the ALB.
+      new ARecord(this, 'AliasRecord', {
+        zone: hostedZone,
+        recordName: parts.slice(0, parts.length - 2).join('.'), // subdomain part
+        target: RecordTarget.fromAlias(new LoadBalancerTarget(this.loadBalancer)),
+        comment: 'ClaudeClaw Enterprise orchestrator',
+      });
+      new CfnOutput(this, 'DomainName', { value: domainName });
+    } else if (acmCertArn && acmCertArn.length > 0) {
       const cert = Certificate.fromCertificateArn(this, 'Cert', acmCertArn);
       this.loadBalancer.addListener('HttpsListener', {
         port: 443,
