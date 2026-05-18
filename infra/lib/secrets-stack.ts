@@ -53,14 +53,20 @@ export class SecretsStack extends Stack implements SecretsOutputs {
       'Slack bot token, signing secret, app token',
       ['bot_token', 'signing_secret', 'app_token'],
     );
-    // Telegram is stored as a top-level secret string (JSON map); ECS injects
-    // the entire JSON. We pre-populate with a placeholder JSON string.
+    // Telegram secret has two fields:
+    //   - tokens: stringified JSON map of agentId to bot token (orchestrator
+    //     parses this and dispatches per agent)
+    //   - webhook_secret: matched against X-Telegram-Bot-Api-Secret-Token
+    //     on every inbound webhook to authenticate Telegram itself.
     this.telegramSecret = new Secret(this, 'SecretTelegram', {
       secretName: RESOURCE_NAMES.secrets.telegram,
-      description: 'JSON map of agentId to Telegram bot token',
+      description: 'Telegram bot tokens + webhook secret',
       encryptionKey: props.dataKey,
       removalPolicy: RemovalPolicy.RETAIN,
-      secretStringValue: SecretValue.unsafePlainText('{"main":"REPLACE_ME"}'),
+      secretObjectValue: {
+        tokens: SecretValue.unsafePlainText('{"main":"REPLACE_ME"}'),
+        webhook_secret: SecretValue.unsafePlainText('REPLACE_ME'),
+      },
     });
     this.dashboardSecret = makeSecret(
       'SecretDashboard',

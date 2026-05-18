@@ -423,11 +423,14 @@ async function populateSecrets(env: EnvBag): Promise<void> {
     });
   }
 
-  // Telegram (whole JSON map as the secret value)
-  if (env.TELEGRAM_TOKENS_JSON) {
+  // Telegram (tokens map + webhook secret as separate fields)
+  if (env.TELEGRAM_TOKENS_JSON || env.TELEGRAM_WEBHOOK_SECRET) {
     writes.push({
       secretId: '/claudeclaw/telegram',
-      value: env.TELEGRAM_TOKENS_JSON,
+      value: JSON.stringify({
+        tokens: env.TELEGRAM_TOKENS_JSON ?? '{}',
+        webhook_secret: env.TELEGRAM_WEBHOOK_SECRET ?? '',
+      }),
       label: 'Telegram',
     });
   }

@@ -1,41 +1,39 @@
 /**
  * Telegram webhook route handler.
  *
- * Mounted at `/tg/:agentId/webhook` from `src/server.ts`. Per-agent
- * routing: the path segment determines which agent (and which bot token)
- * services the request. Webhook secret is verified via the
+ * Mounted at `/tg/:agentId/webhook`. Per-agent routing: the path
+ * segment determines which agent (and which bot token) services the
+ * request. Webhook secret is verified via the
  * `X-Telegram-Bot-Api-Secret-Token` header.
  *
- * Current behavior (session 4 echo phase):
- *   1. Verify secret token
+ * Flow:
+ *   1. Verify secret token (401 on mismatch)
  *   2. Parse update; ack 200 immediately for unsupported update types
- *   3. For text messages, send back a stamped echo so we can verify the
- *      round-trip end-to-end before plugging in Bedrock
+ *   3. For text messages: kick off the agent loop, send a typing
+ *      indicator, then post the reply back as a quote-reply
  *
- * Future (session 4+): replace echo with agent loop → Bedrock Converse.
+ * Tool dispatch, memory, hive_mind injection all ship in subsequent
+ * sessions. This handler is the minimum viable end-to-end loop.
  */
 
 import { Hono } from 'hono';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { parseUpdate } from './parse.js';
-import { sendMessage, knownAgents } from './send.js';
+import { sendMessage, sendChatAction, knownAgents } from './send.js';
 import type { TelegramUpdate } from './types.js';
-
-const VERSION_STAMP = 'cce-orchestrator/0.1.0';
+import { runAgentTurn } from '../../agent/agent-loop.js';
 
 export function buildTelegramRouter(): Hono {
   const router = new Hono();
 
-  router.get('/agents', (c) =>
-    c.json({ agents: knownAgents() }),
-  );
+  router.get('/agents', (c) => c.json({ agents: knownAgents() }));
 
   router.post('/:agentId/webhook', async (c) => {
     const agentId = c.req.param('agentId');
     const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
     const providedSecret = c.req.header('x-telegram-bot-api-secret-token');
 
-    if (expectedSecret && providedSecret !== expectedSecret) {
+    if (expectedSecret && expectedSecret !== 'REPLACE_ME' && providedSecret !== expectedSecret) {
       logger.warn({ agentId }, 'telegram webhook secret mismatch');
       return c.json({ error: 'unauthorized' }, 401);
     }
@@ -62,13 +60,8 @@ export function buildTelegramRouter(): Hono {
     );
 
     // Ack first, send reply async. Telegram retries if it doesn't get
-    // a 200 within ~60 seconds, but it's cleanest to ack immediately.
-    sendEchoReply(msg.agentId, msg.chatId, msg.text, Number(msg.messageId)).catch((err) => {
-      logger.error(
-        { err: err instanceof Error ? err.message : String(err) },
-        'echo reply failed',
-      );
-    });
+    // a 200 within ~60 seconds; processing typically takes 2-5s.
+    void handleAgentReply(msg.agentId, msg.chatId, msg.text, Number(msg.messageId));
 
     return c.json({ ok: true, handled: true });
   });
@@ -76,22 +69,51 @@ export function buildTelegramRouter(): Hono {
   return router;
 }
 
-async function sendEchoReply(
+async function handleAgentReply(
   agentId: string,
   chatId: string,
-  text: string,
+  userText: string,
   replyTo: number,
 ): Promise<void> {
-  // Stamped echo so we can confirm the round-trip and which build is live.
-  const body = [
-    `[${VERSION_STAMP}]`,
-    `agent: ${agentId}`,
-    `echo: ${text}`,
-    '',
-    '(Bedrock loop ships in session 4; this confirms the round trip.)',
-  ].join('\n');
-  const result = await sendMessage(agentId, chatId, body, { replyToMessageId: replyTo });
-  if (!result.ok) {
-    logger.warn({ agentId, chatId, err: result.error }, 'echo reply not sent');
+  // Slash commands get echoed (cheap) instead of paying Bedrock for them.
+  if (userText.startsWith('/')) {
+    const cmd = userText.split(/\s+/)[0];
+    await sendMessage(
+      agentId,
+      chatId,
+      `${cmd} acknowledged. Slash commands will route to handlers in a later session. Send any message to talk to me.`,
+      { replyToMessageId: replyTo },
+    );
+    return;
+  }
+
+  // Show typing indicator while Bedrock thinks
+  void sendChatAction(agentId, chatId, 'typing');
+  const typingInterval = setInterval(() => {
+    void sendChatAction(agentId, chatId, 'typing');
+  }, 4_000);
+
+  try {
+    const result = await runAgentTurn({ agentId, userText });
+    clearInterval(typingInterval);
+    const send = await sendMessage(agentId, chatId, result.text, {
+      replyToMessageId: replyTo,
+    });
+    if (!send.ok) {
+      logger.warn({ agentId, chatId, err: send.error }, 'reply not sent');
+    }
+  } catch (err) {
+    clearInterval(typingInterval);
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(
+      { agentId, chatId, errMessage: msg },
+      'agent turn failed',
+    );
+    await sendMessage(
+      agentId,
+      chatId,
+      `Something went wrong while I was thinking. ${msg.slice(0, 200)}`,
+      { replyToMessageId: replyTo },
+    );
   }
 }

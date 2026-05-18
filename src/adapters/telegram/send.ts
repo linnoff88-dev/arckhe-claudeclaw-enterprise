@@ -42,6 +42,29 @@ export function knownAgents(): string[] {
   return Object.keys(loadTokens());
 }
 
+/**
+ * Send a chat action ("typing", "upload_document", etc.) to give the
+ * user feedback while the bot is thinking. Telegram shows it for ~5s
+ * or until the next message goes out, whichever is sooner.
+ */
+export async function sendChatAction(
+  agentId: string,
+  chatId: string | number,
+  action: 'typing' | 'upload_photo' | 'upload_document' = 'typing',
+): Promise<void> {
+  const token = getBotToken(agentId);
+  if (!token) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    });
+  } catch {
+    // fire-and-forget; never let typing indicator failure block a reply
+  }
+}
+
 export async function sendMessage(
   agentId: string,
   chatId: string | number,

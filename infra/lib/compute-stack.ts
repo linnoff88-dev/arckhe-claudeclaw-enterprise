@@ -253,7 +253,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       secrets: {
         SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),
         SLACK_SIGNING_SECRET: EcsSecret.fromSecretsManager(slackSecret, 'signing_secret'),
-        TELEGRAM_TOKENS_JSON: EcsSecret.fromSecretsManager(telegramSecret),
+        TELEGRAM_TOKENS_JSON: EcsSecret.fromSecretsManager(telegramSecret, 'tokens'),
+        TELEGRAM_WEBHOOK_SECRET: EcsSecret.fromSecretsManager(telegramSecret, 'webhook_secret'),
         DASHBOARD_TOKEN: EcsSecret.fromSecretsManager(dashboardSecret, 'token'),
         APP_ENCRYPTION_KEY: EcsSecret.fromSecretsManager(dbEncryptionSecret, 'key'),
         BEDROCK_GUARDRAIL_ID: EcsSecret.fromSecretsManager(guardrailsSecret, 'guardrail_id'),
