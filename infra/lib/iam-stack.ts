@@ -89,17 +89,20 @@ export class IamStack extends Stack implements IamOutputs {
           'bedrock:ApplyGuardrail',
         ],
         resources: [
-          // Claude foundation models in source + cross-region destinations
+          // Claude foundation models in source + cross-region destinations.
+          // The us.* profile fans out to us-east-1, us-east-2, us-west-2.
+          // The eu.* profile fans out to eu-central-1, eu-west-1, eu-north-1.
           `arn:aws:bedrock:${this.region}::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-*`,
+          `arn:aws:bedrock:us-east-2::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-*`,
           `arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-*`,
-          // Titan embeddings — also needs cross-region coverage (Titan
-          // is primarily hosted in us-east-1, even when the deploy region
-          // is elsewhere the cross-region profile can route there).
+          `arn:aws:bedrock:eu-north-1::foundation-model/anthropic.claude-*`,
+          // Titan embeddings, same cross-region pattern.
           `arn:aws:bedrock:${this.region}::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-*`,
+          `arn:aws:bedrock:us-east-2::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/amazon.titan-embed-*`,
           // Inference profile + guardrail in our account
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
