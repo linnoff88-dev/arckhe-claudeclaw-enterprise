@@ -1,0 +1,160 @@
+/**
+ * Memories repo — per-chat long-term recall.
+ *
+ * Schema:
+ *   PK = AGENT#<agentId>
+ *   SK = MEM#<chatId>#<isoTime>#<id>
+ *   GSI1PK = AGENT#<agentId>           (for top-by-importance scans)
+ *   GSI1SK = IMP#<padded>#<isoTime>
+ *
+ * Scope: each chat has its own memory namespace within an agent. Cross-
+ * chat sharing happens later through a separate `hive_mind` table.
+ *
+ * Importance: 0-100. 50 default. Higher values bubble to the top of
+ * the system-prompt injection window.
+ */
+
+import { randomUUID } from 'node:crypto';
+import {
+  DeleteCommand,
+  PutCommand,
+  QueryCommand,
+} from '@aws-sdk/lib-dynamodb';
+import { ddb } from './ddb.js';
+import { logger } from '../../observability/logger.js';
+
+const TABLE = process.env.TABLE_MEMORIES ?? 'claudeclaw-memories';
+
+export interface Memory {
+  id: string;
+  agentId: string;
+  chatId: string;
+  content: string;
+  tags: string[];
+  importance: number;
+  source: 'user' | 'agent' | 'ingest';
+  createdAt: string;
+}
+
+interface MemoryItem {
+  PK: string;
+  SK: string;
+  GSI1PK: string;
+  GSI1SK: string;
+  id: string;
+  chatId: string;
+  content: string;
+  tags: string[];
+  importance: number;
+  source: 'user' | 'agent' | 'ingest';
+  createdAt: string;
+}
+
+function pad(n: number): string {
+  return String(Math.max(0, Math.min(100, Math.round(n)))).padStart(3, '0');
+}
+
+export async function addMemory(args: {
+  agentId: string;
+  chatId: string;
+  content: string;
+  tags?: string[];
+  importance?: number;
+  source?: 'user' | 'agent' | 'ingest';
+}): Promise<Memory> {
+  const id = randomUUID();
+  const createdAt = new Date().toISOString();
+  const importance = args.importance ?? 50;
+  const item: MemoryItem = {
+    PK: `AGENT#${args.agentId}`,
+    SK: `MEM#${args.chatId}#${createdAt}#${id}`,
+    GSI1PK: `AGENT#${args.agentId}`,
+    GSI1SK: `IMP#${pad(importance)}#${createdAt}`,
+    id,
+    chatId: args.chatId,
+    content: args.content,
+    tags: args.tags ?? [],
+    importance,
+    source: args.source ?? 'user',
+    createdAt,
+  };
+  await ddb().send(new PutCommand({ TableName: TABLE, Item: item }));
+  return {
+    id,
+    agentId: args.agentId,
+    chatId: args.chatId,
+    content: args.content,
+    tags: item.tags,
+    importance,
+    source: item.source,
+    createdAt,
+  };
+}
+
+export async function listMemoriesForChat(
+  agentId: string,
+  chatId: string,
+  limit = 50,
+): Promise<Memory[]> {
+  const out = await ddb().send(
+    new QueryCommand({
+      TableName: TABLE,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': `AGENT#${agentId}`,
+        ':sk': `MEM#${chatId}#`,
+      },
+      ScanIndexForward: false,
+      Limit: limit,
+    }),
+  );
+  return (out.Items ?? []).map((i) => toMemory(agentId, i as MemoryItem));
+}
+
+/** Top-N by importance (then recency) across all chats for an agent. */
+export async function topMemoriesByImportance(
+  agentId: string,
+  chatId: string,
+  limit = 10,
+): Promise<Memory[]> {
+  // Fast path: take recent for this chat, then sort by importance client-side.
+  // For larger memory sets (>50 per chat) swap to the GSI1 query.
+  const recent = await listMemoriesForChat(agentId, chatId, 50);
+  return recent
+    .sort((a, b) => b.importance - a.importance || b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
+}
+
+export async function forgetMemory(
+  agentId: string,
+  chatId: string,
+  memoryId: string,
+): Promise<boolean> {
+  // SK contains the id at the end; we don't know the timestamp without a
+  // lookup. Do a quick query bounded by chat scope.
+  const items = await listMemoriesForChat(agentId, chatId, 100);
+  const target = items.find((m) => m.id === memoryId);
+  if (!target) return false;
+  const sk = `MEM#${chatId}#${target.createdAt}#${memoryId}`;
+  await ddb().send(
+    new DeleteCommand({
+      TableName: TABLE,
+      Key: { PK: `AGENT#${agentId}`, SK: sk },
+    }),
+  );
+  logger.info({ agentId, chatId, memoryId }, 'memory forgotten');
+  return true;
+}
+
+function toMemory(agentId: string, i: MemoryItem): Memory {
+  return {
+    id: i.id,
+    agentId,
+    chatId: i.chatId,
+    content: i.content,
+    tags: i.tags ?? [],
+    importance: i.importance ?? 50,
+    source: i.source ?? 'user',
+    createdAt: i.createdAt,
+  };
+}

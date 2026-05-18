@@ -15,6 +15,7 @@ import {
   BedrockRuntimeClient,
   ConverseCommand,
   ConverseStreamCommand,
+  type ContentBlock,
   type ConverseCommandInput,
   type ConverseCommandOutput,
   type Message,
@@ -36,6 +37,11 @@ export interface ConverseTurnInput {
   modelId: string;
   systemPrompt: string;
   userText: string;
+  /**
+   * Optional pre-built user content blocks. When set, takes precedence
+   * over `userText` — used for multimodal turns (image + text + PDF).
+   */
+  userContent?: ContentBlock[];
   /** Previous turns in the conversation (most-recent-last). */
   history?: Message[];
   maxTokens?: number;
@@ -64,9 +70,13 @@ export interface ConverseStreamCallbacks {
 }
 
 function buildParams(input: ConverseTurnInput): ConverseCommandInput {
+  const userContent =
+    input.userContent && input.userContent.length > 0
+      ? input.userContent
+      : [{ text: input.userText }];
   const messages: Message[] = [
     ...(input.history ?? []),
-    { role: 'user', content: [{ text: input.userText }] },
+    { role: 'user', content: userContent },
   ];
   const system: SystemContentBlock[] = input.systemPrompt
     ? [{ text: input.systemPrompt }]

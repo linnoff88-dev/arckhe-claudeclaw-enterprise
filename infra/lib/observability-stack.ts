@@ -101,6 +101,43 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     });
     bedrockThrottleAlarm.addAlarmAction(new SnsAction(this.alertTopic));
 
+    // Bedrock 5xx (server errors)
+    const bedrockServerErrorAlarm = new Alarm(this, 'BedrockServerErrorAlarm', {
+      metric: new Metric({
+        namespace: 'AWS/Bedrock',
+        metricName: 'InvocationServerErrors',
+        statistic: 'Sum',
+        period: Duration.minutes(5),
+      }),
+      threshold: 5,
+      evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Bedrock returned >5 5xx in 5 min',
+    });
+    bedrockServerErrorAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
+    // Kill switch tripped — a kill_switch_blocked audit row landed in
+    // the orchestrator log. Any single occurrence pages because it
+    // means user-facing traffic is being refused.
+    const killSwitchFilter = new MetricFilter(this, 'KillSwitchBlockedFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('"kill_switch_blocked"'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'KillSwitchBlocked',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+    const killSwitchAlarm = new Alarm(this, 'KillSwitchBlockedAlarm', {
+      metric: killSwitchFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'A kill switch blocked at least one request',
+    });
+    killSwitchAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
     // ── CloudTrail trail ─────────────────────────────────────────
     this.trail = new Trail(this, 'AuditTrail', {
       trailName: RESOURCE_NAMES.cloudTrailName,

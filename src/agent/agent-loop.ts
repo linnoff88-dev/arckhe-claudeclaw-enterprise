@@ -12,6 +12,8 @@
 import {
   ConverseCommand,
   type ContentBlock,
+  type ImageFormat as BedrockImageFormat,
+  type DocumentFormat as BedrockDocumentFormat,
   type Message,
   type Tool as BedrockTool,
   type ToolUseBlock,
@@ -26,6 +28,10 @@ import { loadAgent } from '../lib/config/agent-loader.js';
 import { tools } from '../lib/tools/registry.js';
 import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
+import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
+import { topMemoriesByImportance } from '../lib/state/memories-repo.js';
+import { writeAudit } from '../lib/audit/audit-writer.js';
+import { recordUsage } from '../lib/usage/token-tracker.js';
 
 const TOOL_TURN_LIMIT = 5;
 const region = process.env.AWS_REGION ?? 'us-east-1';
@@ -36,6 +42,16 @@ function client(): BedrockRuntimeClient {
   return _client;
 }
 
+export interface AttachmentBlock {
+  /** image or document */
+  kind: 'image' | 'document';
+  format: BedrockImageFormat | BedrockDocumentFormat;
+  /** raw bytes (base64-decoded). Bedrock SDK accepts Uint8Array. */
+  bytes: Uint8Array;
+  /** Required for document blocks; ignored for images. */
+  name?: string;
+}
+
 export interface AgentTurnRequest {
   agentId: string;
   chatId: string;
@@ -43,6 +59,29 @@ export interface AgentTurnRequest {
   history: Turn[];
   modelOverride?: string;
   onChunk?: (cumulativeText: string) => void;
+  surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
+  /** Inline attachments (image, PDF) sent with the user message. */
+  attachments?: AttachmentBlock[];
+}
+
+export class KillSwitchActiveError extends Error {
+  constructor(public reason: string) {
+    super(`bedrock_global kill switch active: ${reason}`);
+    this.name = 'KillSwitchActiveError';
+  }
+}
+
+async function buildSystemPrompt(
+  agentId: string,
+  chatId: string,
+  basePrompt: string,
+): Promise<string> {
+  const memories = await topMemoriesByImportance(agentId, chatId, 10).catch(() => []);
+  if (memories.length === 0) return basePrompt;
+  const block = memories
+    .map((m) => `- ${m.content}`)
+    .join('\n');
+  return `${basePrompt}\n\n<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${block}\n</long_term_memory>`;
 }
 
 export interface AgentTurnResponse {
@@ -62,7 +101,39 @@ function turnsToMessages(turns: Turn[]): Message[] {
   }));
 }
 
+function buildUserContent(
+  userText: string,
+  attachments?: AttachmentBlock[],
+): ContentBlock[] {
+  if (!attachments || attachments.length === 0) {
+    return userText ? [{ text: userText }] : [{ text: '(no text)' }];
+  }
+  const blocks: ContentBlock[] = [];
+  for (const att of attachments) {
+    if (att.kind === 'image') {
+      blocks.push({
+        image: {
+          format: att.format as BedrockImageFormat,
+          source: { bytes: att.bytes },
+        },
+      });
+    } else {
+      blocks.push({
+        document: {
+          format: att.format as BedrockDocumentFormat,
+          name: (att.name ?? 'document').replace(/[^A-Za-z0-9._-]/g, '_'),
+          source: { bytes: att.bytes },
+        },
+      });
+    }
+  }
+  // Bedrock requires text last when mixed with media; describe-then-text works fine.
+  blocks.push({ text: userText || 'What can you tell me about this?' });
+  return blocks;
+}
+
 export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
+  const surface = req.surface ?? 'system';
   const agent = await loadAgent(req.agentId);
   const modelId = req.modelOverride || agent.model || pickDefaultModel(process.env);
   if (!modelId) {
@@ -70,7 +141,29 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   }
   const guardrailId = process.env.BEDROCK_GUARDRAIL_ID;
   const guardrailVersion = process.env.BEDROCK_GUARDRAIL_VERSION ?? 'DRAFT';
-  const toolList: BedrockTool[] = tools.listFor(req.agentId);
+
+  // Global kill switch check — short-circuits before we burn any Bedrock spend.
+  const killed = await isKillSwitchActive('bedrock_global');
+  if (killed.active) {
+    void writeAudit({
+      action: 'kill_switch_blocked',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      detail: { switch: 'bedrock_global', reason: killed.reason },
+      result: 'blocked',
+    });
+    throw new KillSwitchActiveError(killed.reason ?? 'no reason given');
+  }
+
+  // Tool-use kill switch: bedrock still runs but no tools attached.
+  const toolsKilled = await isKillSwitchActive('tool_use');
+  const toolList: BedrockTool[] = toolsKilled.active ? [] : tools.listFor(req.agentId);
+  const systemPromptWithMemories = await buildSystemPrompt(
+    req.agentId,
+    req.chatId,
+    agent.systemPrompt,
+  );
 
   logger.info(
     {
@@ -89,9 +182,10 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   // to use a tool, we resend non-streaming with the same context and
   // dispatch from there.
   const t0 = Date.now();
+  const userContent = buildUserContent(req.userText, req.attachments);
   const messages: Message[] = [
     ...turnsToMessages(req.history),
-    { role: 'user', content: [{ text: req.userText }] },
+    { role: 'user', content: userContent },
   ];
 
   const streamCallbacks: ConverseStreamCallbacks = {};
@@ -100,8 +194,9 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   const initial = await converseStreamTurn(
     {
       modelId,
-      systemPrompt: agent.systemPrompt,
+      systemPrompt: systemPromptWithMemories,
       userText: req.userText,
+      userContent,
       history: turnsToMessages(req.history),
       guardrail:
         guardrailId && guardrailId !== 'REPLACE_ME'
@@ -114,6 +209,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
 
   // If the stream stopped naturally without tool use, we're done.
   if (initial.stopReason !== 'tool_use') {
+    const latencyMs = Date.now() - t0;
     logger.info(
       {
         agentId: req.agentId,
@@ -122,16 +218,39 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         inputTokens: initial.inputTokens,
         outputTokens: initial.outputTokens,
         costUsd: initial.costUsd,
-        latencyMs: initial.latencyMs,
+        latencyMs,
         stopReason: initial.stopReason,
       },
       'agent turn complete',
     );
+    void recordUsage({
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      modelId: initial.modelId,
+      inputTokens: initial.inputTokens,
+      outputTokens: initial.outputTokens,
+      costUsd: initial.costUsd,
+      latencyMs,
+      toolCallCount: 0,
+    });
+    void writeAudit({
+      action: 'agent_turn',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      modelId: initial.modelId,
+      inputTokens: initial.inputTokens,
+      outputTokens: initial.outputTokens,
+      costUsd: initial.costUsd,
+      latencyMs,
+      result: 'ok',
+    });
     return {
       text: initial.text,
       modelId: initial.modelId,
       costUsd: initial.costUsd,
-      latencyMs: Date.now() - t0,
+      latencyMs,
       inputTokens: initial.inputTokens,
       outputTokens: initial.outputTokens,
       toolCallCount: 0,
@@ -155,7 +274,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     const resp = await client().send(
       new ConverseCommand({
         modelId,
-        system: [{ text: agent.systemPrompt }],
+        system: [{ text: systemPromptWithMemories }],
         messages,
         inferenceConfig: { maxTokens: 1024, temperature: 0.7 },
         toolConfig: toolList.length > 0 ? { tools: toolList } : undefined,
@@ -215,6 +334,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
 
   const finalText = lastText || '(no response)';
   const costUsd = turnCost(modelId, totalIn, totalOut);
+  const latencyMs = Date.now() - t0;
 
   logger.info(
     {
@@ -225,16 +345,40 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       outputTokens: totalOut,
       toolCallCount,
       costUsd,
-      latencyMs: Date.now() - t0,
+      latencyMs,
     },
     'agent turn complete (with tools)',
   );
+  void recordUsage({
+    agentId: req.agentId,
+    chatId: req.chatId,
+    surface,
+    modelId,
+    inputTokens: totalIn,
+    outputTokens: totalOut,
+    costUsd,
+    latencyMs,
+    toolCallCount,
+  });
+  void writeAudit({
+    action: 'agent_turn',
+    agentId: req.agentId,
+    chatId: req.chatId,
+    surface,
+    modelId,
+    inputTokens: totalIn,
+    outputTokens: totalOut,
+    costUsd,
+    latencyMs,
+    detail: { toolCallCount },
+    result: 'ok',
+  });
 
   return {
     text: finalText,
     modelId,
     costUsd,
-    latencyMs: Date.now() - t0,
+    latencyMs,
     inputTokens: totalIn,
     outputTokens: totalOut,
     toolCallCount,

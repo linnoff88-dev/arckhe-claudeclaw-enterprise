@@ -20,6 +20,7 @@ import {
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
+import { ingestEvictedTurns } from '../../agent/memory-ingest.js';
 
 const TABLE = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const MAX_TURNS = 20;
@@ -76,7 +77,13 @@ export async function appendTurns(
   newTurns: Turn[],
 ): Promise<void> {
   const existing = await getSession(agentId, chatId);
-  const merged = [...(existing?.turns ?? []), ...newTurns].slice(-MAX_TURNS);
+  const combined = [...(existing?.turns ?? []), ...newTurns];
+  const merged = combined.slice(-MAX_TURNS);
+  // Anything older than the kept window is evicted; hand it to memory ingest.
+  const evicted = combined.slice(0, Math.max(0, combined.length - MAX_TURNS));
+  if (evicted.length >= 2) {
+    void ingestEvictedTurns({ agentId, chatId, evicted });
+  }
   const now = Math.floor(Date.now() / 1000);
   await ddb().send(
     new PutCommand({

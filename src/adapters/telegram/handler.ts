@@ -22,8 +22,9 @@ import {
   editMessage,
   knownAgents,
 } from './send.js';
-import type { TelegramUpdate } from './types.js';
-import { runAgentTurn } from '../../agent/agent-loop.js';
+import type { IncomingAttachment, TelegramUpdate } from './types.js';
+import { downloadAndStore } from './media.js';
+import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
@@ -64,12 +65,19 @@ export function buildTelegramRouter(): Hono {
         chatId: msg.chatId,
         userId: msg.userId,
         text: truncateForLog(msg.text, 80),
+        attachment: msg.attachment?.kind,
       },
       'telegram message received',
     );
 
     // Ack first, process async. Telegram retries on non-200 within ~60s.
-    void handleMessage(botAgentId, msg.chatId, msg.text, Number(msg.messageId));
+    void handleMessage(
+      botAgentId,
+      msg.chatId,
+      msg.text,
+      Number(msg.messageId),
+      msg.attachment,
+    );
     return c.json({ ok: true, handled: true });
   });
 
@@ -81,6 +89,7 @@ async function handleMessage(
   chatId: string,
   rawText: string,
   replyTo: number,
+  attachment?: IncomingAttachment,
 ): Promise<void> {
   // Determine sticky agent from previous turns (use main's session as the
   // sticky source — we don't have multi-agent sessions yet)
@@ -89,17 +98,65 @@ async function handleMessage(
   const targetAgentId = picked.agentId;
   let userText = picked.cleanText || rawText;
 
-  // Slash command router (runs on the cleaned text against the target agent)
-  const cmd = await runCommand(targetAgentId, chatId, userText);
-  if (cmd) {
-    if (cmd.forwardedAgentId && cmd.forwardedText) {
-      // /agent <id> <msg> — recurse with the forwarded agent
-      return handleMessage(botAgentId, chatId, `/${cmd.forwardedAgentId} ${cmd.forwardedText}`, replyTo);
+  // Slash command router only when there's no attachment — attachments
+  // always go to the agent loop (a photo caption that starts with '/'
+  // is data, not a command).
+  if (!attachment) {
+    const cmd = await runCommand(targetAgentId, chatId, userText);
+    if (cmd) {
+      if (cmd.forwardedAgentId && cmd.forwardedText) {
+        return handleMessage(
+          botAgentId,
+          chatId,
+          `/${cmd.forwardedAgentId} ${cmd.forwardedText}`,
+          replyTo,
+        );
+      }
+      if (cmd.reply) {
+        await sendMessage(botAgentId, chatId, cmd.reply, { replyToMessageId: replyTo });
+      }
+      return;
     }
-    if (cmd.reply) {
-      await sendMessage(botAgentId, chatId, cmd.reply, { replyToMessageId: replyTo });
+  }
+
+  // Media path: download + store + decide if we can analyze inline
+  let attachmentBlocks: AttachmentBlock[] = [];
+  if (attachment) {
+    void sendChatAction(botAgentId, chatId, 'upload_document');
+    const media = await downloadAndStore(botAgentId, chatId, attachment);
+    if (!media) {
+      await sendMessage(
+        botAgentId,
+        chatId,
+        "I couldn't grab that file from Telegram. Try again?",
+        { replyToMessageId: replyTo },
+      );
+      return;
     }
-    return;
+    if (media.ackText) {
+      // Non-analyzable media (voice, large doc) — ack + stop. The model
+      // never sees it.
+      await sendMessage(botAgentId, chatId, media.ackText, {
+        replyToMessageId: replyTo,
+      });
+      return;
+    }
+    // Analyzable media — feed into the agent loop as an inline block.
+    if (media.imageFormat && media.base64) {
+      attachmentBlocks.push({
+        kind: 'image',
+        format: media.imageFormat,
+        bytes: Buffer.from(media.base64, 'base64'),
+      });
+    } else if (media.docFormat === 'pdf' && media.base64) {
+      attachmentBlocks.push({
+        kind: 'document',
+        format: 'pdf',
+        name: 'attachment.pdf',
+        bytes: Buffer.from(media.base64, 'base64'),
+      });
+    }
+    if (!userText) userText = 'What is this?';
   }
 
   // Streaming setup: post a placeholder, then edit it as text streams in.
@@ -141,6 +198,8 @@ async function handleMessage(
       history,
       modelOverride,
       onChunk,
+      surface: 'telegram',
+      ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });
 
     // Final edit (full text + optional footer + persona)

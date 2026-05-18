@@ -5,7 +5,7 @@
  * so the route handler can ack 200 without processing them.
  */
 
-import type { TelegramUpdate, IncomingMessage } from './types.js';
+import type { TelegramUpdate, IncomingMessage, IncomingAttachment } from './types.js';
 
 export function parseUpdate(
   agentId: string,
@@ -16,7 +16,43 @@ export function parseUpdate(
   // Bots talking to bots = feedback loop. Drop.
   if (msg.from?.is_bot) return null;
   const text = msg.text ?? msg.caption ?? '';
-  if (!text) return null;
+
+  // Attachment extraction — photo / voice / audio / document
+  let attachment: IncomingAttachment | undefined;
+  if (msg.photo && msg.photo.length > 0) {
+    // Take the largest size (last element)
+    const largest = msg.photo[msg.photo.length - 1]!;
+    attachment = {
+      kind: 'photo',
+      fileId: largest.file_id,
+      size: largest.file_size,
+    };
+  } else if (msg.voice) {
+    attachment = {
+      kind: 'voice',
+      fileId: msg.voice.file_id,
+      mimeType: msg.voice.mime_type,
+      size: msg.voice.file_size,
+    };
+  } else if (msg.audio) {
+    attachment = {
+      kind: 'audio',
+      fileId: msg.audio.file_id,
+      fileName: msg.audio.file_name,
+      mimeType: msg.audio.mime_type,
+      size: msg.audio.file_size,
+    };
+  } else if (msg.document) {
+    attachment = {
+      kind: 'document',
+      fileId: msg.document.file_id,
+      fileName: msg.document.file_name,
+      mimeType: msg.document.mime_type,
+      size: msg.document.file_size,
+    };
+  }
+
+  if (!text && !attachment) return null;
 
   return {
     surface: 'telegram',
@@ -26,5 +62,6 @@ export function parseUpdate(
     messageId: String(msg.message_id),
     text,
     receivedAt: new Date(msg.date * 1000).toISOString(),
+    ...(attachment ? { attachment } : {}),
   };
 }
