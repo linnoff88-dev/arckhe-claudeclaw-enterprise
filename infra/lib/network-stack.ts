@@ -42,8 +42,11 @@ export class NetworkStack extends Stack implements NetworkOutputs {
 
     this.vpc = new Vpc(this, 'Vpc', {
       ipAddresses: IpAddresses.cidr('10.42.0.0/16'),
-      // T0/T1: 2 AZs. T2/T3: 3 AZs for stronger resilience.
-      maxAzs: tier.natGatewayCount === 3 ? 3 : 2,
+      // Pinned at 2 AZs across every tier because CDK can't add a third
+      // AZ in-place without a /16 re-layout (existing subnets collide
+      // with the new CIDR allocation). Re-evaluate this if we ever
+      // green-field a fresh VPC with /17 subnets and headroom for 3+ AZs.
+      maxAzs: 2,
       natGateways: tier.natGatewayCount,
       subnetConfiguration: [
         { name: 'public', subnetType: SubnetType.PUBLIC, cidrMask: 24 },

@@ -120,7 +120,7 @@ export interface TierShape {
   fargateMinTasks: number;
   fargateMaxTasks: number;
   albIdleTimeoutSec: number;
-  natGatewayCount: 1 | 2 | 3;
+  natGatewayCount: 1 | 2;
   configCacheTtlSec: number;
   logRetentionDays: 7 | 30 | 90 | 365;
   wafEnabled: boolean;
@@ -170,7 +170,11 @@ export const TIERS: Record<DeployTier, TierShape> = {
     fargateMinTasks: 2,
     fargateMaxTasks: 10,
     albIdleTimeoutSec: 4000,
-    natGatewayCount: 3,
+    // Capped at 2 because the VPC ships with 2 AZs and CDK can't add a
+    // 3rd AZ in-place (CIDR re-layout collision). Tripling NAT count
+    // would also need 3 AZs; we keep 2/2 here for compatibility and
+    // document the trade-off in CloudWatch dashboards.
+    natGatewayCount: 2,
     configCacheTtlSec: 300,
     logRetentionDays: 90,
     wafEnabled: true,
@@ -186,7 +190,7 @@ export const TIERS: Record<DeployTier, TierShape> = {
     fargateMinTasks: 3,
     fargateMaxTasks: 20,
     albIdleTimeoutSec: 4000,
-    natGatewayCount: 3,
+    natGatewayCount: 2,
     configCacheTtlSec: 300,
     logRetentionDays: 365,
     wafEnabled: true,

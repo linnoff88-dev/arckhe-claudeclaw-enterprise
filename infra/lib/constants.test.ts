@@ -25,9 +25,12 @@ describe('tier defaults', () => {
 
   it('only T0 ships with 1 NAT gateway', () => {
     expect(TIERS[0].natGatewayCount).toBe(1);
-    for (const t of [1, 2, 3] as const) {
-      expect(TIERS[t].natGatewayCount).toBeGreaterThan(1);
-    }
+    // T1/T2/T3 all run 2 NATs across 2 AZs. Going to 3 NATs requires
+    // a 3-AZ VPC, which the existing /16 layout can't accommodate
+    // in-place; capped to keep upgrades non-destructive.
+    expect(TIERS[1].natGatewayCount).toBe(2);
+    expect(TIERS[2].natGatewayCount).toBe(2);
+    expect(TIERS[3].natGatewayCount).toBe(2);
   });
 
   it('WAF and X-Ray only kick in at T2+', () => {
