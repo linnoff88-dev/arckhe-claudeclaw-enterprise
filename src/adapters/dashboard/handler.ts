@@ -43,6 +43,11 @@ import {
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
 import { getDailyCostUsd } from '../../lib/usage/token-tracker.js';
+import {
+  listMissionsForAgent,
+  updateMissionStatus,
+  type MissionStatus,
+} from '../../lib/state/mission-tasks-repo.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
@@ -278,28 +283,36 @@ export function buildDashboardRouter(): Hono {
   router.post('/ingest', async (c) => {
     const body = await c.req
       .json<{
-        content: string;
+        content?: string;
+        contentBase64?: string;
         docId?: string;
         docTitle?: string;
         source?: string;
         scope?: string;
-        format?: 'text' | 'markdown' | 'html';
+        format?: 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
         tags?: string[];
       }>()
       .catch(() => null);
-    if (!body || !body.content) {
-      return c.json({ error: 'missing_content' }, 400);
+    if (!body || (!body.content && !body.contentBase64)) {
+      return c.json({ error: 'missing_content_or_contentBase64' }, 400);
     }
-    const result = await ingestDocument({
-      content: body.content,
-      ...(body.docId ? { docId: body.docId } : {}),
-      ...(body.docTitle ? { docTitle: body.docTitle } : {}),
-      ...(body.source ? { source: body.source } : {}),
-      ...(body.scope ? { scope: body.scope } : {}),
-      ...(body.format ? { format: body.format } : {}),
-      ...(body.tags ? { tags: body.tags } : {}),
-    });
-    return c.json(result);
+    try {
+      const result = await ingestDocument({
+        ...(body.content ? { content: body.content } : {}),
+        ...(body.contentBase64 ? { contentBase64: body.contentBase64 } : {}),
+        ...(body.docId ? { docId: body.docId } : {}),
+        ...(body.docTitle ? { docTitle: body.docTitle } : {}),
+        ...(body.source ? { source: body.source } : {}),
+        ...(body.scope ? { scope: body.scope } : {}),
+        ...(body.format ? { format: body.format } : {}),
+        ...(body.tags ? { tags: body.tags } : {}),
+      });
+      return c.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'ingest failed');
+      return c.json({ error: 'ingest_failed', detail: msg }, 400);
+    }
   });
 
   router.delete('/vectors/:scope/:docId', async (c) => {
@@ -326,6 +339,25 @@ export function buildDashboardRouter(): Hono {
     const agentId = c.req.query('agentId') ?? 'main';
     const rows = await listInbox(agentId, 50, ['queued', 'delivered']);
     return c.json({ agentId, count: rows.length, inbox: rows });
+  });
+
+  router.get('/missions', async (c) => {
+    const owner = c.req.query('owner') ?? 'main';
+    const rows = await listMissionsForAgent(owner, 100);
+    return c.json({ owner, count: rows.length, missions: rows });
+  });
+
+  router.post('/missions/:owner/:id/status', async (c) => {
+    const owner = c.req.param('owner');
+    const id = c.req.param('id');
+    const body = await c.req
+      .json<{ status: MissionStatus }>()
+      .catch(() => null);
+    if (!body || !body.status) {
+      return c.json({ error: 'missing_status' }, 400);
+    }
+    const ok = await updateMissionStatus(owner, id, body.status);
+    return c.json({ ok, owner, id, status: body.status });
   });
 
   router.get('/hive', async (c) => {

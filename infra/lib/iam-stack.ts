@@ -340,35 +340,11 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
-    // EventBridge Scheduler — schedule_task tool creates one-shot
-    // schedules that fire a SQS message into our scheduled-tasks queue.
-    this.taskRole.addToPolicy(
-      new PolicyStatement({
-        sid: 'SchedulerOps',
-        effect: Effect.ALLOW,
-        actions: [
-          'scheduler:CreateSchedule',
-          'scheduler:UpdateSchedule',
-          'scheduler:DeleteSchedule',
-          'scheduler:GetSchedule',
-          'scheduler:ListSchedules',
-        ],
-        resources: [
-          `arn:aws:scheduler:${this.region}:${this.account}:schedule/default/claudeclaw-*`,
-        ],
-      }),
-    );
-    this.taskRole.addToPolicy(
-      new PolicyStatement({
-        sid: 'SchedulerPassRole',
-        effect: Effect.ALLOW,
-        actions: ['iam:PassRole'],
-        resources: [`arn:aws:iam::${this.account}:role/claudeclaw-scheduler-*`],
-        conditions: {
-          StringEquals: { 'iam:PassedToService': 'scheduler.amazonaws.com' },
-        },
-      }),
-    );
+    // EventBridge Scheduler permissions were here. We ship an in-process
+    // scheduler instead (src/agent/scheduler.ts) which polls the
+    // scheduled_tasks DDB table directly, so no scheduler:* perms needed.
+    // Re-add this block if we ever migrate to EB Scheduler for tasks that
+    // must survive both Fargate replicas restarting simultaneously.
 
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {

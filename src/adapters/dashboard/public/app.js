@@ -19,6 +19,7 @@ const VIEWS = [
   { id: 'usage', label: 'Usage' },
   { id: 'memories', label: 'Memories' },
   { id: 'hive', label: 'Hive' },
+  { id: 'missions', label: 'Missions' },
   { id: 'scheduled', label: 'Scheduled' },
   { id: 'vectors', label: 'Vectors' },
   { id: 'audit', label: 'Audit' },
@@ -304,6 +305,75 @@ async function renderHive() {
       .join('')}</tbody></table>`;
 }
 
+async function renderMissions() {
+  shell(`<h2>Missions</h2>
+    <div class="row" style="max-width: 500px; margin-bottom: 16px;">
+      <input id="msn-owner" value="main" placeholder="owner agent" />
+      <button class="action" id="msn-reload">Load</button>
+    </div>
+    <div id="msn-board" class="muted">loading...</div>`);
+  const STATUSES = ['open', 'in_progress', 'done', 'cancelled'];
+  const reload = async () => {
+    const owner = $('#msn-owner').value.trim() || 'main';
+    const data = await api(`/missions?owner=${encodeURIComponent(owner)}`);
+    if (data.missions.length === 0) {
+      $('#msn-board').innerHTML = `<div class="muted">No missions for ${escapeHtml(owner)}.</div>`;
+      return;
+    }
+    const byStatus = STATUSES.map((s) => ({
+      status: s,
+      rows: data.missions.filter((m) => m.status === s),
+    }));
+    $('#msn-board').innerHTML = `<div class="grid" style="grid-template-columns: repeat(${STATUSES.length}, 1fr);">
+      ${byStatus
+        .map(
+          (col) => `
+        <div class="card">
+          <div class="label">${escapeHtml(col.status)} (${col.rows.length})</div>
+          ${col.rows
+            .map(
+              (m) => `
+            <div style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;">
+              <div style="font-weight:600;">${escapeHtml(m.title)}</div>
+              <div class="small muted">p${m.priority} · by ${escapeHtml(m.createdByAgent)} · ${escapeHtml(m.id.slice(0, 8))}</div>
+              <div class="small">${escapeHtml(m.body.slice(0, 140))}</div>
+              <div class="right" style="margin-top:6px;">
+                ${STATUSES.filter((s) => s !== m.status)
+                  .map(
+                    (s) =>
+                      `<button class="action" data-mid="${escapeHtml(m.id)}" data-owner="${escapeHtml(owner)}" data-status="${s}" style="margin-left:4px;font-size:11px;">→ ${s}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>`,
+            )
+            .join('')}
+        </div>`,
+        )
+        .join('')}
+    </div>`;
+    $$('button[data-mid]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(
+            `/missions/${encodeURIComponent(btn.dataset.owner)}/${encodeURIComponent(btn.dataset.mid)}/status`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ status: btn.dataset.status }),
+            },
+          );
+          toast(`moved to ${btn.dataset.status}`);
+          await reload();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  };
+  $('#msn-reload').addEventListener('click', reload);
+  await reload();
+}
+
 async function renderScheduled() {
   shell(`<h2>Scheduled tasks</h2>
     <div class="row" style="max-width: 500px; margin-bottom: 16px;">
@@ -376,10 +446,15 @@ async function renderVectors() {
           <option value="text">text</option>
           <option value="markdown">markdown</option>
           <option value="html">html</option>
+          <option value="pdf">pdf (upload)</option>
+          <option value="docx">docx (upload)</option>
         </select>
       </div>
-      <textarea id="ing-content" placeholder="paste content here..."></textarea>
-      <div class="right"><button class="action" id="ing-go">Ingest</button></div>
+      <textarea id="ing-content" placeholder="paste content here, or pick a file below..."></textarea>
+      <div class="row">
+        <input id="ing-file" type="file" accept=".pdf,.docx,.txt,.md,.html" />
+        <button class="action" id="ing-go">Ingest</button>
+      </div>
     </div>`);
   const reload = async () => {
     const scope = $('#vec-scope').value.trim() || 'default';
@@ -414,19 +489,34 @@ async function renderVectors() {
   };
   $('#vec-reload').addEventListener('click', reload);
   $('#ing-go').addEventListener('click', async () => {
-    const content = $('#ing-content').value;
-    if (!content.trim()) return toast('content required', 'error');
+    const file = $('#ing-file').files[0];
+    const explicitFormat = $('#ing-format').value;
+    const isBinary = explicitFormat === 'pdf' || explicitFormat === 'docx';
     const payload = {
-      content,
-      docTitle: $('#ing-title').value.trim() || undefined,
-      source: $('#ing-source').value.trim() || undefined,
+      docTitle: $('#ing-title').value.trim() || (file ? file.name : undefined),
+      source: $('#ing-source').value.trim() || (file ? file.name : undefined),
       scope: $('#ing-scope').value.trim() || undefined,
-      format: $('#ing-format').value,
+      format: explicitFormat,
     };
+    if (file && isBinary) {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+      }
+      payload.contentBase64 = btoa(binary);
+    } else {
+      const content = $('#ing-content').value;
+      if (!content.trim()) return toast('content or file required', 'error');
+      payload.content = content;
+    }
     try {
       const res = await api('/ingest', { method: 'POST', body: JSON.stringify(payload) });
       toast(`Ingested ${res.chunks} chunks as ${res.docId}`);
       $('#ing-content').value = '';
+      $('#ing-file').value = '';
       $('#vec-scope').value = res.scope;
       await reload();
     } catch (err) {
@@ -550,6 +640,7 @@ async function render() {
       usage: renderUsage,
       memories: renderMemories,
       hive: renderHive,
+      missions: renderMissions,
       scheduled: renderScheduled,
       vectors: renderVectors,
       audit: renderAudit,

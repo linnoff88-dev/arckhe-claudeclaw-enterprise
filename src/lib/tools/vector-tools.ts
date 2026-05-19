@@ -120,8 +120,8 @@ tools.register('ingest_document', {
         },
         format: {
           type: 'string',
-          enum: ['text', 'markdown', 'html'],
-          description: 'Format hint. Auto-detected from source filename otherwise.',
+          enum: ['text', 'markdown', 'html', 'pdf', 'docx'],
+          description: 'Format hint. Auto-detected from source filename otherwise. pdf/docx require contentBase64 instead of content.',
         },
         doc_title: {
           type: 'string',

@@ -24,6 +24,8 @@ import './lib/tools/memory-tools.js';
 import './lib/tools/schedule-tools.js';
 import './lib/tools/agent-tools.js';
 import './lib/tools/vector-tools.js';
+import './lib/tools/dynamodb-tools.js';
+import './lib/tools/mission-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();

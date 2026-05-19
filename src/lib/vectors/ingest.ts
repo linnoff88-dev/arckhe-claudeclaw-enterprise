@@ -21,9 +21,10 @@ import {
   type VectorMetadata,
   type VectorRow,
 } from './store.js';
+import { extractDocxText, extractPdfText } from './extractors.js';
 import { logger } from '../../observability/logger.js';
 
-export type IngestFormat = 'text' | 'markdown' | 'html';
+export type IngestFormat = 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
 
 export interface IngestRequest {
   /** Logical corpus partition, e.g. "default", "agent:ops". */
@@ -34,8 +35,10 @@ export interface IngestRequest {
   docTitle?: string;
   /** Where the doc came from (URL, filename, s3 key). */
   source?: string;
-  /** Raw input text. */
-  content: string;
+  /** Raw input text for text/markdown/html formats. */
+  content?: string;
+  /** Base64-encoded bytes for pdf/docx formats. */
+  contentBase64?: string;
   /** Override the auto-detected format. */
   format?: IngestFormat;
   /** Tags for retrieval-time filtering. */
@@ -53,12 +56,26 @@ export async function ingestDocument(req: IngestRequest): Promise<IngestResult> 
   const docId = (req.docId ?? randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
   const scope = (req.scope ?? 'default').replace(/[^A-Za-z0-9_-]/g, '_');
   const format = req.format ?? detectFormat(req.source);
-  const text =
-    format === 'markdown'
-      ? markdownToText(req.content)
-      : format === 'html'
-        ? htmlToText(req.content)
-        : req.content;
+  let text: string;
+  if (format === 'pdf') {
+    if (!req.contentBase64) {
+      throw new Error('contentBase64 required for pdf ingest');
+    }
+    const out = await extractPdfText(Buffer.from(req.contentBase64, 'base64'));
+    text = out.text;
+  } else if (format === 'docx') {
+    if (!req.contentBase64) {
+      throw new Error('contentBase64 required for docx ingest');
+    }
+    const out = await extractDocxText(Buffer.from(req.contentBase64, 'base64'));
+    text = out.text;
+  } else if (format === 'markdown') {
+    text = markdownToText(req.content ?? '');
+  } else if (format === 'html') {
+    text = htmlToText(req.content ?? '');
+  } else {
+    text = req.content ?? '';
+  }
   const chunks = chunkText(text);
   if (chunks.length === 0) {
     return {
@@ -114,5 +131,7 @@ function detectFormat(source?: string): IngestFormat {
   const lower = source.toLowerCase();
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
   if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.docx')) return 'docx';
   return 'text';
 }
