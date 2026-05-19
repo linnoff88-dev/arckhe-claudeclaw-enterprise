@@ -83,6 +83,9 @@ const security = new SecurityStack(app, `${stackPrefix}-Security`, {
 security.addDependency(compute);
 
 // Mark stack-level dependencies so cdk deploy resolves order automatically
+// VPC Flow Logs write to the storage stack's logs bucket; the bucket
+// policy in storage must exist before the flow log is created.
+network.addDependency(storage);
 secrets.addDependency(storage);
 dynamo.addDependency(storage);
 iam.addDependency(storage);

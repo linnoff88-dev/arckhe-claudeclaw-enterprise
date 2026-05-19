@@ -52,6 +52,8 @@ interface SetupState {
   ecrRepoName?: string;
   cdkStackName?: string;
   deployTier?: 0 | 1 | 2 | 3;
+  /** Daily Bedrock cost cap in USD. Defaults pulled from TIERS[tier]. */
+  dailyCostCapUsd?: number;
   /** Optional add-on vendor keys collected in Q11b. */
   tavilyApiKey?: string;
   braveSearchApiKey?: string;
@@ -161,6 +163,9 @@ function loadStateFromEnv(): SetupState {
       : env.DEPLOY_TIER
         ? (Number(env.DEPLOY_TIER) as 0 | 1 | 2 | 3)
         : undefined,
+    dailyCostCapUsd: env.CCE_DAILY_COST_CAP_USD
+      ? Number(env.CCE_DAILY_COST_CAP_USD)
+      : undefined,
     tavilyApiKey: env.TAVILY_API_KEY,
     braveSearchApiKey: env.BRAVE_SEARCH_API_KEY,
     exaApiKey: env.EXA_API_KEY,
@@ -379,8 +384,26 @@ async function q6StackAndTier(state: SetupState): Promise<void> {
     process.exit(1);
   }
   state.deployTier = tier as 0 | 1 | 2 | 3;
+
+  // Daily cost cap. Defaults per tier (5 / 50 / 200 / 1000) but the
+  // operator can override. The cap is a soft enforcement: the
+  // cost_cap_per_day kill switch must also be tripped for it to fire.
+  const tierDefaults = [5, 50, 200, 1000];
+  const defaultCap = state.dailyCostCapUsd ?? tierDefaults[tier];
   // eslint-disable-next-line no-console
-  console.log(ok(`stack prefix ${bold(stackName)}, tier ${bold(String(tier))}`));
+  console.log(dim('  Daily Bedrock cost cap (USD). Used by cost_cap_per_day kill switch.'));
+  const capRaw = await ask('Daily cap USD?', String(defaultCap));
+  const cap = Number(capRaw);
+  if (!Number.isFinite(cap) || cap < 0) {
+    // eslint-disable-next-line no-console
+    console.log(fail('Cap must be a non-negative number.'));
+    closePrompt();
+    process.exit(1);
+  }
+  state.dailyCostCapUsd = cap;
+
+  // eslint-disable-next-line no-console
+  console.log(ok(`stack prefix ${bold(stackName)}, tier ${bold(String(tier))}, cap $${bold(String(cap))}/day`));
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -645,6 +668,7 @@ async function q12WriteArtifacts(state: SetupState): Promise<void> {
     CDK_STACK_NAME: state.cdkStackName ?? '',
     DEPLOY_TIER: String(state.deployTier ?? 1),
     CCE_TIER: String(state.deployTier ?? 1),
+    CCE_DAILY_COST_CAP_USD: String(state.dailyCostCapUsd ?? 50),
     DEPLOY_MANIFEST_BUCKET: state.manifestBucket ?? '',
     CLAUDECLAW_CONFIG: state.configDir ?? '',
     DASHBOARD_TOKEN: state.dashboardToken ?? '',

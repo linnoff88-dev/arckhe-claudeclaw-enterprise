@@ -157,6 +157,32 @@ export class StorageStack extends Stack implements StorageOutputs {
       }),
     );
 
+    // VPC Flow Logs delivery to S3. The VPC Flow Logs service writes
+    // through the AWS log delivery service, which needs ACL check on
+    // the bucket and write under the vpc-flow-logs/ prefix. The
+    // existing 90-day → Glacier lifecycle rule applies here.
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSLogDeliveryAclCheck',
+        principals: [new ServicePrincipal('delivery.logs.amazonaws.com')],
+        actions: ['s3:GetBucketAcl'],
+        resources: [this.logsBucket.bucketArn],
+      }),
+    );
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSLogDeliveryWrite',
+        principals: [new ServicePrincipal('delivery.logs.amazonaws.com')],
+        actions: ['s3:PutObject'],
+        resources: [`${this.logsBucket.bucketArn}/vpc-flow-logs/AWSLogs/${account}/*`],
+        conditions: {
+          StringEquals: {
+            's3:x-amz-acl': 'bucket-owner-full-control',
+          },
+        },
+      }),
+    );
+
     // ELBv2 access logs need a specific principal too. In us-east-1 the
     // ELB account ID is 127311923021. (Different in other regions.)
     // CDK normally handles this via `loadBalancer.logAccessLogs`, but

@@ -15,6 +15,8 @@ import {
   SingleValueWidget,
   TextWidget,
   AlarmStatusWidget,
+  LogQueryWidget,
+  LogQueryVisualizationType,
 } from 'aws-cdk-lib/aws-cloudwatch';
 // aws-events kept out — see canary note below.
 
@@ -256,6 +258,41 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
         height: 6,
       }),
     );
+    // Cost per turn — extract $.costUsd from "agent turn complete" log
+    // lines so the Sum statistic over a day equals total Bedrock spend.
+    const costFilter = new MetricFilter(this, 'CostPerTurnFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('{ ($.msg = "agent turn complete*") && ($.costUsd > 0) }'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'CostUsd',
+      metricValue: '$.costUsd',
+      defaultValue: 0,
+    });
+
+    // Scheduler heartbeat — emitted every tick by src/agent/scheduler.ts.
+    // Absence of this metric for >5 min means both Fargate tasks have
+    // either died or had their schedulers disabled.
+    const schedulerTickFilter = new MetricFilter(this, 'SchedulerTickFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('{ $.msg = "scheduler tick" }'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'SchedulerTick',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+    const schedulerStalledAlarm = new Alarm(this, 'SchedulerStalledAlarm', {
+      metric: schedulerTickFilter.metric({
+        period: Duration.minutes(5),
+        statistic: 'Sum',
+      }),
+      threshold: 1,
+      evaluationPeriods: 2,
+      comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
+      treatMissingData: TreatMissingData.BREACHING,
+      alarmDescription: 'Scheduler tick missing for 10 min — orchestrator scheduler appears dead',
+    });
+    schedulerStalledAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
     // Canary success/failure (metric filter on `canary_fired` audit entries
     // written by src/agent/canary.ts via the orchestrator log group).
     const canaryFiredFilter = new MetricFilter(this, 'CanaryFiredFilter', {
@@ -283,6 +320,61 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
       alarmDescription: '2+ synthetic-canary failures in 10 min — orchestrator is degraded',
     });
     canaryErrorAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
+    dashboard.addWidgets(
+      new SingleValueWidget({
+        title: "Today's Bedrock spend (USD)",
+        metrics: [
+          costFilter.metric({
+            period: Duration.hours(24),
+            statistic: 'Sum',
+          }),
+        ],
+        width: 8,
+        height: 4,
+      }),
+      new SingleValueWidget({
+        title: 'Scheduler ticks per 5 min',
+        metrics: [
+          schedulerTickFilter.metric({
+            period: Duration.minutes(5),
+            statistic: 'Sum',
+          }),
+        ],
+        width: 8,
+        height: 4,
+      }),
+      new SingleValueWidget({
+        title: 'Avg cost per turn (10 min)',
+        metrics: [
+          costFilter.metric({
+            period: Duration.minutes(10),
+            statistic: 'Average',
+          }),
+        ],
+        width: 8,
+        height: 4,
+      }),
+    );
+
+    // Top-5 chats by cost over the last hour — runs as a Logs Insights
+    // query inside the dashboard. Pulls the agentId + chatId + summed
+    // costUsd from the orchestrator log group; no custom metric needed.
+    dashboard.addWidgets(
+      new LogQueryWidget({
+        title: 'Top 5 chats by cost (last 1h)',
+        logGroupNames: [this.orchestratorLogGroup.logGroupName],
+        queryString:
+          'fields @timestamp, agentId, chatId, costUsd\n' +
+          '| filter ispresent(costUsd) and costUsd > 0\n' +
+          '| stats sum(costUsd) as totalUsd, count() as turns by agentId, chatId\n' +
+          '| sort totalUsd desc\n' +
+          '| limit 5',
+        view: LogQueryVisualizationType.TABLE,
+        width: 24,
+        height: 6,
+      }),
+    );
 
     dashboard.addWidgets(
       new GraphWidget({
@@ -322,7 +414,7 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     dashboard.addWidgets(
       new AlarmStatusWidget({
         title: 'Alarm status',
-        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm, canaryErrorAlarm],
+        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm, canaryErrorAlarm, schedulerStalledAlarm],
         width: 24,
         height: 4,
       }),

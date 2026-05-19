@@ -76,6 +76,10 @@ async function tick(): Promise<void> {
       );
       return [] as ScheduledTask[];
     });
+    // Heartbeat log every tick — picked up by the CloudWatch metric
+    // filter `SchedulerTick` so the dashboard can show "is the scheduler
+    // still running?" without us emitting a custom metric every poll.
+    logger.info({ due: due.length }, 'scheduler tick');
     if (due.length === 0) return;
     logger.info({ count: due.length }, 'scheduler picked up due tasks');
     for (const task of due) {

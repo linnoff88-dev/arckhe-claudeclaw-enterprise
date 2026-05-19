@@ -12,11 +12,10 @@ import {
   GatewayVpcEndpoint,
   GatewayVpcEndpointAwsService,
 } from 'aws-cdk-lib/aws-ec2';
-import { TIERS, TAGS } from './constants.js';
+import { TIERS, TAGS, RESOURCE_NAMES, bucketName } from './constants.js';
 import type { BaseStackProps, NetworkOutputs } from './interfaces.js';
 import { CfnFlowLog } from 'aws-cdk-lib/aws-ec2';
-import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { Role, ServicePrincipal, PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 
 /**
  * VPC, subnets, NAT, security groups, VPC endpoints.
@@ -52,38 +51,25 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       ],
     });
 
-    // VPC Flow Logs to a CloudWatch log group. Gated by tier so T0
-    // doesn't pay for them. We use CloudWatch (not S3) because the
-    // attribution path is cleaner — CloudTrail Insights + Logs Insights
-    // queries land in the same place ops already lives.
+    // VPC Flow Logs to S3 (logs bucket, vpc-flow-logs/ prefix). The
+    // bucket's existing lifecycle rule transitions to Glacier at 90d
+    // and expires at 730d. Gated by tier so T0 doesn't pay for them.
+    // Bucket name is constructed deterministically so we don't need to
+    // create a cross-stack reference to storage-stack.
     if (tier.flowLogsEnabled) {
-      const flowLogGroup = new LogGroup(this, 'VpcFlowLogs', {
-        logGroupName: `/claudeclaw/vpc-flow-logs`,
-        retention: this.retentionFromDays(tier.logRetentionDays),
-      });
-      const flowLogRole = new Role(this, 'VpcFlowLogsRole', {
-        assumedBy: new ServicePrincipal('vpc-flow-logs.amazonaws.com'),
-        description: 'VPC Flow Logs delivery role',
-      });
-      flowLogRole.addToPolicy(
-        new PolicyStatement({
-          effect: Effect.ALLOW,
-          actions: [
-            'logs:CreateLogStream',
-            'logs:PutLogEvents',
-            'logs:DescribeLogGroups',
-            'logs:DescribeLogStreams',
-          ],
-          resources: [flowLogGroup.logGroupArn],
-        }),
-      );
+      const account = this.account;
+      const region = this.region;
+      const logsBucketArn = `arn:aws:s3:::${bucketName(
+        RESOURCE_NAMES.logsBucket,
+        account,
+        region,
+      )}`;
       new CfnFlowLog(this, 'FlowLog', {
         resourceType: 'VPC',
         resourceId: this.vpc.vpcId,
         trafficType: 'ALL',
-        logDestinationType: 'cloud-watch-logs',
-        logGroupName: flowLogGroup.logGroupName,
-        deliverLogsPermissionArn: flowLogRole.roleArn,
+        logDestinationType: 's3',
+        logDestination: `${logsBucketArn}/vpc-flow-logs/`,
         maxAggregationInterval: 600,
       });
     }
@@ -178,11 +164,4 @@ export class NetworkStack extends Stack implements NetworkOutputs {
     }
   }
 
-  private retentionFromDays(days: number): RetentionDays {
-    if (days <= 7) return RetentionDays.ONE_WEEK;
-    if (days <= 30) return RetentionDays.ONE_MONTH;
-    if (days <= 90) return RetentionDays.THREE_MONTHS;
-    if (days <= 365) return RetentionDays.ONE_YEAR;
-    return RetentionDays.TWO_YEARS;
-  }
 }
