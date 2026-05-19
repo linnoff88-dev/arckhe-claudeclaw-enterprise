@@ -19,12 +19,16 @@ import { buildApp } from './server.js';
 import { loadEnv } from './config/env.js';
 import { logger } from './observability/logger.js';
 import { startScheduler, stopScheduler } from './agent/scheduler.js';
+import { initXray } from './lib/observability/xray.js';
 
 // Sanity check: the build target uses NodeNext, every relative import in src/
 // must end with `.js`. CI catches missing extensions via `npx tsc --noEmit`.
 
 async function main(): Promise<void> {
   const env = loadEnv();
+  // Init X-Ray before any AWS SDK client is created; the SDK wrappers
+  // are no-ops when CCE_XRAY_ENABLED is unset.
+  initXray();
   logger.info(
     {
       region: env.AWS_REGION,

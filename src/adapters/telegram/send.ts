@@ -153,6 +153,53 @@ export async function editMessage(
   }
 }
 
+/**
+ * Send a voice note. Telegram accepts OGG/Opus (preferred for voice
+ * notes; shows the waveform) or MP3 (renders as a file). Uses
+ * multipart/form-data per the Bot API spec.
+ */
+export async function sendVoice(
+  agentId: string,
+  chatId: string | number,
+  audio: { bytes: Buffer; filename: string; contentType: string },
+  options: { replyToMessageId?: number; caption?: string } = {},
+): Promise<SendMessageResult> {
+  const token = getBotToken(agentId);
+  if (!token) {
+    return { ok: false, error: `no Telegram token for agent '${agentId}'` };
+  }
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (options.replyToMessageId) {
+    fd.append('reply_to_message_id', String(options.replyToMessageId));
+  }
+  if (options.caption) fd.append('caption', options.caption);
+  fd.append(
+    'voice',
+    new Blob([new Uint8Array(audio.bytes)], { type: audio.contentType }),
+    audio.filename,
+  );
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendVoice`, {
+      method: 'POST',
+      body: fd,
+    });
+    const json = (await r.json().catch(() => null)) as
+      | { ok?: boolean; result?: { message_id?: number }; description?: string }
+      | null;
+    if (!r.ok || !json?.ok) {
+      logger.warn(
+        { agentId, chatId, status: r.status, description: json?.description },
+        'telegram sendVoice failed',
+      );
+      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
+    }
+    return { ok: true, messageId: json.result?.message_id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Test-only: reset the token cache so unit tests can mutate env between cases. */
 export function resetTokenCache(): void {
   cachedTokens = null;

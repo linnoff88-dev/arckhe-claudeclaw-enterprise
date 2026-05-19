@@ -151,7 +151,12 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
   const ev = callback.event;
   const channel = ev.channel!;
   const rawText = stripSlackMentions(ev.text ?? '');
-  const chatId = `slack:${channel}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+  // Per-user chatId scope. Channel + user keeps each speaker's memory
+  // lineage distinct in shared channels. DMs (channel_type === 'im')
+  // skip the user segment because the channel itself is 1:1.
+  const userSeg = ev.channel_type === 'im' || !ev.user ? '' : `:${ev.user}`;
+  const chatId = `slack:${channel}${userSeg}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+  const userId = ev.user;
 
   const sticky = (await getSession('main', chatId))?.turns.length ? 'main' : undefined;
   const picked = pickAgent(rawText, sticky);
@@ -204,6 +209,8 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       history,
       modelOverride,
       onChunk,
+      surface: 'slack',
+      ...(userId ? { userId } : {}),
     });
 
     const footer = SHOW_FOOTER

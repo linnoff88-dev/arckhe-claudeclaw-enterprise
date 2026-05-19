@@ -124,14 +124,19 @@ function shell(body) {
 
 // ── Views ────────────────────────────────────────────────────────────
 async function renderOverview() {
-  shell(`<h2>Overview</h2><div class="grid" id="cards">loading...</div>
-    <h3>Today's spend by agent</h3><div id="spend-rows" class="card">loading...</div>`);
-  const [agents, cost, switches, sessions] = await Promise.all([
+  shell(`<h2>Overview</h2><div id="tier-badge" class="muted small" style="margin-bottom:8px;">loading tier...</div>
+    <div class="grid" id="cards">loading...</div>
+    <h3>Today's spend by agent</h3><div id="spend-rows" class="card">loading...</div>
+    <h3>Active add-ons</h3><div id="addon-rows" class="card">loading...</div>`);
+  const [agents, cost, switches, sessions, tier, addons] = await Promise.all([
     api('/agents'),
     api('/cost-today'),
     api('/kill-switches'),
     api('/sessions'),
+    api('/tier'),
+    api('/addons'),
   ]);
+  $('#tier-badge').innerHTML = `Tier <strong>T${tier.tier} ${escapeHtml(tier.label)}</strong> · daily cost cap $${tier.dailyCostCapUsd} · X-Ray ${tier.xrayEnabled ? 'ON' : 'OFF'} · ${addons.addons.filter((a) => a.active).length} of ${addons.count} add-ons active`;
   const activeSwitches = switches.switches.filter((s) => s.active);
   $('#cards').innerHTML = `
     ${cardHtml('Today spend', `$${Number(cost.costUsd).toFixed(4)}`, 'big')}
@@ -161,6 +166,18 @@ async function renderOverview() {
   $('#spend-rows').innerHTML = `
     <table><thead><tr><th>Agent</th><th>Spend</th><th>Calls</th><th>In</th><th>Out</th></tr></thead>
     <tbody>${rows.join('')}</tbody></table>`;
+  $('#addon-rows').innerHTML = `<table><thead><tr><th>Add-on</th><th>Configured</th><th>Switch</th><th>Active</th></tr></thead>
+    <tbody>${addons.addons
+      .map(
+        (a) => `
+        <tr>
+          <td><strong>${escapeHtml(a.title)}</strong><br/><span class="small muted">${escapeHtml(a.description)}</span></td>
+          <td><span class="pill ${a.configured ? 'inactive' : 'active'}">${a.configured ? 'yes' : 'no'}</span></td>
+          <td>${a.killSwitch ? `<code>${escapeHtml(a.killSwitch)}</code> ${a.killSwitchActive ? '<span class="pill active">TRIPPED</span>' : ''}` : '<span class="muted">—</span>'}</td>
+          <td><span class="pill ${a.active ? 'inactive' : 'cancelled'}">${a.active ? 'active' : 'inactive'}</span></td>
+        </tr>`,
+      )
+      .join('')}</tbody></table>`;
 }
 
 function cardHtml(label, value, valueClass = '') {
@@ -168,24 +185,77 @@ function cardHtml(label, value, valueClass = '') {
 }
 
 async function renderAgents() {
-  shell(`<h2>Agents</h2><div id="agents">loading...</div>`);
+  shell(`<h2>Agents</h2>
+    <div style="display:grid;grid-template-columns:200px 1fr;gap:16px;">
+      <div id="agent-list" class="card">loading...</div>
+      <div id="agent-editor">pick an agent.</div>
+    </div>`);
   const data = await api('/agents');
   state.agents = data.agents.map((a) => a.id);
-  $('#agents').innerHTML = `
-    <div class="grid">
-      ${data.agents
-        .map(
-          (a) => `
-        <div class="card">
-          <div class="label">${escapeHtml(a.id)}</div>
-          <div class="value">${escapeHtml(a.displayName || a.id)}</div>
-          <div class="small muted">model: ${escapeHtml(a.model || 'default')}</div>
-          <div class="small">${escapeHtml(a.systemPromptPreview)}…</div>
-        </div>
-      `,
-        )
-        .join('')}
-    </div>`;
+  $('#agent-list').innerHTML = `<div class="label">Agents</div>
+    ${data.agents.map((a) => `<div style="margin-top:6px;"><button class="action" style="width:100%;text-align:left;" data-agent="${escapeHtml(a.id)}">${escapeHtml(a.id)} (${escapeHtml(a.model || 'default')})</button></div>`).join('')}`;
+  $$('button[data-agent]').forEach((btn) => {
+    btn.addEventListener('click', () => loadAgentEditor(btn.dataset.agent));
+  });
+  if (data.agents[0]) loadAgentEditor(data.agents[0].id);
+}
+
+async function loadAgentEditor(agentId) {
+  const editor = $('#agent-editor');
+  editor.innerHTML = `<div class="muted">loading ${escapeHtml(agentId)}...</div>`;
+  const [file, history] = await Promise.all([
+    api(`/agents/${encodeURIComponent(agentId)}/file?file=CLAUDE.md`),
+    api(`/agents/${encodeURIComponent(agentId)}/history?limit=25`),
+  ]);
+  editor.innerHTML = `
+    <h3>${escapeHtml(agentId)} · CLAUDE.md</h3>
+    <textarea id="agent-body" style="min-height:340px;font:13px/1.5 var(--mono);">${escapeHtml(file.body)}</textarea>
+    <div class="row" style="margin-top:8px;">
+      <input id="agent-note" placeholder="optional note for this revision" class="grow" />
+      <button class="action" id="agent-save">Save revision</button>
+    </div>
+    <h3>Revisions</h3>
+    <div id="agent-history">${
+      history.revisions.length === 0
+        ? '<div class="muted">No revisions saved yet via dashboard.</div>'
+        : `<table><thead><tr><th>When</th><th>By</th><th>Note</th><th>Chars</th><th></th></tr></thead><tbody>${history.revisions
+            .map(
+              (r) => `<tr>
+                <td class="mono">${escapeHtml(r.createdAt.slice(0, 19))}</td>
+                <td>${escapeHtml(r.editedBy)}</td>
+                <td>${escapeHtml(r.note || '')}</td>
+                <td>${r.chars}</td>
+                <td class="right"><button class="action" data-rev="${escapeHtml(r.revId)}">Restore</button></td>
+              </tr>`,
+            )
+            .join('')}</tbody></table>`
+    }</div>`;
+  $('#agent-save').addEventListener('click', async () => {
+    const body = $('#agent-body').value;
+    const note = $('#agent-note').value.trim() || undefined;
+    try {
+      const r = await api(`/agents/${encodeURIComponent(agentId)}/file`, {
+        method: 'PUT',
+        body: JSON.stringify({ filename: 'CLAUDE.md', body, ...(note ? { note } : {}) }),
+      });
+      toast(`Saved rev ${r.revId.slice(0, 8)}`);
+      await loadAgentEditor(agentId);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+  $$('button[data-rev]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const revId = btn.dataset.rev;
+      try {
+        const rev = await api(`/agents/${encodeURIComponent(agentId)}/history/${encodeURIComponent(revId)}`);
+        $('#agent-body').value = rev.body;
+        toast(`Loaded rev ${revId.slice(0, 8)} into editor — click Save to restore.`);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  });
 }
 
 async function renderSessions() {
@@ -607,17 +677,58 @@ async function renderChat() {
     chatId = $('#chat-id').value.trim() || chatId;
     $('#chat-input').value = '';
     log.innerHTML += `<div class="user">> ${escapeHtml(text)}</div>`;
+    const replyEl = document.createElement('div');
+    replyEl.className = 'assistant';
+    replyEl.textContent = '…';
+    log.appendChild(replyEl);
     log.scrollTop = log.scrollHeight;
+    // SSE streaming. The token goes in the URL because EventSource
+    // doesn't let us set headers; this is OK because the SPA is served
+    // from the same origin and the token is already in sessionStorage.
+    const url = `/api/test-turn/stream?agentId=${encodeURIComponent(agent)}&chatId=${encodeURIComponent(chatId)}&text=${encodeURIComponent(text)}`;
     try {
-      const res = await api('/test-turn', {
-        method: 'POST',
-        body: JSON.stringify({ agentId: agent, chatId, text }),
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${state.token}` },
       });
-      const reply = res.text || res.reply || JSON.stringify(res);
-      log.innerHTML += `<div class="assistant">${escapeHtml(reply)}</div>`;
-      log.scrollTop = log.scrollHeight;
+      if (!resp.ok || !resp.body) {
+        throw new Error(`stream HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const raw of events) {
+          const lines = raw.split('\n');
+          let evType = 'message';
+          let data = '';
+          for (const l of lines) {
+            if (l.startsWith('event: ')) evType = l.slice(7);
+            else if (l.startsWith('data: ')) data += l.slice(6);
+          }
+          if (evType === 'chunk' || evType === 'reply') {
+            replyEl.textContent = data;
+            log.scrollTop = log.scrollHeight;
+          } else if (evType === 'final') {
+            try {
+              const f = JSON.parse(data);
+              replyEl.textContent = f.text;
+            } catch {
+              // ignore
+            }
+          } else if (evType === 'error') {
+            replyEl.style.color = 'var(--danger)';
+            replyEl.textContent = `error: ${data}`;
+          }
+        }
+      }
     } catch (err) {
-      log.innerHTML += `<div class="assistant" style="color: var(--danger)">${escapeHtml(err.message)}</div>`;
+      replyEl.style.color = 'var(--danger)';
+      replyEl.textContent = err.message;
     }
   };
   $('#chat-send').addEventListener('click', send);

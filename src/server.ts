@@ -26,6 +26,10 @@ import './lib/tools/agent-tools.js';
 import './lib/tools/vector-tools.js';
 import './lib/tools/dynamodb-tools.js';
 import './lib/tools/mission-tools.js';
+import './lib/tools/nova-canvas-tools.js';
+import './lib/tools/email-tools.js';
+import './lib/tools/web-search-tools.js';
+import './lib/tools/privacy-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();

@@ -10,7 +10,7 @@ export interface ClaudeClawConfig {
   stack: string;
   region: string;
   account: string;
-  tier: 0 | 1 | 2;
+  tier: 0 | 1 | 2 | 3;
   ecr: {
     repo: string;
   };

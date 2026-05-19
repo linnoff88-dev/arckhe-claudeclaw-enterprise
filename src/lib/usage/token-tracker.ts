@@ -37,6 +37,8 @@ export interface UsageRow {
   costUsd: number;
   latencyMs: number;
   toolCallCount?: number;
+  /** Optional speaker id (Slack user, Telegram chat, etc.). */
+  userId?: string;
 }
 
 export async function recordUsage(row: UsageRow): Promise<void> {

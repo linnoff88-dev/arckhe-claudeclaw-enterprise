@@ -24,12 +24,13 @@ import {
 } from '@aws-sdk/client-bedrock-runtime';
 import { logger } from '../../observability/logger.js';
 import { turnCost } from './models.js';
+import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 
 let _client: BedrockRuntimeClient | null = null;
 function client(): BedrockRuntimeClient {
-  if (!_client) _client = new BedrockRuntimeClient({ region });
+  if (!_client) _client = captureAwsClient(new BedrockRuntimeClient({ region }));
   return _client;
 }
 

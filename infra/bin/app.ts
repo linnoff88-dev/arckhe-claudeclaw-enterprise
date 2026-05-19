@@ -9,6 +9,7 @@ import { GuardrailsStack } from '../lib/guardrails-stack.js';
 import { ComputeStack } from '../lib/compute-stack.js';
 import { ObservabilityStack } from '../lib/observability-stack.js';
 import { MessagingStack } from '../lib/messaging-stack.js';
+import { SecurityStack } from '../lib/security-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -18,7 +19,10 @@ const env = {
   region: process.env.CDK_DEFAULT_REGION ?? process.env.AWS_REGION ?? 'us-east-1',
 };
 
-const tier = Number(process.env.DEPLOY_TIER ?? '1') as DeployTier;
+// Tier is read from either DEPLOY_TIER (legacy) or the new CCE_TIER env.
+const tier = Number(
+  process.env.CCE_TIER ?? process.env.DEPLOY_TIER ?? '1',
+) as DeployTier;
 const stackPrefix = process.env.CDK_STACK_NAME ?? 'CCE';
 
 const baseProps = { env, tier };
@@ -70,6 +74,14 @@ const messaging = new MessagingStack(app, `${stackPrefix}-Messaging`, {
   configBucket: storage.configBucket,
 });
 
+// Security stack: WAFv2 only provisioned for tier >= 2 (otherwise the
+// stack creates no resources but still resolves cleanly).
+const security = new SecurityStack(app, `${stackPrefix}-Security`, {
+  ...baseProps,
+  albArn: compute.albArn,
+});
+security.addDependency(compute);
+
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 secrets.addDependency(storage);
 dynamo.addDependency(storage);
@@ -86,5 +98,6 @@ void guardrails;
 void compute;
 void observability;
 void messaging;
+void security;
 
 app.synth();

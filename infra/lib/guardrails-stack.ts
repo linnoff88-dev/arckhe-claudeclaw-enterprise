@@ -38,11 +38,28 @@ export class GuardrailsStack extends Stack implements GuardrailsOutputs {
       },
       sensitiveInformationPolicyConfig: {
         piiEntitiesConfig: [
+          // PII typically OK to log but should be anonymized in output
           { type: 'EMAIL', action: 'ANONYMIZE' },
           { type: 'PHONE', action: 'ANONYMIZE' },
           { type: 'ADDRESS', action: 'ANONYMIZE' },
+          { type: 'NAME', action: 'ANONYMIZE' },
+          { type: 'AGE', action: 'ANONYMIZE' },
+          { type: 'USERNAME', action: 'ANONYMIZE' },
+          { type: 'PASSWORD', action: 'BLOCK' },
+          { type: 'AWS_ACCESS_KEY', action: 'BLOCK' },
+          { type: 'AWS_SECRET_KEY', action: 'BLOCK' },
+          // High-sensitivity PII — always block; we never want this in our logs/DDB
           { type: 'US_SOCIAL_SECURITY_NUMBER', action: 'BLOCK' },
+          { type: 'US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER', action: 'BLOCK' },
+          { type: 'US_PASSPORT_NUMBER', action: 'BLOCK' },
+          { type: 'US_BANK_ACCOUNT_NUMBER', action: 'BLOCK' },
+          { type: 'US_BANK_ROUTING_NUMBER', action: 'BLOCK' },
           { type: 'CREDIT_DEBIT_CARD_NUMBER', action: 'BLOCK' },
+          { type: 'CREDIT_DEBIT_CARD_CVV', action: 'BLOCK' },
+          { type: 'CREDIT_DEBIT_CARD_EXPIRY', action: 'BLOCK' },
+          { type: 'PIN', action: 'BLOCK' },
+          { type: 'IP_ADDRESS', action: 'ANONYMIZE' },
+          { type: 'URL', action: 'NONE' },
         ],
       },
     });

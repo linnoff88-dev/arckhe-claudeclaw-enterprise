@@ -12,8 +12,11 @@ import {
   GatewayVpcEndpoint,
   GatewayVpcEndpointAwsService,
 } from 'aws-cdk-lib/aws-ec2';
-import { TIER_DEFAULTS, TAGS } from './constants.js';
+import { TIERS, TAGS } from './constants.js';
 import type { BaseStackProps, NetworkOutputs } from './interfaces.js';
+import { CfnFlowLog } from 'aws-cdk-lib/aws-ec2';
+import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { Role, ServicePrincipal, PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';
 
 /**
  * VPC, subnets, NAT, security groups, VPC endpoints.
@@ -36,15 +39,54 @@ export class NetworkStack extends Stack implements NetworkOutputs {
     super(scope, id, props);
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
+    const tier = TIERS[props.tier];
+
     this.vpc = new Vpc(this, 'Vpc', {
       ipAddresses: IpAddresses.cidr('10.42.0.0/16'),
-      maxAzs: 2,
-      natGateways: TIER_DEFAULTS.natGatewayCount,
+      // T0/T1: 2 AZs. T2/T3: 3 AZs for stronger resilience.
+      maxAzs: tier.natGatewayCount === 3 ? 3 : 2,
+      natGateways: tier.natGatewayCount,
       subnetConfiguration: [
         { name: 'public', subnetType: SubnetType.PUBLIC, cidrMask: 24 },
         { name: 'private', subnetType: SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 24 },
       ],
     });
+
+    // VPC Flow Logs to a CloudWatch log group. Gated by tier so T0
+    // doesn't pay for them. We use CloudWatch (not S3) because the
+    // attribution path is cleaner — CloudTrail Insights + Logs Insights
+    // queries land in the same place ops already lives.
+    if (tier.flowLogsEnabled) {
+      const flowLogGroup = new LogGroup(this, 'VpcFlowLogs', {
+        logGroupName: `/claudeclaw/vpc-flow-logs`,
+        retention: this.retentionFromDays(tier.logRetentionDays),
+      });
+      const flowLogRole = new Role(this, 'VpcFlowLogsRole', {
+        assumedBy: new ServicePrincipal('vpc-flow-logs.amazonaws.com'),
+        description: 'VPC Flow Logs delivery role',
+      });
+      flowLogRole.addToPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            'logs:CreateLogStream',
+            'logs:PutLogEvents',
+            'logs:DescribeLogGroups',
+            'logs:DescribeLogStreams',
+          ],
+          resources: [flowLogGroup.logGroupArn],
+        }),
+      );
+      new CfnFlowLog(this, 'FlowLog', {
+        resourceType: 'VPC',
+        resourceId: this.vpc.vpcId,
+        trafficType: 'ALL',
+        logDestinationType: 'cloud-watch-logs',
+        logGroupName: flowLogGroup.logGroupName,
+        deliverLogsPermissionArn: flowLogRole.roleArn,
+        maxAggregationInterval: 600,
+      });
+    }
 
     this.albSecurityGroup = new SecurityGroup(this, 'AlbSg', {
       vpc: this.vpc,
@@ -125,7 +167,7 @@ export class NetworkStack extends Stack implements NetworkOutputs {
     addIface('Ec2MessagesEndpoint', InterfaceVpcEndpointAwsService.EC2_MESSAGES, 'ec2Messages');
 
     // Tier 2: Bedrock Agent Runtime (for Bedrock KB retrieve), Athena, Glue
-    if (props.tier >= 2) {
+    if (tier.wafEnabled || props.tier >= 2) {
       addIface(
         'BedrockAgentRuntimeEndpoint',
         InterfaceVpcEndpointAwsService.BEDROCK_AGENT_RUNTIME,
@@ -134,5 +176,13 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       addIface('AthenaEndpoint', InterfaceVpcEndpointAwsService.ATHENA, 'athena');
       addIface('GlueEndpoint', InterfaceVpcEndpointAwsService.GLUE, 'glue');
     }
+  }
+
+  private retentionFromDays(days: number): RetentionDays {
+    if (days <= 7) return RetentionDays.ONE_WEEK;
+    if (days <= 30) return RetentionDays.ONE_MONTH;
+    if (days <= 90) return RetentionDays.THREE_MONTHS;
+    if (days <= 365) return RetentionDays.ONE_YEAR;
+    return RetentionDays.TWO_YEARS;
   }
 }

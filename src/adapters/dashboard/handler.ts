@@ -48,6 +48,14 @@ import {
   updateMissionStatus,
   type MissionStatus,
 } from '../../lib/state/mission-tasks-repo.js';
+import { addonConfigured, listAddons } from '../../lib/addons/registry.js';
+import { exportChatData, purgeChatData } from '../../lib/tools/privacy-tools.js';
+import {
+  saveAgentFile,
+  listRevisions,
+  type AgentFileName,
+} from '../../lib/state/agent-file-history-repo.js';
+import { streamSSE } from 'hono/streaming';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
@@ -105,6 +113,124 @@ export function buildDashboardRouter(): Hono {
       }),
     );
     return c.json({ agents });
+  });
+
+  router.get('/agents/:agentId/file', async (c) => {
+    const agentId = c.req.param('agentId');
+    const filename = (c.req.query('file') ?? 'CLAUDE.md') as AgentFileName;
+    const agent = await loadAgent(agentId);
+    // Current "file body" = whatever the loader resolved (S3 or built-in
+    // default). Latest revision (if any) is returned as separate info.
+    const body =
+      filename === 'CLAUDE.md'
+        ? agent.systemPrompt
+        : `displayName: ${agent.displayName}\nmodel: ${agent.model ?? ''}\npersonaPrefix: ${agent.personaPrefix ?? ''}\niconUrl: ${agent.iconUrl ?? ''}\n`;
+    return c.json({ agentId, filename, body });
+  });
+
+  router.put('/agents/:agentId/file', async (c) => {
+    const agentId = c.req.param('agentId');
+    const body = await c.req
+      .json<{ filename?: AgentFileName; body: string; note?: string }>()
+      .catch(() => null);
+    if (!body || !body.body) {
+      return c.json({ error: 'missing_body' }, 400);
+    }
+    const rev = await saveAgentFile({
+      agentId,
+      filename: body.filename ?? 'CLAUDE.md',
+      body: body.body,
+      editedBy: 'dashboard',
+      ...(body.note ? { note: body.note } : {}),
+    });
+    return c.json({
+      ok: true,
+      revId: rev.revId,
+      bodyHash: rev.bodyHash,
+    });
+  });
+
+  router.get('/agents/:agentId/history', async (c) => {
+    const agentId = c.req.param('agentId');
+    const limit = Math.max(1, Math.min(100, Number(c.req.query('limit') ?? 25)));
+    const rows = await listRevisions(agentId, limit);
+    // Don't ship full bodies in the list view — only metadata.
+    return c.json({
+      agentId,
+      count: rows.length,
+      revisions: rows.map((r) => ({
+        revId: r.revId,
+        filename: r.filename,
+        bodyHash: r.bodyHash,
+        editedBy: r.editedBy,
+        note: r.note,
+        createdAt: r.createdAt,
+        chars: r.body.length,
+      })),
+    });
+  });
+
+  router.get('/agents/:agentId/history/:revId', async (c) => {
+    const agentId = c.req.param('agentId');
+    const revId = c.req.param('revId');
+    const all = await listRevisions(agentId, 200);
+    const rev = all.find((r) => r.revId === revId || r.revId.startsWith(revId));
+    if (!rev) return c.json({ error: 'not_found' }, 404);
+    return c.json(rev);
+  });
+
+  // SSE chat — same shape as /test-turn but streams chunks as they
+  // arrive from Bedrock. Used by the SPA Chat tab.
+  router.get('/test-turn/stream', async (c) => {
+    const text = c.req.query('text') ?? '';
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId') ?? `dashboard:${Date.now()}`;
+    if (!text) {
+      return c.json({ error: 'missing_text' }, 400);
+    }
+    return streamSSE(c, async (stream) => {
+      // Command? send the reply as a single event and close.
+      const cmd = await runCommand(agentId, chatId, text);
+      if (cmd?.reply) {
+        await stream.writeSSE({ event: 'reply', data: cmd.reply });
+        await stream.writeSSE({ event: 'done', data: 'command' });
+        return;
+      }
+      const session = await getSession(agentId, chatId);
+      const history = session?.turns ?? [];
+      try {
+        const result = await runAgentTurn({
+          agentId,
+          chatId,
+          userText: text,
+          history,
+          surface: 'dashboard',
+          onChunk: (cumulative) => {
+            // fire and forget; await would serialize the stream
+            void stream.writeSSE({ event: 'chunk', data: cumulative });
+          },
+        });
+        await stream.writeSSE({
+          event: 'final',
+          data: JSON.stringify({
+            text: result.text,
+            costUsd: result.costUsd,
+            toolCallCount: result.toolCallCount,
+          }),
+        });
+        const now = Math.floor(Date.now() / 1000);
+        await appendTurns(agentId, chatId, [
+          { role: 'user', text, ts: now },
+          { role: 'assistant', text: result.text, ts: now },
+        ]);
+        await stream.writeSSE({ event: 'done', data: 'ok' });
+      } catch (err) {
+        await stream.writeSSE({
+          event: 'error',
+          data: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
   });
 
   router.get('/sessions', async (c) => {
@@ -266,6 +392,38 @@ export function buildDashboardRouter(): Hono {
     return c.json({ agentId, chatId, memories: rows });
   });
 
+  router.get('/tier', async (c) => {
+    return c.json({
+      tier: Number(process.env.CCE_TIER ?? '1'),
+      label: process.env.CCE_TIER_LABEL ?? 'Standard',
+      xrayEnabled: process.env.CCE_XRAY_ENABLED === '1',
+      dailyCostCapUsd: Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50'),
+    });
+  });
+
+  router.get('/addons', async (c) => {
+    const rows = await Promise.all(
+      listAddons().map(async (a) => {
+        const configured = addonConfigured(a.id);
+        const ksState = a.killSwitch
+          ? await isKillSwitchActive(a.killSwitch as KillSwitchName)
+          : { active: false };
+        return {
+          id: a.id,
+          title: a.title,
+          category: a.category,
+          description: a.description,
+          required: a.required,
+          killSwitch: a.killSwitch ?? null,
+          killSwitchActive: ksState.active,
+          configured,
+          active: configured && !ksState.active,
+        };
+      }),
+    );
+    return c.json({ count: rows.length, addons: rows });
+  });
+
   router.get('/cost-today', async (c) => {
     const usd = await getDailyCostUsd();
     return c.json({
@@ -339,6 +497,22 @@ export function buildDashboardRouter(): Hono {
     const agentId = c.req.query('agentId') ?? 'main';
     const rows = await listInbox(agentId, 50, ['queued', 'delivered']);
     return c.json({ agentId, count: rows.length, inbox: rows });
+  });
+
+  router.get('/export', async (c) => {
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId');
+    if (!chatId) return c.json({ error: 'chatId_required' }, 400);
+    const payload = await exportChatData(agentId, chatId);
+    return c.json(payload);
+  });
+
+  router.delete('/export', async (c) => {
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId');
+    if (!chatId) return c.json({ error: 'chatId_required' }, 400);
+    const report = await purgeChatData(agentId, chatId);
+    return c.json(report);
   });
 
   router.get('/missions', async (c) => {

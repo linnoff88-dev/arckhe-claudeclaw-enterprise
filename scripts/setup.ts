@@ -51,7 +51,15 @@ interface SetupState {
   dockerVersion?: string;
   ecrRepoName?: string;
   cdkStackName?: string;
-  deployTier?: 0 | 1 | 2;
+  deployTier?: 0 | 1 | 2 | 3;
+  /** Optional add-on vendor keys collected in Q11b. */
+  tavilyApiKey?: string;
+  braveSearchApiKey?: string;
+  exaApiKey?: string;
+  serperApiKey?: string;
+  emailFromAddress?: string;
+  imageGenEnabled?: boolean;
+  ttsEnabled?: boolean;
   slackBotToken?: string;
   slackSigningSecret?: string;
   slackTeam?: string;
@@ -103,6 +111,7 @@ async function main(): Promise<void> {
   await q9Dashboard(state);
   await q10ManifestBucket(state);
   await q11ConfigDir(state);
+  await q11bAddons(state);
   await q12WriteArtifacts(state);
 
   // eslint-disable-next-line no-console
@@ -147,7 +156,18 @@ function loadStateFromEnv(): SetupState {
     bedrockHaikuModel: env.BEDROCK_HAIKU_MODEL,
     ecrRepoName: env.ECR_REPO_NAME,
     cdkStackName: env.CDK_STACK_NAME,
-    deployTier: env.DEPLOY_TIER ? (Number(env.DEPLOY_TIER) as 0 | 1 | 2) : undefined,
+    deployTier: env.CCE_TIER
+      ? (Number(env.CCE_TIER) as 0 | 1 | 2 | 3)
+      : env.DEPLOY_TIER
+        ? (Number(env.DEPLOY_TIER) as 0 | 1 | 2 | 3)
+        : undefined,
+    tavilyApiKey: env.TAVILY_API_KEY,
+    braveSearchApiKey: env.BRAVE_SEARCH_API_KEY,
+    exaApiKey: env.EXA_API_KEY,
+    serperApiKey: env.SERPER_API_KEY,
+    emailFromAddress: env.CCE_EMAIL_FROM,
+    imageGenEnabled: env.CCE_IMAGE_GEN_ENABLED !== '0',
+    ttsEnabled: env.CCE_TTS_ENABLED !== '0',
     slackBotToken: env.SLACK_BOT_TOKEN,
     slackSigningSecret: env.SLACK_SIGNING_SECRET,
     telegramTokensJson: env.TELEGRAM_TOKENS_JSON,
@@ -342,21 +362,23 @@ async function q6StackAndTier(state: SetupState): Promise<void> {
   // eslint-disable-next-line no-console
   console.log('\n  Deployment tiers:');
   // eslint-disable-next-line no-console
-  console.log('    ' + dim('0  no knowledge stores (DDB only)         ~$170/mo'));
+  console.log('    ' + dim('0  Hobby       1x Fargate, 1 NAT, 7d logs                      ~$50/mo'));
   // eslint-disable-next-line no-console
-  console.log('    ' + dim('1  + S3 Vectors (recommended)             ~$230/mo'));
+  console.log('    ' + dim('1  Standard    2x HA, 30d logs, Flow Logs ON                  ~$140/mo'));
   // eslint-disable-next-line no-console
-  console.log('    ' + dim('2  + Athena + Bedrock Knowledge Bases     ~$260/mo'));
+  console.log('    ' + dim('2  Pro         autoscale, WAF, X-Ray, 90d logs                ~$350/mo'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('3  Enterprise  + CloudFront, daily DDB export, 365d logs      ~$800/mo'));
 
   const raw = await ask('Tier?', String(state.deployTier ?? 1));
   const tier = Number(raw);
-  if (![0, 1, 2].includes(tier)) {
+  if (![0, 1, 2, 3].includes(tier)) {
     // eslint-disable-next-line no-console
-    console.log(fail('Tier must be 0, 1, or 2.'));
+    console.log(fail('Tier must be 0, 1, 2, or 3.'));
     closePrompt();
     process.exit(1);
   }
-  state.deployTier = tier as 0 | 1 | 2;
+  state.deployTier = tier as 0 | 1 | 2 | 3;
   // eslint-disable-next-line no-console
   console.log(ok(`stack prefix ${bold(stackName)}, tier ${bold(String(tier))}`));
 }
@@ -540,6 +562,68 @@ async function q11ConfigDir(state: SetupState): Promise<void> {
 }
 
 // ─────────────────────────────────────────────────────────────────────
+// Q11b · Add-ons
+// ─────────────────────────────────────────────────────────────────────
+async function q11bAddons(state: SetupState): Promise<void> {
+  section('Q11b · Capability add-ons');
+  // eslint-disable-next-line no-console
+  console.log(dim('  Each add-on is opt-in. Leave blank to skip. You can always re-run setup.'));
+
+  // Image generation (Nova Canvas, no vendor key needed)
+  const wantImage = await confirm('Enable image generation (Nova Canvas)?', state.imageGenEnabled ?? true);
+  state.imageGenEnabled = wantImage;
+  if (wantImage) {
+    // eslint-disable-next-line no-console
+    console.log(ok('  Nova Canvas requires no extra key (Bedrock IAM grant ships in CDK).'));
+  }
+
+  // TTS (Polly, no vendor key needed)
+  const wantTts = await confirm('Enable voice replies (Polly TTS)?', state.ttsEnabled ?? true);
+  state.ttsEnabled = wantTts;
+
+  // Email via SES
+  const wantEmail = await confirm('Enable send_email (SES)?', Boolean(state.emailFromAddress));
+  if (wantEmail) {
+    const from = (await ask(
+      'Verified SES sender (e.g. "ClaudeClaw <claw@example.com>")?',
+      state.emailFromAddress ?? '',
+    )).trim();
+    if (from) state.emailFromAddress = from;
+    // eslint-disable-next-line no-console
+    console.log(dim('  Reminder: verify the sender domain in SES before sending.'));
+  }
+
+  // Web search — pick one vendor
+  // eslint-disable-next-line no-console
+  console.log('\n  Web search vendor (pick at most one):');
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('tavily   free 1000 q/mo, AI-friendly'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('brave    $3/mo for 2000 q, privacy-respecting'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('exa      neural search, best for research-quality content'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('serper   plain Google results, $50/mo for 2500'));
+  const vendor = (await ask('Web search vendor? (tavily|brave|exa|serper|skip)', 'skip')).trim().toLowerCase();
+  if (vendor === 'tavily') {
+    const k = (await ask('Tavily API key (https://tavily.com)?', state.tavilyApiKey ?? '')).trim();
+    if (k) state.tavilyApiKey = k;
+  } else if (vendor === 'brave') {
+    const k = (await ask('Brave Search API key (https://brave.com/search/api)?', state.braveSearchApiKey ?? '')).trim();
+    if (k) state.braveSearchApiKey = k;
+  } else if (vendor === 'exa') {
+    const k = (await ask('Exa API key (https://exa.ai)?', state.exaApiKey ?? '')).trim();
+    if (k) state.exaApiKey = k;
+  } else if (vendor === 'serper') {
+    const k = (await ask('Serper API key (https://serper.dev)?', state.serperApiKey ?? '')).trim();
+    if (k) state.serperApiKey = k;
+  } else {
+    // eslint-disable-next-line no-console
+    console.log(dim('  no web search vendor configured; web_search tool will be skipped at boot.'));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // Q12
 // ─────────────────────────────────────────────────────────────────────
 async function q12WriteArtifacts(state: SetupState): Promise<void> {
@@ -560,6 +644,7 @@ async function q12WriteArtifacts(state: SetupState): Promise<void> {
     ECR_REPO_NAME: state.ecrRepoName ?? '',
     CDK_STACK_NAME: state.cdkStackName ?? '',
     DEPLOY_TIER: String(state.deployTier ?? 1),
+    CCE_TIER: String(state.deployTier ?? 1),
     DEPLOY_MANIFEST_BUCKET: state.manifestBucket ?? '',
     CLAUDECLAW_CONFIG: state.configDir ?? '',
     DASHBOARD_TOKEN: state.dashboardToken ?? '',
@@ -571,6 +656,13 @@ async function q12WriteArtifacts(state: SetupState): Promise<void> {
   if (state.slackSigningSecret) updated.SLACK_SIGNING_SECRET = state.slackSigningSecret;
   if (state.telegramTokensJson) updated.TELEGRAM_TOKENS_JSON = state.telegramTokensJson;
   if (state.telegramWebhookSecret) updated.TELEGRAM_WEBHOOK_SECRET = state.telegramWebhookSecret;
+  if (state.tavilyApiKey) updated.TAVILY_API_KEY = state.tavilyApiKey;
+  if (state.braveSearchApiKey) updated.BRAVE_SEARCH_API_KEY = state.braveSearchApiKey;
+  if (state.exaApiKey) updated.EXA_API_KEY = state.exaApiKey;
+  if (state.serperApiKey) updated.SERPER_API_KEY = state.serperApiKey;
+  if (state.emailFromAddress) updated.CCE_EMAIL_FROM = state.emailFromAddress;
+  updated.CCE_IMAGE_GEN_ENABLED = state.imageGenEnabled === false ? '0' : '1';
+  updated.CCE_TTS_ENABLED = state.ttsEnabled === false ? '0' : '1';
 
   const envLines = [
     '# ClaudeClaw Enterprise · generated by `npm run setup`',

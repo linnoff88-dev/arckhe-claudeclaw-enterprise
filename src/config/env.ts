@@ -48,6 +48,22 @@ const envSchema = z.object({
   CCE_TRANSCRIBE_DISABLED: z.string().optional(),
   CCE_PROMPT_CACHE: z.string().optional(),
   CCE_SHOW_FOOTER: z.string().optional(),
+  CCE_TIER: z.string().optional(),
+  CCE_TIER_LABEL: z.string().optional(),
+  CCE_XRAY_ENABLED: z.string().optional(),
+  CCE_IMAGE_GEN_ENABLED: z.string().optional(),
+  CCE_TTS_ENABLED: z.string().optional(),
+  CCE_EMAIL_FROM: z.string().optional(),
+  CCE_CANARY_ENABLED: z.string().optional(),
+
+  // ── Add-on vendor keys (optional). Tools register themselves only
+  // when their required key is present, so a deploy without any of
+  // these still boots cleanly.
+  TAVILY_API_KEY: z.string().optional(),
+  BRAVE_SEARCH_API_KEY: z.string().optional(),
+  EXA_API_KEY: z.string().optional(),
+  SERPER_API_KEY: z.string().optional(),
+  GOOGLE_GEMINI_API_KEY: z.string().optional(),
 
   TABLE_SESSIONS: z.string().optional(),
   TABLE_HIVE_MIND: z.string().optional(),

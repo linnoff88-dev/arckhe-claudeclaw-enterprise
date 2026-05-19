@@ -30,7 +30,7 @@ import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Key } from 'aws-cdk-lib/aws-kms';
-import { RESOURCE_NAMES, TAGS, TIER_DEFAULTS, bucketName } from './constants.js';
+import { RESOURCE_NAMES, TAGS, TIERS, bucketName } from './constants.js';
 import type {
   BaseStackProps,
   ComputeOutputs,
@@ -62,6 +62,7 @@ export interface ComputeStackProps extends BaseStackProps {
  */
 export class ComputeStack extends Stack implements ComputeOutputs {
   public readonly albDnsName: string;
+  public readonly albArn: string;
   public readonly cluster: Cluster;
   public readonly service: FargateService;
   public readonly loadBalancer: ApplicationLoadBalancer;
@@ -72,6 +73,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
 
     const account = this.account;
     const region = this.region;
+    const tier = TIERS[props.tier];
 
     // ── Import ECR repo (deploy script creates it before this stack runs) ──
     const ecrRepo = Repository.fromRepositoryName(
@@ -190,8 +192,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
     // ── Task definition ─────────────────────────────────────────
     const taskDef = new FargateTaskDefinition(this, 'TaskDef', {
       family: RESOURCE_NAMES.taskFamily,
-      cpu: TIER_DEFAULTS.fargateCpu,
-      memoryLimitMiB: TIER_DEFAULTS.fargateMemoryMb,
+      cpu: tier.fargateCpu,
+      memoryLimitMiB: tier.fargateMemoryMb,
       runtimePlatform: {
         operatingSystemFamily: OperatingSystemFamily.LINUX,
         // ARM64 (Graviton). Matches Apple Silicon dev machines so builds are
@@ -238,8 +240,22 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // a dedicated production vectors bucket, point this here.
         VECTORS_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
         AUDIT_LOCK_BUCKET: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
-        CCE_DAILY_COST_CAP_USD: process.env.CCE_DAILY_COST_CAP_USD ?? '50',
+        CCE_TIER: String(props.tier),
+        CCE_TIER_LABEL: tier.label,
+        CCE_DAILY_COST_CAP_USD:
+          process.env.CCE_DAILY_COST_CAP_USD ?? String(tier.dailyCostCapDefaultUsd),
         CCE_SCHEDULER_TICK_SEC: process.env.CCE_SCHEDULER_TICK_SEC ?? '30',
+        CCE_XRAY_ENABLED: tier.xrayEnabled ? '1' : '0',
+        // Vendor keys for the optional capability tools. Empty string =
+        // the tool registry will skip registration.
+        TAVILY_API_KEY: process.env.TAVILY_API_KEY ?? '',
+        BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY ?? '',
+        EXA_API_KEY: process.env.EXA_API_KEY ?? '',
+        SERPER_API_KEY: process.env.SERPER_API_KEY ?? '',
+        GOOGLE_GEMINI_API_KEY: process.env.GOOGLE_GEMINI_API_KEY ?? '',
+        CCE_EMAIL_FROM: process.env.CCE_EMAIL_FROM ?? '',
+        CCE_IMAGE_GEN_ENABLED: process.env.CCE_IMAGE_GEN_ENABLED ?? '1',
+        CCE_TTS_ENABLED: process.env.CCE_TTS_ENABLED ?? '1',
         TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,
         TABLE_HIVE_MIND: RESOURCE_NAMES.ddb.hiveMind,
         TABLE_AUDIT_LOG: RESOURCE_NAMES.ddb.auditLog,
@@ -283,7 +299,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       internetFacing: true,
       loadBalancerName: RESOURCE_NAMES.alb,
       securityGroup: props.albSecurityGroup,
-      idleTimeout: Duration.seconds(TIER_DEFAULTS.albIdleTimeoutSec),
+      idleTimeout: Duration.seconds(tier.albIdleTimeoutSec),
     });
     // ALB access logs to the logs bucket. ALB rejects prefixes that start
     // or end with '/'; use bare segment.
@@ -385,7 +401,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       serviceName: RESOURCE_NAMES.fargateService,
       cluster: this.cluster,
       taskDefinition: taskDef,
-      desiredCount: TIER_DEFAULTS.fargateMinTasks,
+      desiredCount: tier.fargateMinTasks,
       securityGroups: [props.fargateSecurityGroup],
       assignPublicIp: false,
       enableExecuteCommand: true,
@@ -402,8 +418,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
 
     // Auto-scaling: scale on CPU and RequestCountPerTarget
     const scaling = this.service.autoScaleTaskCount({
-      minCapacity: TIER_DEFAULTS.fargateMinTasks,
-      maxCapacity: TIER_DEFAULTS.fargateMaxTasks,
+      minCapacity: tier.fargateMinTasks,
+      maxCapacity: tier.fargateMaxTasks,
     });
     scaling.scaleOnCpuUtilization('CpuScaling', {
       targetUtilizationPercent: 70,
@@ -419,10 +435,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
 
     // ── Outputs ─────────────────────────────────────────────────
     this.albDnsName = this.loadBalancer.loadBalancerDnsName;
+    this.albArn = this.loadBalancer.loadBalancerArn;
     new CfnOutput(this, 'AlbDnsName', {
       value: this.albDnsName,
       description: 'Public DNS for the orchestrator ALB',
     });
+    new CfnOutput(this, 'AlbArn', { value: this.albArn });
     new CfnOutput(this, 'FargateClusterArn', {
       value: this.cluster.clusterArn,
     });

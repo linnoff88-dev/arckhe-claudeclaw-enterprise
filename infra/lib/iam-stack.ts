@@ -104,6 +104,11 @@ export class IamStack extends Stack implements IamOutputs {
           `arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-east-2::foundation-model/amazon.titan-embed-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/amazon.titan-embed-*`,
+          // Amazon Nova family — Canvas (images), Reel (video), text models.
+          `arn:aws:bedrock:${this.region}::foundation-model/amazon.nova-*`,
+          `arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-*`,
+          `arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-*`,
+          `arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-*`,
           // Inference profile + guardrail in our account
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
           `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
@@ -164,9 +169,17 @@ export class IamStack extends Stack implements IamOutputs {
     );
     this.taskRole.addToPolicy(
       new PolicyStatement({
-        sid: 'S3ConfigRead',
+        sid: 'S3ConfigReadWrite',
         effect: Effect.ALLOW,
-        actions: ['s3:GetObject', 's3:GetObjectVersion'],
+        // Dashboard agent file editor writes new CLAUDE.md revisions
+        // back to the config bucket. Without PutObject the editor
+        // returns 500 even though the DDB history row gets saved.
+        actions: [
+          's3:GetObject',
+          's3:GetObjectVersion',
+          's3:PutObject',
+          's3:PutObjectAcl',
+        ],
         resources: [`${props.storage.configBucket.bucketArn}/*`],
       }),
     );
@@ -345,6 +358,47 @@ export class IamStack extends Stack implements IamOutputs {
     // scheduled_tasks DDB table directly, so no scheduler:* perms needed.
     // Re-add this block if we ever migrate to EB Scheduler for tasks that
     // must survive both Fargate replicas restarting simultaneously.
+
+    // Amazon Polly — TTS voice replies (Phase A2).
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'PollySynthesize',
+        effect: Effect.ALLOW,
+        actions: ['polly:SynthesizeSpeech', 'polly:DescribeVoices'],
+        resources: ['*'],
+      }),
+    );
+
+    // Amazon SES v2 — email send tool (Phase A3).
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SesSendEmail',
+        effect: Effect.ALLOW,
+        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+        resources: ['*'],
+      }),
+    );
+
+    // Bedrock Nova Canvas inference (Phase A1) — already covered by
+    // BedrockInvoke statement above via the amazon.* foundation-model
+    // pattern. The grant matches any amazon.nova-canvas-* model in the
+    // same regions as the Claude foundation models. (Explicit no-op.)
+
+    // CloudWatch metric namespace expansion for X-Ray + custom metrics
+    // (Phase C3 + dashboard). xray:PutTraceSegments lives at root.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'XRayTrace',
+        effect: Effect.ALLOW,
+        actions: [
+          'xray:PutTraceSegments',
+          'xray:PutTelemetryRecords',
+          'xray:GetSamplingRules',
+          'xray:GetSamplingTargets',
+        ],
+        resources: ['*'],
+      }),
+    );
 
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {

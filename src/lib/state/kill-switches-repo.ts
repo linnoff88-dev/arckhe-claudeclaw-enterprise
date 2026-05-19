@@ -42,7 +42,13 @@ export type KillSwitchName =
   | 'tool_dispatch_disabled'
   | 'guardrail_disabled'
   | 'dashboard_read_disabled'
-  | 'media_upload_disabled';
+  | 'media_upload_disabled'
+  // per-add-on switches (Phase G)
+  | 'image_gen_disabled'
+  | 'tts_disabled'
+  | 'email_send_disabled'
+  | 'web_search_disabled'
+  | 'pii_redaction_enabled';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -58,6 +64,11 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'guardrail_disabled',
   'dashboard_read_disabled',
   'media_upload_disabled',
+  'image_gen_disabled',
+  'tts_disabled',
+  'email_send_disabled',
+  'web_search_disabled',
+  'pii_redaction_enabled',
 ];
 
 interface CacheEntry {

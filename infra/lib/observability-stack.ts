@@ -7,8 +7,16 @@ import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { Trail, ReadWriteType } from 'aws-cdk-lib/aws-cloudtrail';
 import type { IKey } from 'aws-cdk-lib/aws-kms';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
-import { RESOURCE_NAMES, TAGS } from './constants.js';
+import { RESOURCE_NAMES, TAGS, TIERS } from './constants.js';
 import type { BaseStackProps, ObservabilityOutputs } from './interfaces.js';
+import {
+  Dashboard,
+  GraphWidget,
+  SingleValueWidget,
+  TextWidget,
+  AlarmStatusWidget,
+} from 'aws-cdk-lib/aws-cloudwatch';
+import { Rule, Schedule } from 'aws-cdk-lib/aws-events';
 
 export interface ObservabilityStackProps extends BaseStackProps {
   logsKey: IKey;
@@ -33,9 +41,11 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     super(scope, id, props);
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
+    const tier = TIERS[props.tier];
+
     this.orchestratorLogGroup = new LogGroup(this, 'OrchestratorLogGroup', {
       logGroupName: RESOURCE_NAMES.logGroupOrchestrator,
-      retention: RetentionDays.ONE_WEEK,
+      retention: retentionFromDays(tier.logRetentionDays),
       encryptionKey: props.logsKey,
       removalPolicy: RemovalPolicy.RETAIN, // never auto-delete logs
     });
@@ -149,9 +159,140 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
       managementEvents: ReadWriteType.ALL,
     });
 
+    // ── Mission Control dashboard ────────────────────────────────
+    // One CloudWatch dashboard pinning the must-see metrics. Free up to
+    // three dashboards per account.
+    const dashboard = new Dashboard(this, 'MissionControl', {
+      dashboardName: `claudeclaw-mission-control`,
+    });
+    dashboard.addWidgets(
+      new TextWidget({
+        markdown:
+          `# ClaudeClaw · Mission Control (tier ${props.tier} / ${tier.label})\n` +
+          `Updated by the [observability stack](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Dashboards.html). ` +
+          `App dashboard at \`/dashboard\` on the orchestrator host.`,
+        width: 24,
+        height: 3,
+      }),
+    );
+    dashboard.addWidgets(
+      new SingleValueWidget({
+        title: 'Errors per 5min',
+        metrics: [
+          errorFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+        ],
+        width: 6,
+        height: 4,
+      }),
+      new SingleValueWidget({
+        title: 'Fatals per 1min',
+        metrics: [
+          fatalFilter.metric({ period: Duration.minutes(1), statistic: 'Sum' }),
+        ],
+        width: 6,
+        height: 4,
+      }),
+      new SingleValueWidget({
+        title: 'Kill switches blocked per 5min',
+        metrics: [
+          killSwitchFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+        ],
+        width: 6,
+        height: 4,
+      }),
+      new SingleValueWidget({
+        title: 'Bedrock throttles 5min',
+        metrics: [
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'InvocationThrottles',
+            statistic: 'Sum',
+            period: Duration.minutes(5),
+          }),
+        ],
+        width: 6,
+        height: 4,
+      }),
+    );
+    dashboard.addWidgets(
+      new GraphWidget({
+        title: 'Bedrock invocations',
+        left: [
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'Invocations',
+            statistic: 'Sum',
+            period: Duration.minutes(5),
+          }),
+        ],
+        right: [
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'InvocationLatency',
+            statistic: 'p95',
+            period: Duration.minutes(5),
+          }),
+        ],
+        width: 12,
+        height: 6,
+      }),
+      new GraphWidget({
+        title: 'Bedrock token throughput',
+        left: [
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'InputTokenCount',
+            statistic: 'Sum',
+            period: Duration.minutes(5),
+          }),
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'OutputTokenCount',
+            statistic: 'Sum',
+            period: Duration.minutes(5),
+          }),
+        ],
+        width: 12,
+        height: 6,
+      }),
+    );
+    dashboard.addWidgets(
+      new AlarmStatusWidget({
+        title: 'Alarm status',
+        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm],
+        width: 24,
+        height: 4,
+      }),
+    );
+
+    // ── Synthetic canary ─────────────────────────────────────────
+    // EventBridge rule that fires every 5 minutes. The orchestrator
+    // listens for these events via the EventBridge default bus and runs
+    // /api/test-turn internally; a Lambda target is overkill for the
+    // single call we want. We only provision the rule; the orchestrator
+    // hits its own endpoint via the internal scheduler tick using
+    // CCE_CANARY_ENABLED=1.
+    new Rule(this, 'CanaryHeartbeat', {
+      ruleName: 'claudeclaw-canary-heartbeat',
+      description: 'Fires every 5 min so the in-process canary checks itself.',
+      schedule: Schedule.rate(Duration.minutes(5)),
+      enabled: tier.flowLogsEnabled, // T1+ runs the canary
+    });
+
     new CfnOutput(this, 'AlertTopicArn', { value: this.alertTopic.topicArn });
     new CfnOutput(this, 'OrchestratorLogGroupName', {
       value: this.orchestratorLogGroup.logGroupName,
     });
+    new CfnOutput(this, 'MissionControlDashboardName', {
+      value: dashboard.dashboardName,
+    });
   }
+}
+
+function retentionFromDays(days: number): RetentionDays {
+  if (days <= 7) return RetentionDays.ONE_WEEK;
+  if (days <= 30) return RetentionDays.ONE_MONTH;
+  if (days <= 90) return RetentionDays.THREE_MONTHS;
+  if (days <= 365) return RetentionDays.ONE_YEAR;
+  return RetentionDays.TWO_YEARS;
 }

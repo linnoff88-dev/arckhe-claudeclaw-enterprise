@@ -20,8 +20,11 @@ import {
   sendMessage,
   sendChatAction,
   editMessage,
+  sendVoice,
   knownAgents,
 } from './send.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
+import { synthesize } from '../../lib/polly/synth.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
@@ -77,6 +80,7 @@ export function buildTelegramRouter(): Hono {
       msg.text,
       Number(msg.messageId),
       msg.attachment,
+      msg.userId ? String(msg.userId) : undefined,
     );
     return c.json({ ok: true, handled: true });
   });
@@ -90,7 +94,11 @@ async function handleMessage(
   rawText: string,
   replyTo: number,
   attachment?: IncomingAttachment,
+  userId?: string,
 ): Promise<void> {
+  // Voice-in → voice-out hint: if the user sent a voice/audio note,
+  // synthesize the reply with Polly and post via sendVoice.
+  const shouldSpeakReply = attachment?.kind === 'voice' || attachment?.kind === 'audio';
   // Determine sticky agent from previous turns (use main's session as the
   // sticky source — we don't have multi-agent sessions yet)
   const sticky = (await getSession('main', chatId))?.turns.length ? 'main' : undefined;
@@ -206,6 +214,7 @@ async function handleMessage(
       modelOverride,
       onChunk,
       surface: 'telegram',
+      ...(userId ? { userId } : {}),
       ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });
 
@@ -215,6 +224,36 @@ async function handleMessage(
       : '';
     const finalText = decorateForStream(result.text, agent.personaPrefix) + footer;
     await editMessage(botAgentId, chatId, placeholderId, finalText);
+
+    // Voice reply: if the user spoke and TTS is enabled, follow up with
+    // a voice note. We send the text edit first so the user always sees
+    // the transcript even if Polly is rate-limited.
+    const ttsKilled = await isKillSwitchActive('tts_disabled');
+    if (
+      shouldSpeakReply &&
+      process.env.CCE_TTS_ENABLED !== '0' &&
+      !ttsKilled.active &&
+      result.text
+    ) {
+      try {
+        const audio = await synthesize({ text: result.text });
+        await sendVoice(
+          botAgentId,
+          chatId,
+          {
+            bytes: audio.bytes,
+            filename: 'reply.ogg',
+            contentType: audio.contentType,
+          },
+          { replyToMessageId: replyTo },
+        );
+      } catch (err) {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err) },
+          'tts reply failed; text-only reply already sent',
+        );
+      }
+    }
 
     // Persist turns
     const now = Math.floor(Date.now() / 1000);

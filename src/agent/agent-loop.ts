@@ -63,6 +63,9 @@ export interface AgentTurnRequest {
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
   /** Inline attachments (image, PDF) sent with the user message. */
   attachments?: AttachmentBlock[];
+  /** Optional speaker id. For Slack this is the Slack user id; for
+   * Telegram the numeric chat id; for dashboard a passed-in label. */
+  userId?: string;
 }
 
 export class KillSwitchActiveError extends Error {
@@ -292,6 +295,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       costUsd: initial.costUsd,
       latencyMs,
       toolCallCount: 0,
+      ...(req.userId ? { userId: req.userId } : {}),
     });
     void writeAudit({
       action: 'agent_turn',
@@ -306,6 +310,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       detail: {
         cacheReadInputTokens: initial.cacheReadInputTokens,
         cacheWriteInputTokens: initial.cacheWriteInputTokens,
+        ...(req.userId ? { userId: req.userId } : {}),
       },
       result: 'ok',
     });
@@ -445,6 +450,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     costUsd,
     latencyMs,
     toolCallCount,
+    ...(req.userId ? { userId: req.userId } : {}),
   });
   void writeAudit({
     action: 'agent_turn',
@@ -460,6 +466,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       toolCallCount,
       cacheReadInputTokens: totalCacheRead,
       cacheWriteInputTokens: totalCacheWrite,
+      ...(req.userId ? { userId: req.userId } : {}),
     },
     result: 'ok',
   });

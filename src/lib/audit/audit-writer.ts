@@ -33,7 +33,10 @@ export interface AuditEvent {
     | 'memory_forget'
     | 'kill_switch_set'
     | 'kill_switch_blocked'
-    | 'media_upload';
+    | 'media_upload'
+    | 'data_purged'
+    | 'canary_fired'
+    | 'agent_file_edited';
   agentId?: string;
   chatId?: string;
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';

@@ -101,17 +101,105 @@ export const BEDROCK_MODELS = {
   embedTitanV2: 'amazon.titan-embed-text-v2:0',
 } as const;
 
-export type DeployTier = 0 | 1 | 2;
+export type DeployTier = 0 | 1 | 2 | 3;
 
-export const TIER_DEFAULTS = {
-  fargateCpu: 1024,
-  fargateMemoryMb: 2048,
-  fargateMinTasks: 2,
-  fargateMaxTasks: 4,
-  albIdleTimeoutSec: 4000,
-  natGatewayCount: 2,
-  configCacheTtlSec: 300,
-} as const;
+/**
+ * Per-tier resource shape. The setup wizard writes the chosen tier into
+ * `DEPLOY_TIER` in the project .env; CDK reads it via `app.ts`.
+ *
+ * T0 Hobby      — single Fargate, single NAT, 7-day logs, no WAF/CloudFront/X-Ray/Flow Logs
+ * T1 Standard   — current production shape: 2x HA, 30-day logs, Flow Logs ON
+ * T2 Pro        — autoscale, 90-day logs, WAF, X-Ray
+ * T3 Enterprise — T2 + CloudFront, daily DDB export, AWS Config (when D4 lands)
+ */
+export interface TierShape {
+  /** Marketing label. */
+  label: string;
+  fargateCpu: number;
+  fargateMemoryMb: number;
+  fargateMinTasks: number;
+  fargateMaxTasks: number;
+  albIdleTimeoutSec: number;
+  natGatewayCount: 1 | 2 | 3;
+  configCacheTtlSec: number;
+  logRetentionDays: 7 | 30 | 90 | 365;
+  wafEnabled: boolean;
+  cloudFrontEnabled: boolean;
+  flowLogsEnabled: boolean;
+  xrayEnabled: boolean;
+  dailyCostCapDefaultUsd: number;
+}
+
+export const TIERS: Record<DeployTier, TierShape> = {
+  0: {
+    label: 'Hobby',
+    fargateCpu: 512,
+    fargateMemoryMb: 1024,
+    fargateMinTasks: 1,
+    fargateMaxTasks: 1,
+    albIdleTimeoutSec: 4000,
+    natGatewayCount: 1,
+    configCacheTtlSec: 300,
+    logRetentionDays: 7,
+    wafEnabled: false,
+    cloudFrontEnabled: false,
+    flowLogsEnabled: false,
+    xrayEnabled: false,
+    dailyCostCapDefaultUsd: 5,
+  },
+  1: {
+    label: 'Standard',
+    fargateCpu: 1024,
+    fargateMemoryMb: 2048,
+    fargateMinTasks: 2,
+    fargateMaxTasks: 4,
+    albIdleTimeoutSec: 4000,
+    natGatewayCount: 2,
+    configCacheTtlSec: 300,
+    logRetentionDays: 30,
+    wafEnabled: false,
+    cloudFrontEnabled: false,
+    flowLogsEnabled: true,
+    xrayEnabled: false,
+    dailyCostCapDefaultUsd: 50,
+  },
+  2: {
+    label: 'Pro',
+    fargateCpu: 2048,
+    fargateMemoryMb: 4096,
+    fargateMinTasks: 2,
+    fargateMaxTasks: 10,
+    albIdleTimeoutSec: 4000,
+    natGatewayCount: 3,
+    configCacheTtlSec: 300,
+    logRetentionDays: 90,
+    wafEnabled: true,
+    cloudFrontEnabled: false,
+    flowLogsEnabled: true,
+    xrayEnabled: true,
+    dailyCostCapDefaultUsd: 200,
+  },
+  3: {
+    label: 'Enterprise',
+    fargateCpu: 2048,
+    fargateMemoryMb: 4096,
+    fargateMinTasks: 3,
+    fargateMaxTasks: 20,
+    albIdleTimeoutSec: 4000,
+    natGatewayCount: 3,
+    configCacheTtlSec: 300,
+    logRetentionDays: 365,
+    wafEnabled: true,
+    cloudFrontEnabled: true,
+    flowLogsEnabled: true,
+    xrayEnabled: true,
+    dailyCostCapDefaultUsd: 1000,
+  },
+};
+
+/** @deprecated use TIERS[tier]. Kept for back-compat with callers that
+ * referenced the old flat object. */
+export const TIER_DEFAULTS = TIERS[1];
 
 /**
  * Helper to construct a globally unique bucket name from a logical prefix.
