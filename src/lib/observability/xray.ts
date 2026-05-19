@@ -28,11 +28,12 @@ export function isXrayEnabled(): boolean {
 export function initXray(): void {
   if (initialized) return;
   if (!isXrayEnabled()) return;
-  // Send X-Ray segments to the localhost daemon if present; otherwise
-  // we'd raise on every span. Fargate doesn't auto-deploy the daemon,
-  // so we use the "logErrors" strategy and a noop fallback. In Phase
-  // C3-stretch we'd add an X-Ray daemon sidecar container.
-  setContextMissingStrategy('LOG_ERROR');
+  // Fargate doesn't ship an X-Ray daemon by default. Without a daemon
+  // every AWS SDK call would either crash (default strategy) or spam
+  // an error per call (LOG_ERROR). IGNORE_ERROR silently no-ops; we
+  // accept losing the trace data until a sidecar daemon is added.
+  // Re-evaluate when the X-Ray daemon container lands.
+  setContextMissingStrategy('IGNORE_ERROR');
   const daemonAddress = process.env.AWS_XRAY_DAEMON_ADDRESS;
   if (daemonAddress) {
     setDaemonAddress(daemonAddress);
