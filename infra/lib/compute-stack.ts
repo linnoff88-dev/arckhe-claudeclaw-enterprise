@@ -234,7 +234,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         RAW_BUCKET: bucketName(RESOURCE_NAMES.rawBucket, account, region),
         CURATED_BUCKET: bucketName(RESOURCE_NAMES.curatedBucket, account, region),
         VECTORS_STAGING_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
+        // Vector store currently writes to the staging bucket. When we add
+        // a dedicated production vectors bucket, point this here.
+        VECTORS_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
         AUDIT_LOCK_BUCKET: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
+        CCE_DAILY_COST_CAP_USD: process.env.CCE_DAILY_COST_CAP_USD ?? '50',
+        CCE_SCHEDULER_TICK_SEC: process.env.CCE_SCHEDULER_TICK_SEC ?? '30',
         TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,
         TABLE_HIVE_MIND: RESOURCE_NAMES.ddb.hiveMind,
         TABLE_AUDIT_LOG: RESOURCE_NAMES.ddb.auditLog,

@@ -33,6 +33,9 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 
 RUN npx tsc -p tsconfig.build.json
+# TypeScript doesn't emit non-TS files. Copy the static SPA assets next
+# to the compiled dashboard/spa.js so the runtime fs.readFile finds them.
+RUN cp -r src/adapters/dashboard/public dist/adapters/dashboard/public
 
 # ─────────────────────────────────────────────────────────────────────
 # Stage 3 · runtime

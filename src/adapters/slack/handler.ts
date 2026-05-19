@@ -14,6 +14,7 @@
 import { Hono } from 'hono';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { verifySlackSignature } from './verify.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { postMessage, updateMessage, describeSenderError } from './send.js';
 import type { SlackEventCallback, SlackInbound } from './types.js';
 import { runAgentTurn } from '../../agent/agent-loop.js';
@@ -46,7 +47,13 @@ export function buildSlackRouter(): Hono {
     const timestamp = c.req.header('x-slack-request-timestamp');
     const signingSecret = process.env.SLACK_SIGNING_SECRET ?? '';
 
-    if (signingSecret && signingSecret !== 'REPLACE_ME') {
+    const sigKilled = await isKillSwitchActive('slack_signature_check_disabled');
+    if (sigKilled.active) {
+      logger.warn(
+        { reason: sigKilled.reason },
+        'slack_signature_check_disabled kill switch active; accepting unverified request',
+      );
+    } else if (signingSecret && signingSecret !== 'REPLACE_ME') {
       const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
       if (!v.ok) {
         logger.warn({ reason: v.reason }, 'slack signature rejected');
@@ -102,7 +109,13 @@ export function buildSlackRouter(): Hono {
     const signature = c.req.header('x-slack-signature');
     const timestamp = c.req.header('x-slack-request-timestamp');
     const signingSecret = process.env.SLACK_SIGNING_SECRET ?? '';
-    if (signingSecret && signingSecret !== 'REPLACE_ME') {
+    const cmdSigKilled = await isKillSwitchActive('slack_signature_check_disabled');
+    if (cmdSigKilled.active) {
+      logger.warn(
+        { reason: cmdSigKilled.reason },
+        'slack_signature_check_disabled kill switch active; accepting unverified slash command',
+      );
+    } else if (signingSecret && signingSecret !== 'REPLACE_ME') {
       const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
       if (!v.ok) return c.json({ error: 'unauthorized' }, 401);
     }

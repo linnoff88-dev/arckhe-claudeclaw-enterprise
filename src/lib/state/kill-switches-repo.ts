@@ -7,11 +7,19 @@
  * fail-closed would brick the entire bot on a transient DDB hiccup).
  *
  * Switches we honor today:
- *   bedrock_global   — block ALL Bedrock calls
- *   tool_use         — block tool dispatch (model can still chat)
- *   memory_writes    — block add_memory / memory ingest
- *   telegram_posting — block outbound Telegram sends
- *   slack_posting    — block outbound Slack sends
+ *   bedrock_global              — block ALL Bedrock calls
+ *   tool_use                    — block tool dispatch (model can still chat)
+ *   memory_writes               — block add_memory / memory ingest
+ *   telegram_posting            — block outbound Telegram sends
+ *   slack_posting               — block outbound Slack sends
+ *   audit_log_disabled          — drop audit log writes (DDB + S3)
+ *   cost_cap_per_day            — block Bedrock when today's spend exceeds CCE_DAILY_COST_CAP_USD
+ *   slack_signature_check_disabled — skip HMAC verification on /slack/* (break-glass only)
+ *   memory_ingest_disabled      — skip Haiku memory ingest on session eviction
+ *   tool_dispatch_disabled      — alias of tool_use kept for granular ops
+ *   guardrail_disabled          — bypass Bedrock guardrail attach
+ *   dashboard_read_disabled     — return 503 from /api/* GET endpoints
+ *   media_upload_disabled       — refuse Telegram media downloads
  */
 
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
@@ -26,7 +34,31 @@ export type KillSwitchName =
   | 'tool_use'
   | 'memory_writes'
   | 'telegram_posting'
-  | 'slack_posting';
+  | 'slack_posting'
+  | 'audit_log_disabled'
+  | 'cost_cap_per_day'
+  | 'slack_signature_check_disabled'
+  | 'memory_ingest_disabled'
+  | 'tool_dispatch_disabled'
+  | 'guardrail_disabled'
+  | 'dashboard_read_disabled'
+  | 'media_upload_disabled';
+
+export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
+  'bedrock_global',
+  'tool_use',
+  'memory_writes',
+  'telegram_posting',
+  'slack_posting',
+  'audit_log_disabled',
+  'cost_cap_per_day',
+  'slack_signature_check_disabled',
+  'memory_ingest_disabled',
+  'tool_dispatch_disabled',
+  'guardrail_disabled',
+  'dashboard_read_disabled',
+  'media_upload_disabled',
+];
 
 interface CacheEntry {
   active: boolean;

@@ -71,42 +71,5 @@ tools.register('list_agents', {
   },
 });
 
-// ── s3_vectors_search (stubbed) ─────────────────────────────────────
-// Real implementation lands when the ingest pipeline is wired. For
-// now the spec is exposed so the model knows about it, but the handler
-// returns a no-documents message.
-tools.register('s3_vectors_search', {
-  spec: {
-    toolSpec: {
-      name: 's3_vectors_search',
-      description:
-        'Semantic search across documents the user has uploaded. Returns the most-relevant passages. Use when the user asks about something specific they may have ingested earlier.',
-      inputSchema: {
-        json: {
-          type: 'object',
-          properties: {
-            query: {
-              type: 'string',
-              description: 'The natural-language query to search for.',
-            },
-            top_k: {
-              type: 'integer',
-              description: 'Maximum number of passages to return. Defaults to 5.',
-              minimum: 1,
-              maximum: 20,
-            },
-          },
-          required: ['query'],
-        },
-      },
-    },
-  },
-  invoke: async (args) => {
-    const query = args.query as string;
-    return {
-      text:
-        `No documents have been indexed yet (query: '${query.slice(0, 60)}'). ` +
-        'Once the ingest pipeline ships, uploaded PDFs, notes, and email threads will be searchable here.',
-    };
-  },
-});
+// s3_vectors_search is now implemented in src/lib/tools/vector-tools.ts,
+// which is side-effect imported from server.ts alongside this file.

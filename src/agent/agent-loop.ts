@@ -30,8 +30,9 @@ import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
 import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
 import { topMemoriesByImportance } from '../lib/state/memories-repo.js';
+import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
-import { recordUsage } from '../lib/usage/token-tracker.js';
+import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
 
 const TOOL_TURN_LIMIT = 5;
 const region = process.env.AWS_REGION ?? 'us-east-1';
@@ -65,9 +66,16 @@ export interface AgentTurnRequest {
 }
 
 export class KillSwitchActiveError extends Error {
-  constructor(public reason: string) {
-    super(`bedrock_global kill switch active: ${reason}`);
+  constructor(public reason: string, public switchName: string = 'bedrock_global') {
+    super(`${switchName} kill switch active: ${reason}`);
     this.name = 'KillSwitchActiveError';
+  }
+}
+
+export class CostCapExceededError extends Error {
+  constructor(public spendUsd: number, public capUsd: number) {
+    super(`daily cost cap exceeded: $${spendUsd.toFixed(4)} >= $${capUsd.toFixed(2)}`);
+    this.name = 'CostCapExceededError';
   }
 }
 
@@ -76,12 +84,31 @@ async function buildSystemPrompt(
   chatId: string,
   basePrompt: string,
 ): Promise<string> {
-  const memories = await topMemoriesByImportance(agentId, chatId, 10).catch(() => []);
-  if (memories.length === 0) return basePrompt;
-  const block = memories
-    .map((m) => `- ${m.content}`)
-    .join('\n');
-  return `${basePrompt}\n\n<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${block}\n</long_term_memory>`;
+  const [memories, inbox] = await Promise.all([
+    topMemoriesByImportance(agentId, chatId, 10).catch(() => []),
+    listInbox(agentId, 5, ['queued']).catch(() => []),
+  ]);
+  const sections: string[] = [basePrompt];
+  if (memories.length > 0) {
+    const block = memories.map((m) => `- ${m.content}`).join('\n');
+    sections.push(
+      `<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${block}\n</long_term_memory>`,
+    );
+  }
+  if (inbox.length > 0) {
+    const block = inbox
+      .map(
+        (t) =>
+          `- from ${t.fromAgent} (${t.intent}): ${t.messageText.slice(0, 240)}`,
+      )
+      .join('\n');
+    sections.push(
+      `<inbox>\nMessages from other agents queued for you. Consider whether any are relevant to the user's current request:\n${block}\n</inbox>`,
+    );
+    // Marking these delivered prevents re-injection on every turn.
+    void Promise.all(inbox.map((t) => markStatus(t, 'delivered').catch(() => {})));
+  }
+  return sections.join('\n\n');
 }
 
 export interface AgentTurnResponse {
@@ -153,12 +180,42 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       detail: { switch: 'bedrock_global', reason: killed.reason },
       result: 'blocked',
     });
-    throw new KillSwitchActiveError(killed.reason ?? 'no reason given');
+    throw new KillSwitchActiveError(killed.reason ?? 'no reason given', 'bedrock_global');
+  }
+
+  // Daily cost cap. Soft cap: enforced only when the kill switch is
+  // explicitly on AND the configured cap is exceeded. Tripped at the
+  // top of the turn so we never start a request we know we have to drop.
+  const costCap = await isKillSwitchActive('cost_cap_per_day');
+  if (costCap.active) {
+    const capUsd = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+    const spendUsd = await getDailyCostUsd();
+    if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+      void writeAudit({
+        action: 'kill_switch_blocked',
+        agentId: req.agentId,
+        chatId: req.chatId,
+        surface,
+        detail: { switch: 'cost_cap_per_day', spendUsd, capUsd },
+        result: 'blocked',
+      });
+      throw new CostCapExceededError(spendUsd, capUsd);
+    }
   }
 
   // Tool-use kill switch: bedrock still runs but no tools attached.
-  const toolsKilled = await isKillSwitchActive('tool_use');
-  const toolList: BedrockTool[] = toolsKilled.active ? [] : tools.listFor(req.agentId);
+  // tool_dispatch_disabled is the granular alias — either one disables tools.
+  const [toolsKilled, dispatchKilled] = await Promise.all([
+    isKillSwitchActive('tool_use'),
+    isKillSwitchActive('tool_dispatch_disabled'),
+  ]);
+  const toolList: BedrockTool[] =
+    toolsKilled.active || dispatchKilled.active ? [] : tools.listFor(req.agentId);
+
+  // Guardrail kill switch: skip attaching the configured guardrail.
+  const guardrailKilled = await isKillSwitchActive('guardrail_disabled');
+  const effectiveGuardrailId =
+    guardrailKilled.active ? undefined : guardrailId;
   const systemPromptWithMemories = await buildSystemPrompt(
     req.agentId,
     req.chatId,
@@ -199,8 +256,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       userContent,
       history: turnsToMessages(req.history),
       guardrail:
-        guardrailId && guardrailId !== 'REPLACE_ME'
-          ? { id: guardrailId, version: guardrailVersion }
+        effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
+          ? { id: effectiveGuardrailId, version: guardrailVersion }
           : undefined,
       tools: toolList.length > 0 ? toolList : undefined,
     },
@@ -301,10 +358,10 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         messages,
         inferenceConfig: { maxTokens: 1024, temperature: 0.7 },
         ...cachedTools,
-        ...(guardrailId && guardrailId !== 'REPLACE_ME'
+        ...(effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
           ? {
               guardrailConfig: {
-                guardrailIdentifier: guardrailId,
+                guardrailIdentifier: effectiveGuardrailId,
                 guardrailVersion,
               },
             }

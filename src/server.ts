@@ -15,11 +15,15 @@ import { type Env, isReadyForTraffic } from './config/env.js';
 import { buildTelegramRouter } from './adapters/telegram/handler.js';
 import { buildSlackRouter } from './adapters/slack/handler.js';
 import { buildDashboardRouter } from './adapters/dashboard/handler.js';
+import { buildDashboardSpaRouter } from './adapters/dashboard/spa.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
 import './lib/tools/builtin-tools.js';
 import './lib/tools/memory-tools.js';
+import './lib/tools/schedule-tools.js';
+import './lib/tools/agent-tools.js';
+import './lib/tools/vector-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();
@@ -32,6 +36,11 @@ export function buildApp(env: Env): Hono {
   app.route('/tg', buildTelegramRouter());
   app.route('/slack', buildSlackRouter());
   app.route('/api', buildDashboardRouter());
+  app.route('/dashboard', buildDashboardSpaRouter());
+  // Hono only matches the sub-router's '' path at /dashboard exactly;
+  // a trailing-slash request hits the parent. Redirect it back so both
+  // shapes serve the SPA shell.
+  app.get('/dashboard/', (c) => c.redirect('/dashboard', 301));
 
   app.get('/health', (c) =>
     c.json({

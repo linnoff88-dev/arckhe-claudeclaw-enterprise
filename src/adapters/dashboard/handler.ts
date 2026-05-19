@@ -24,6 +24,7 @@ import { listKnownAgents, loadAgent } from '../../lib/config/agent-loader.js';
 import {
   isKillSwitchActive,
   setKillSwitch,
+  ALL_KILL_SWITCHES,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
 import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
@@ -33,18 +34,21 @@ import {
   getSession,
 } from '../../lib/state/sessions-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
+import { ingestDocument, removeDocument } from '../../lib/vectors/ingest.js';
+import { listDocuments } from '../../lib/vectors/store.js';
+import {
+  listScheduledTasksForAgent,
+  cancelScheduledTask,
+} from '../../lib/state/scheduled-tasks-repo.js';
+import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
+import { recentHive } from '../../lib/state/hive-mind-repo.js';
+import { getDailyCostUsd } from '../../lib/usage/token-tracker.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 
-const KILL_SWITCH_NAMES: KillSwitchName[] = [
-  'bedrock_global',
-  'tool_use',
-  'memory_writes',
-  'telegram_posting',
-  'slack_posting',
-];
+const KILL_SWITCH_NAMES: readonly KillSwitchName[] = ALL_KILL_SWITCHES;
 
 function authorized(authHeader: string | undefined): boolean {
   const token = process.env.DASHBOARD_TOKEN;
@@ -65,6 +69,18 @@ export function buildDashboardRouter(): Hono {
   router.use('*', async (c, next) => {
     if (!authorized(c.req.header('authorization'))) {
       return c.json({ error: 'unauthorized' }, 401);
+    }
+    // dashboard_read_disabled: gate read endpoints only, leave POST
+    // (which includes the kill-switch toggle itself) reachable so we can
+    // turn the switch off again.
+    if (c.req.method === 'GET') {
+      const blocked = await isKillSwitchActive('dashboard_read_disabled');
+      if (blocked.active) {
+        return c.json(
+          { error: 'dashboard_read_disabled', reason: blocked.reason },
+          503,
+        );
+      }
     }
     await next();
   });
@@ -245,6 +261,79 @@ export function buildDashboardRouter(): Hono {
     return c.json({ agentId, chatId, memories: rows });
   });
 
+  router.get('/cost-today', async (c) => {
+    const usd = await getDailyCostUsd();
+    return c.json({
+      day: new Date().toISOString().slice(0, 10),
+      costUsd: usd,
+    });
+  });
+
+  router.get('/vectors', async (c) => {
+    const scope = c.req.query('scope') ?? 'default';
+    const docs = await listDocuments(scope);
+    return c.json({ scope, count: docs.length, docs });
+  });
+
+  router.post('/ingest', async (c) => {
+    const body = await c.req
+      .json<{
+        content: string;
+        docId?: string;
+        docTitle?: string;
+        source?: string;
+        scope?: string;
+        format?: 'text' | 'markdown' | 'html';
+        tags?: string[];
+      }>()
+      .catch(() => null);
+    if (!body || !body.content) {
+      return c.json({ error: 'missing_content' }, 400);
+    }
+    const result = await ingestDocument({
+      content: body.content,
+      ...(body.docId ? { docId: body.docId } : {}),
+      ...(body.docTitle ? { docTitle: body.docTitle } : {}),
+      ...(body.source ? { source: body.source } : {}),
+      ...(body.scope ? { scope: body.scope } : {}),
+      ...(body.format ? { format: body.format } : {}),
+      ...(body.tags ? { tags: body.tags } : {}),
+    });
+    return c.json(result);
+  });
+
+  router.delete('/vectors/:scope/:docId', async (c) => {
+    const scope = c.req.param('scope');
+    const docId = c.req.param('docId');
+    await removeDocument(scope, docId);
+    return c.json({ ok: true, scope, docId });
+  });
+
+  router.get('/scheduled', async (c) => {
+    const agentId = c.req.query('agentId') ?? 'main';
+    const tasks = await listScheduledTasksForAgent(agentId, 200);
+    return c.json({ agentId, count: tasks.length, tasks });
+  });
+
+  router.delete('/scheduled/:agentId/:taskId', async (c) => {
+    const agentId = c.req.param('agentId');
+    const taskId = c.req.param('taskId');
+    const ok = await cancelScheduledTask(agentId, taskId);
+    return c.json({ ok, agentId, taskId });
+  });
+
+  router.get('/inbox', async (c) => {
+    const agentId = c.req.query('agentId') ?? 'main';
+    const rows = await listInbox(agentId, 50, ['queued', 'delivered']);
+    return c.json({ agentId, count: rows.length, inbox: rows });
+  });
+
+  router.get('/hive', async (c) => {
+    const limit = Math.max(1, Math.min(100, Number(c.req.query('limit') ?? 25)));
+    const notes = await recentHive(limit);
+    return c.json({ count: notes.length, notes });
+  });
+
   router.post('/kill-switches', async (c) => {
     const body = await c.req.json<{
       name: KillSwitchName;
@@ -252,7 +341,10 @@ export function buildDashboardRouter(): Hono {
       reason?: string;
     }>();
     if (!KILL_SWITCH_NAMES.includes(body.name)) {
-      return c.json({ error: 'unknown_switch', valid: KILL_SWITCH_NAMES }, 400);
+      return c.json(
+        { error: 'unknown_switch', valid: [...KILL_SWITCH_NAMES] },
+        400,
+      );
     }
     await setKillSwitch(
       body.name,

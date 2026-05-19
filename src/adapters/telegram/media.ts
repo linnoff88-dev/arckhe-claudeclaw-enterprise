@@ -20,6 +20,8 @@ import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import type { IncomingAttachment } from './types.js';
 import { getBotToken } from './send.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
+import { transcribeAudio, type TranscribeMimeType } from '../../lib/transcribe/transcriber.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const RAW_BUCKET = process.env.RAW_BUCKET ?? '';
@@ -46,6 +48,8 @@ export interface MediaProcessed {
   docFormat?: DocFormat;
   kind: IncomingAttachment['kind'];
   ackText: string;
+  /** Transcribed text when voice/audio went through Transcribe. */
+  transcript?: string;
 }
 
 interface TgFileResp {
@@ -59,6 +63,21 @@ export async function downloadAndStore(
   chatId: string,
   attachment: IncomingAttachment,
 ): Promise<MediaProcessed | null> {
+  const killed = await isKillSwitchActive('media_upload_disabled');
+  if (killed.active) {
+    logger.warn(
+      { botAgentId, chatId, reason: killed.reason },
+      'media_upload_disabled kill switch active; refusing download',
+    );
+    return {
+      s3Url: '',
+      s3Key: '',
+      bytes: 0,
+      kind: attachment.kind,
+      ackText:
+        'Media uploads are temporarily disabled. Type your question and I\'ll answer.',
+    };
+  }
   const token = getBotToken(botAgentId);
   if (!token) {
     logger.warn({ botAgentId }, 'no token for media download');
@@ -128,7 +147,57 @@ export async function downloadAndStore(
   const base64 =
     inline && (imageFormat || docFormat === 'pdf') ? bytes.toString('base64') : undefined;
 
-  const ackText = buildAck(attachment.kind, safeName, bytes.length, !!base64);
+  // 4b. Voice / audio: try Amazon Transcribe so the model actually sees
+  // what the user said. We only attempt this when the file is in S3
+  // (Transcribe ingests via S3 URI) and the format is on our allowlist.
+  let transcript: string | undefined;
+  if (
+    (attachment.kind === 'voice' || attachment.kind === 'audio') &&
+    s3Url.startsWith('s3://') &&
+    bytes.length <= MAX_INLINE_BYTES &&
+    process.env.CCE_TRANSCRIBE_DISABLED !== '1'
+  ) {
+    try {
+      const mime =
+        attachment.mimeType ??
+        (attachment.kind === 'voice' ? 'audio/ogg' : 'audio/mpeg');
+      const result = await transcribeAudio({
+        s3Uri: s3Url,
+        mimeType: mime as TranscribeMimeType,
+        jobNameSuffix: `${botAgentId}-${chatId}`,
+      });
+      if (result.transcript) {
+        transcript = result.transcript;
+        logger.info(
+          {
+            botAgentId,
+            chatId,
+            jobName: result.jobName,
+            language: result.languageCode,
+            length: transcript.length,
+          },
+          'voice transcribed',
+        );
+      }
+    } catch (err) {
+      logger.warn(
+        {
+          botAgentId,
+          chatId,
+          errMessage: err instanceof Error ? err.message : String(err),
+        },
+        'transcribe failed; falling back to ack',
+      );
+    }
+  }
+
+  const ackText = buildAck(
+    attachment.kind,
+    safeName,
+    bytes.length,
+    !!base64,
+    !!transcript,
+  );
   void writeAudit({
     action: 'media_upload',
     agentId: botAgentId,
@@ -163,6 +232,7 @@ export async function downloadAndStore(
     docFormat,
     kind: attachment.kind,
     ackText,
+    transcript,
   };
 }
 
@@ -171,6 +241,7 @@ function buildAck(
   fileName: string,
   bytes: number,
   willAnalyze: boolean,
+  hasTranscript: boolean,
 ): string {
   const kb = Math.round(bytes / 1024);
   if (kind === 'photo') {
@@ -181,11 +252,11 @@ function buildAck(
       ? ''
       : `got the file ${fileName} (${kb} KB), stored. PDF analysis only for files under 20MB.`;
   }
-  if (kind === 'voice') {
-    return `got the voice note (${kb} KB), stored. Voice transcription isn't wired up yet — type out the question and I'll answer.`;
-  }
-  if (kind === 'audio') {
-    return `got the audio file (${kb} KB), stored.`;
+  if (kind === 'voice' || kind === 'audio') {
+    // When we got a transcript the caller flows it into the agent loop;
+    // returning '' lets the handler swallow the ack and respond normally.
+    if (hasTranscript) return '';
+    return `got the ${kind} note (${kb} KB), stored. Couldn't transcribe it just now — type out the question and I'll answer.`;
   }
   return `got the attachment, stored.`;
 }

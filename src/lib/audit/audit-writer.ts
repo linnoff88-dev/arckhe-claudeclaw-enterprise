@@ -13,6 +13,7 @@ import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
+import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 
 const TABLE = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 const BUCKET = process.env.AUDIT_LOCK_BUCKET ?? '';
@@ -48,6 +49,19 @@ export interface AuditEvent {
 }
 
 export async function writeAudit(event: AuditEvent): Promise<void> {
+  // Break-glass: dropping audit writes is itself an auditable action, so
+  // we record the disable to stdout but skip the durable write.
+  const killed = await isKillSwitchActive('audit_log_disabled').catch(() => ({
+    active: false,
+  }));
+  if (killed.active) {
+    logger.warn(
+      { action: event.action, agentId: event.agentId },
+      'audit_log_disabled kill switch active; dropping audit write',
+    );
+    return;
+  }
+
   const id = randomUUID();
   const ts = new Date().toISOString();
   const day = ts.slice(0, 10);

@@ -1,0 +1,567 @@
+// Mission Control SPA. No build step. ESM module loaded directly by the browser.
+// Hits the /api/* JSON endpoints with the dashboard token from sessionStorage.
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const state = {
+  token: sessionStorage.getItem('claudeclaw_token') || '',
+  view: 'overview',
+  data: {},
+  agents: [],
+};
+
+const VIEWS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'chat', label: 'Chat' },
+  { id: 'sessions', label: 'Sessions' },
+  { id: 'usage', label: 'Usage' },
+  { id: 'memories', label: 'Memories' },
+  { id: 'hive', label: 'Hive' },
+  { id: 'scheduled', label: 'Scheduled' },
+  { id: 'vectors', label: 'Vectors' },
+  { id: 'audit', label: 'Audit' },
+  { id: 'killSwitches', label: 'Kill switches' },
+];
+
+async function api(path, opts = {}) {
+  const headers = Object.assign(
+    { 'Authorization': `Bearer ${state.token}` },
+    opts.body ? { 'Content-Type': 'application/json' } : {},
+    opts.headers || {},
+  );
+  const resp = await fetch(`/api${path}`, Object.assign({}, opts, { headers }));
+  if (resp.status === 401) {
+    sessionStorage.removeItem('claudeclaw_token');
+    state.token = '';
+    render();
+    throw new Error('unauthorized');
+  }
+  const body = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`${resp.status}: ${body}`);
+  }
+  return body ? JSON.parse(body) : null;
+}
+
+function toast(msg, kind = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind === 'error' ? 'error' : ''}`;
+  el.textContent = msg;
+  $('#toast-root').appendChild(el);
+  setTimeout(() => el.remove(), 4500);
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderAuthShell() {
+  $('#app').innerHTML = `
+    <div class="auth-shell">
+      <h2>Mission Control</h2>
+      <p class="muted small">Paste your <kbd>DASHBOARD_TOKEN</kbd>. Recoverable with
+      <code>aws secretsmanager get-secret-value --secret-id /claudeclaw/dashboard</code>.</p>
+      <div class="stack">
+        <input type="password" id="token-input" placeholder="token..." />
+        <button class="action" id="login">Sign in</button>
+      </div>
+    </div>
+  `;
+  $('#login').addEventListener('click', () => {
+    const t = $('#token-input').value.trim();
+    if (!t) return toast('token required', 'error');
+    sessionStorage.setItem('claudeclaw_token', t);
+    state.token = t;
+    render();
+  });
+  $('#token-input').focus();
+  $('#token-input').addEventListener('keyup', (e) => {
+    if (e.key === 'Enter') $('#login').click();
+  });
+}
+
+function renderHeader() {
+  return `
+    <header>
+      <div>
+        <h1>ClaudeClaw Mission Control <span class="tag">v1</span></h1>
+      </div>
+      <nav>
+        ${VIEWS.map(
+          (v) =>
+            `<button data-view="${v.id}" class="${
+              v.id === state.view ? 'active' : ''
+            }">${v.label}</button>`,
+        ).join('')}
+        <button class="action danger" id="signout" title="Forget token">Sign out</button>
+      </nav>
+    </header>
+  `;
+}
+
+function shell(body) {
+  $('#app').innerHTML = `${renderHeader()}<main id="main">${body}</main>`;
+  $$('nav button[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.view = btn.dataset.view;
+      render();
+    });
+  });
+  $('#signout')?.addEventListener('click', () => {
+    sessionStorage.removeItem('claudeclaw_token');
+    state.token = '';
+    render();
+  });
+}
+
+// ── Views ────────────────────────────────────────────────────────────
+async function renderOverview() {
+  shell(`<h2>Overview</h2><div class="grid" id="cards">loading...</div>
+    <h3>Today's spend by agent</h3><div id="spend-rows" class="card">loading...</div>`);
+  const [agents, cost, switches, sessions] = await Promise.all([
+    api('/agents'),
+    api('/cost-today'),
+    api('/kill-switches'),
+    api('/sessions'),
+  ]);
+  const activeSwitches = switches.switches.filter((s) => s.active);
+  $('#cards').innerHTML = `
+    ${cardHtml('Today spend', `$${Number(cost.costUsd).toFixed(4)}`, 'big')}
+    ${cardHtml('Agents', String(agents.agents.length))}
+    ${cardHtml('Sessions tracked', String(sessions.sessions.length))}
+    ${cardHtml(
+      'Active kill switches',
+      String(activeSwitches.length),
+      activeSwitches.length > 0 ? 'big' : '',
+    )}
+  `;
+  const agentList = agents.agents.map((a) => a.id);
+  const rows = await Promise.all(
+    agentList.map(async (id) => {
+      try {
+        const u = await api(`/usage?days=1&agentId=${encodeURIComponent(id)}`);
+        return `<tr><td class="mono">${escapeHtml(id)}</td>
+          <td>$${u.totals.costUsd.toFixed(4)}</td>
+          <td>${u.totals.calls}</td>
+          <td>${u.totals.inputTokens.toLocaleString()} in</td>
+          <td>${u.totals.outputTokens.toLocaleString()} out</td></tr>`;
+      } catch (err) {
+        return `<tr><td class="mono">${escapeHtml(id)}</td><td colspan="4" class="muted">${escapeHtml(err.message)}</td></tr>`;
+      }
+    }),
+  );
+  $('#spend-rows').innerHTML = `
+    <table><thead><tr><th>Agent</th><th>Spend</th><th>Calls</th><th>In</th><th>Out</th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table>`;
+}
+
+function cardHtml(label, value, valueClass = '') {
+  return `<div class="card"><div class="label">${escapeHtml(label)}</div><div class="value ${valueClass}">${escapeHtml(value)}</div></div>`;
+}
+
+async function renderAgents() {
+  shell(`<h2>Agents</h2><div id="agents">loading...</div>`);
+  const data = await api('/agents');
+  state.agents = data.agents.map((a) => a.id);
+  $('#agents').innerHTML = `
+    <div class="grid">
+      ${data.agents
+        .map(
+          (a) => `
+        <div class="card">
+          <div class="label">${escapeHtml(a.id)}</div>
+          <div class="value">${escapeHtml(a.displayName || a.id)}</div>
+          <div class="small muted">model: ${escapeHtml(a.model || 'default')}</div>
+          <div class="small">${escapeHtml(a.systemPromptPreview)}…</div>
+        </div>
+      `,
+        )
+        .join('')}
+    </div>`;
+}
+
+async function renderSessions() {
+  shell(`<h2>Sessions</h2><div id="sessions">loading...</div>`);
+  const data = await api('/sessions');
+  $('#sessions').innerHTML = data.sessions.length === 0
+    ? `<div class="muted">No sessions yet.</div>`
+    : `<table><thead><tr><th>Agent</th><th>Chat</th><th>Updated</th><th>Model</th></tr></thead>
+      <tbody>${data.sessions
+        .map(
+          (s) => `
+          <tr>
+            <td class="mono">${escapeHtml(s.agentId)}</td>
+            <td class="mono">${escapeHtml(s.chatId)}</td>
+            <td>${s.updatedAt ? new Date(s.updatedAt * 1000).toISOString().slice(0, 19).replace('T', ' ') : ''}</td>
+            <td class="mono">${escapeHtml(s.modelOverride || '')}</td>
+          </tr>`,
+        )
+        .join('')}</tbody></table>`;
+}
+
+async function renderUsage() {
+  shell(`<h2>Usage</h2>
+    <div class="row" style="max-width: 400px; margin-bottom: 16px;">
+      <input id="usage-agent" placeholder="agent id (default: main)" value="main" />
+      <input id="usage-days" type="number" min="1" max="30" value="7" />
+      <button class="action" id="usage-reload">Reload</button>
+    </div>
+    <div id="usage">loading...</div>`);
+  const reload = async () => {
+    const agent = $('#usage-agent').value.trim() || 'main';
+    const days = Math.max(1, Math.min(30, Number($('#usage-days').value) || 7));
+    const data = await api(`/usage?agentId=${encodeURIComponent(agent)}&days=${days}`);
+    $('#usage').innerHTML = `
+      <div class="grid">
+        ${cardHtml('Calls', String(data.totals.calls))}
+        ${cardHtml('Spend USD', `$${data.totals.costUsd.toFixed(4)}`, 'big')}
+        ${cardHtml('Input tokens', data.totals.inputTokens.toLocaleString())}
+        ${cardHtml('Output tokens', data.totals.outputTokens.toLocaleString())}
+        ${cardHtml('Cache read', data.totals.cacheReadInputTokens.toLocaleString())}
+        ${cardHtml('Cache write', data.totals.cacheWriteInputTokens.toLocaleString())}
+      </div>
+      <h3>Recent rows</h3>
+      <table><thead><tr><th>Time</th><th>Model</th><th>Chat</th><th>In</th><th>Out</th><th>$</th><th>ms</th></tr></thead>
+        <tbody>${data.rows
+          .slice(0, 50)
+          .map(
+            (r) => `
+          <tr>
+            <td class="mono">${escapeHtml(String(r.ts).slice(11, 19))}</td>
+            <td class="mono">${escapeHtml(String(r.modelId || '').split('.').pop())}</td>
+            <td class="mono">${escapeHtml(String(r.chatId || ''))}</td>
+            <td>${r.inputTokens}</td>
+            <td>${r.outputTokens}</td>
+            <td>$${Number(r.costUsd || 0).toFixed(4)}</td>
+            <td>${r.latencyMs || ''}</td>
+          </tr>`,
+          )
+          .join('')}</tbody></table>`;
+  };
+  $('#usage-reload').addEventListener('click', reload);
+  await reload();
+}
+
+async function renderMemories() {
+  shell(`<h2>Memories</h2>
+    <div class="row" style="max-width: 500px; margin-bottom: 16px;">
+      <input id="mem-agent" placeholder="agent id" value="main" />
+      <input id="mem-chat" placeholder="chat id" class="grow" />
+      <button class="action" id="mem-reload">Load</button>
+    </div>
+    <div id="memories" class="muted">enter a chat id to load.</div>`);
+  $('#mem-reload').addEventListener('click', async () => {
+    const agentId = $('#mem-agent').value.trim() || 'main';
+    const chatId = $('#mem-chat').value.trim();
+    if (!chatId) return toast('chatId required', 'error');
+    const data = await api(`/memories?agentId=${encodeURIComponent(agentId)}&chatId=${encodeURIComponent(chatId)}`);
+    if (data.memories.length === 0) {
+      $('#memories').innerHTML = `<div class="muted">No memories for this chat.</div>`;
+      return;
+    }
+    $('#memories').innerHTML = `
+      <table><thead><tr><th>Importance</th><th>Tags</th><th>Content</th><th>Created</th></tr></thead>
+        <tbody>${data.memories
+          .map(
+            (m) => `
+            <tr>
+              <td>${m.importance}</td>
+              <td class="mono">${escapeHtml((m.tags || []).join(', '))}</td>
+              <td>${escapeHtml(m.content)}</td>
+              <td class="mono">${escapeHtml(String(m.createdAt).slice(0, 19))}</td>
+            </tr>`,
+          )
+          .join('')}</tbody></table>`;
+  });
+}
+
+async function renderHive() {
+  shell(`<h2>Hive Mind</h2><div id="hive">loading...</div>`);
+  const data = await api('/hive?limit=50');
+  if (data.notes.length === 0) {
+    $('#hive').innerHTML = `<div class="muted">No hive notes yet.</div>`;
+    return;
+  }
+  $('#hive').innerHTML = `<table><thead><tr><th>Time</th><th>Agent</th><th>Topic</th><th>Imp</th><th>Note</th></tr></thead>
+    <tbody>${data.notes
+      .map(
+        (n) => `
+        <tr>
+          <td class="mono">${escapeHtml(String(n.createdAt).slice(0, 19))}</td>
+          <td class="mono">${escapeHtml(n.authorAgentId)}</td>
+          <td class="mono">${escapeHtml(n.topic || '')}</td>
+          <td>${n.importance}</td>
+          <td>${escapeHtml(n.content)}</td>
+        </tr>`,
+      )
+      .join('')}</tbody></table>`;
+}
+
+async function renderScheduled() {
+  shell(`<h2>Scheduled tasks</h2>
+    <div class="row" style="max-width: 500px; margin-bottom: 16px;">
+      <input id="sched-agent" value="main" />
+      <button class="action" id="sched-reload">Load</button>
+    </div>
+    <div id="sched">loading...</div>`);
+  const reload = async () => {
+    const agent = $('#sched-agent').value.trim() || 'main';
+    const data = await api(`/scheduled?agentId=${encodeURIComponent(agent)}`);
+    if (data.tasks.length === 0) {
+      $('#sched').innerHTML = `<div class="muted">No scheduled tasks.</div>`;
+      return;
+    }
+    $('#sched').innerHTML = `<table><thead><tr><th>Status</th><th>Next run</th><th>Recur</th><th>Chat</th><th>Prompt</th><th></th></tr></thead>
+      <tbody>${data.tasks
+        .map((t) => {
+          const next = new Date(t.nextRunAt * 1000).toISOString().slice(0, 19);
+          return `
+            <tr data-id="${escapeHtml(t.id)}">
+              <td><span class="pill ${escapeHtml(t.status)}">${escapeHtml(t.status)}</span></td>
+              <td class="mono">${escapeHtml(next)}</td>
+              <td class="mono">${t.intervalSec ? `${t.intervalSec}s` : 'one-shot'}</td>
+              <td class="mono">${escapeHtml(t.chatId)}</td>
+              <td>${escapeHtml(t.promptText.slice(0, 100))}</td>
+              <td class="right">${
+                t.status === 'active'
+                  ? `<button class="action danger" data-cancel="${escapeHtml(t.id)}">Cancel</button>`
+                  : ''
+              }</td>
+            </tr>`;
+        })
+        .join('')}</tbody></table>`;
+    $$('button[data-cancel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const agent = $('#sched-agent').value.trim() || 'main';
+        const id = btn.dataset.cancel;
+        try {
+          await api(`/scheduled/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          toast(`Cancelled ${id.slice(0, 8)}`);
+          await reload();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  };
+  $('#sched-reload').addEventListener('click', reload);
+  await reload();
+}
+
+async function renderVectors() {
+  shell(`<h2>Vectors</h2>
+    <div class="row" style="max-width: 400px; margin-bottom: 16px;">
+      <input id="vec-scope" placeholder="scope" value="default" />
+      <button class="action" id="vec-reload">List docs</button>
+    </div>
+    <div id="vec-list" class="muted">load to view.</div>
+    <h3>Ingest a document</h3>
+    <div class="stack" style="max-width: 700px;">
+      <div class="row">
+        <input id="ing-title" placeholder="doc title" class="grow" />
+        <input id="ing-source" placeholder="source (URL, filename)" />
+      </div>
+      <div class="row">
+        <input id="ing-scope" placeholder="scope" value="default" />
+        <select id="ing-format" style="background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px;">
+          <option value="text">text</option>
+          <option value="markdown">markdown</option>
+          <option value="html">html</option>
+        </select>
+      </div>
+      <textarea id="ing-content" placeholder="paste content here..."></textarea>
+      <div class="right"><button class="action" id="ing-go">Ingest</button></div>
+    </div>`);
+  const reload = async () => {
+    const scope = $('#vec-scope').value.trim() || 'default';
+    const data = await api(`/vectors?scope=${encodeURIComponent(scope)}`);
+    if (data.docs.length === 0) {
+      $('#vec-list').innerHTML = `<div class="muted">No docs in scope.</div>`;
+      return;
+    }
+    $('#vec-list').innerHTML = `
+      <table><thead><tr><th>Doc id</th><th></th></tr></thead>
+        <tbody>${data.docs
+          .map(
+            (d) => `<tr><td class="mono">${escapeHtml(d)}</td>
+              <td class="right"><button class="action danger" data-del-scope="${escapeHtml(scope)}" data-del-doc="${escapeHtml(d)}">Delete</button></td></tr>`,
+          )
+          .join('')}</tbody></table>`;
+    $$('button[data-del-doc]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const scope = btn.dataset.delScope;
+        const doc = btn.dataset.delDoc;
+        try {
+          await api(`/vectors/${encodeURIComponent(scope)}/${encodeURIComponent(doc)}`, {
+            method: 'DELETE',
+          });
+          toast(`Deleted ${doc}`);
+          await reload();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  };
+  $('#vec-reload').addEventListener('click', reload);
+  $('#ing-go').addEventListener('click', async () => {
+    const content = $('#ing-content').value;
+    if (!content.trim()) return toast('content required', 'error');
+    const payload = {
+      content,
+      docTitle: $('#ing-title').value.trim() || undefined,
+      source: $('#ing-source').value.trim() || undefined,
+      scope: $('#ing-scope').value.trim() || undefined,
+      format: $('#ing-format').value,
+    };
+    try {
+      const res = await api('/ingest', { method: 'POST', body: JSON.stringify(payload) });
+      toast(`Ingested ${res.chunks} chunks as ${res.docId}`);
+      $('#ing-content').value = '';
+      $('#vec-scope').value = res.scope;
+      await reload();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function renderAudit() {
+  shell(`<h2>Audit log</h2><div id="audit">loading...</div>`);
+  const data = await api('/audit?days=1');
+  if (data.rows.length === 0) {
+    $('#audit').innerHTML = `<div class="muted">No audit events today.</div>`;
+    return;
+  }
+  $('#audit').innerHTML = `<table><thead><tr><th>Time</th><th>Action</th><th>Agent</th><th>Surface</th><th>Result</th><th>Detail</th></tr></thead>
+    <tbody>${data.rows
+      .map(
+        (r) => `
+        <tr>
+          <td class="mono">${escapeHtml(String(r.ts || '').slice(11, 19))}</td>
+          <td class="mono">${escapeHtml(r.action || '')}</td>
+          <td class="mono">${escapeHtml(r.agentId || '')}</td>
+          <td class="mono">${escapeHtml(r.surface || '')}</td>
+          <td>${escapeHtml(r.result || '')}</td>
+          <td class="mono">${escapeHtml(JSON.stringify(r.detail || {}).slice(0, 160))}</td>
+        </tr>`,
+      )
+      .join('')}</tbody></table>`;
+}
+
+async function renderKillSwitches() {
+  shell(`<h2>Kill switches</h2><div id="ks">loading...</div>`);
+  const reload = async () => {
+    const data = await api('/kill-switches');
+    $('#ks').innerHTML = `<table><thead><tr><th>Name</th><th>State</th><th>Reason</th><th></th></tr></thead>
+      <tbody>${data.switches
+        .map(
+          (s) => `
+          <tr>
+            <td class="mono">${escapeHtml(s.name)}</td>
+            <td><span class="pill ${s.active ? 'active' : 'inactive'}">${s.active ? 'TRIPPED' : 'normal'}</span></td>
+            <td class="mono">${escapeHtml(s.reason || '')}</td>
+            <td class="right"><button class="action ${s.active ? '' : 'danger'}" data-switch="${escapeHtml(s.name)}" data-toggle="${s.active ? 'off' : 'on'}">${s.active ? 'Disarm' : 'TRIP'}</button></td>
+          </tr>`,
+        )
+        .join('')}</tbody></table>`;
+    $$('button[data-switch]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.switch;
+        const toggleOn = btn.dataset.toggle === 'on';
+        const reason = prompt(`Reason for ${toggleOn ? 'tripping' : 'disarming'} ${name}?`, 'manual via UI');
+        if (reason === null) return;
+        try {
+          await api('/kill-switches', {
+            method: 'POST',
+            body: JSON.stringify({ name, active: toggleOn, reason }),
+          });
+          toast(`${name} ${toggleOn ? 'TRIPPED' : 'disarmed'}`);
+          await reload();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  };
+  await reload();
+}
+
+async function renderChat() {
+  shell(`<h2>Chat</h2>
+    <div class="row" style="max-width: 600px; margin-bottom: 16px;">
+      <input id="chat-agent" value="main" />
+      <input id="chat-id" placeholder="chat id (default: dashboard:<ts>)" class="grow" />
+    </div>
+    <div class="chat-log" id="chat-log"></div>
+    <div class="row" style="margin-top: 12px;">
+      <input id="chat-input" placeholder="type a message and press Enter..." class="grow" />
+      <button class="action" id="chat-send">Send</button>
+    </div>`);
+  let chatId = `dashboard:${Date.now()}`;
+  $('#chat-id').value = chatId;
+  const log = $('#chat-log');
+  const send = async () => {
+    const text = $('#chat-input').value.trim();
+    if (!text) return;
+    const agent = $('#chat-agent').value.trim() || 'main';
+    chatId = $('#chat-id').value.trim() || chatId;
+    $('#chat-input').value = '';
+    log.innerHTML += `<div class="user">> ${escapeHtml(text)}</div>`;
+    log.scrollTop = log.scrollHeight;
+    try {
+      const res = await api('/test-turn', {
+        method: 'POST',
+        body: JSON.stringify({ agentId: agent, chatId, text }),
+      });
+      const reply = res.text || res.reply || JSON.stringify(res);
+      log.innerHTML += `<div class="assistant">${escapeHtml(reply)}</div>`;
+      log.scrollTop = log.scrollHeight;
+    } catch (err) {
+      log.innerHTML += `<div class="assistant" style="color: var(--danger)">${escapeHtml(err.message)}</div>`;
+    }
+  };
+  $('#chat-send').addEventListener('click', send);
+  $('#chat-input').addEventListener('keyup', (e) => {
+    if (e.key === 'Enter') send();
+  });
+  $('#chat-input').focus();
+}
+
+async function render() {
+  if (!state.token) {
+    renderAuthShell();
+    return;
+  }
+  try {
+    const renderers = {
+      overview: renderOverview,
+      agents: renderAgents,
+      sessions: renderSessions,
+      usage: renderUsage,
+      memories: renderMemories,
+      hive: renderHive,
+      scheduled: renderScheduled,
+      vectors: renderVectors,
+      audit: renderAudit,
+      killSwitches: renderKillSwitches,
+      chat: renderChat,
+    };
+    const fn = renderers[state.view] || renderOverview;
+    await fn();
+  } catch (err) {
+    console.error(err);
+    toast(err.message, 'error');
+  }
+}
+
+render();

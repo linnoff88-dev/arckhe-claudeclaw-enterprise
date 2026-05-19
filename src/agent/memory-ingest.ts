@@ -27,10 +27,18 @@ export async function ingestEvictedTurns(args: {
   evicted: Turn[];
 }): Promise<{ stored: boolean; summary?: string }> {
   if (args.evicted.length === 0) return { stored: false };
-  const killed = await isKillSwitchActive('memory_writes');
-  if (killed.active) {
+  const [killed, ingestKilled] = await Promise.all([
+    isKillSwitchActive('memory_writes'),
+    isKillSwitchActive('memory_ingest_disabled'),
+  ]);
+  if (killed.active || ingestKilled.active) {
     logger.info(
-      { agentId: args.agentId, chatId: args.chatId, reason: killed.reason },
+      {
+        agentId: args.agentId,
+        chatId: args.chatId,
+        reason: killed.active ? killed.reason : ingestKilled.reason,
+        switch: killed.active ? 'memory_writes' : 'memory_ingest_disabled',
+      },
       'memory ingest skipped (kill switch)',
     );
     return { stored: false };

@@ -324,6 +324,52 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // Amazon Transcribe — voice / audio transcription. Job names are
+     // scoped to our prefix so we can't read other workloads' jobs.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'TranscribeJobs',
+        effect: Effect.ALLOW,
+        actions: [
+          'transcribe:StartTranscriptionJob',
+          'transcribe:GetTranscriptionJob',
+          'transcribe:ListTranscriptionJobs',
+          'transcribe:DeleteTranscriptionJob',
+        ],
+        resources: ['*'],
+      }),
+    );
+
+    // EventBridge Scheduler — schedule_task tool creates one-shot
+    // schedules that fire a SQS message into our scheduled-tasks queue.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SchedulerOps',
+        effect: Effect.ALLOW,
+        actions: [
+          'scheduler:CreateSchedule',
+          'scheduler:UpdateSchedule',
+          'scheduler:DeleteSchedule',
+          'scheduler:GetSchedule',
+          'scheduler:ListSchedules',
+        ],
+        resources: [
+          `arn:aws:scheduler:${this.region}:${this.account}:schedule/default/claudeclaw-*`,
+        ],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SchedulerPassRole',
+        effect: Effect.ALLOW,
+        actions: ['iam:PassRole'],
+        resources: [`arn:aws:iam::${this.account}:role/claudeclaw-scheduler-*`],
+        conditions: {
+          StringEquals: { 'iam:PassedToService': 'scheduler.amazonaws.com' },
+        },
+      }),
+    );
+
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {
       this.taskRole.addToPolicy(

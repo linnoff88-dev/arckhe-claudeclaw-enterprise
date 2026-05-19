@@ -134,12 +134,19 @@ async function handleMessage(
       return;
     }
     if (media.ackText) {
-      // Non-analyzable media (voice, large doc) — ack + stop. The model
-      // never sees it.
+      // Non-analyzable media (large doc, transcribe failure) — ack + stop.
       await sendMessage(botAgentId, chatId, media.ackText, {
         replyToMessageId: replyTo,
       });
       return;
+    }
+    // Voice / audio with transcript: feed the transcript text into the
+    // agent loop as if the user had typed it. The transcript replaces
+    // any caption — most voice notes don't have one anyway.
+    if (media.transcript) {
+      userText = userText
+        ? `${userText}\n\n[transcribed audio] ${media.transcript}`
+        : media.transcript;
     }
     // Analyzable media — feed into the agent loop as an inline block.
     if (media.imageFormat && media.base64) {

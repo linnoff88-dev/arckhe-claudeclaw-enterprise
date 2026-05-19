@@ -37,6 +37,17 @@ const envSchema = z.object({
   RAW_BUCKET: z.string().optional(),
   CURATED_BUCKET: z.string().optional(),
   VECTORS_STAGING_BUCKET: z.string().optional(),
+  /** Alias used by src/lib/vectors/store.ts. Falls back to staging if unset. */
+  VECTORS_BUCKET: z.string().optional(),
+  AUDIT_LOCK_BUCKET: z.string().optional(),
+
+  // ── Cost cap + feature flags ────────────────────────────────────
+  CCE_DAILY_COST_CAP_USD: z.string().optional(),
+  CCE_SCHEDULER_TICK_SEC: z.string().optional(),
+  CCE_SCHEDULER_DISABLED: z.string().optional(),
+  CCE_TRANSCRIBE_DISABLED: z.string().optional(),
+  CCE_PROMPT_CACHE: z.string().optional(),
+  CCE_SHOW_FOOTER: z.string().optional(),
 
   TABLE_SESSIONS: z.string().optional(),
   TABLE_HIVE_MIND: z.string().optional(),

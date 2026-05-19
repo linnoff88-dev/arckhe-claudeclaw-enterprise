@@ -10,13 +10,20 @@
  * 30-day TTL. Aggregations are out-of-band; v1 just stores rows.
  */
 
-import { PutCommand } from '@aws-sdk/lib-dynamodb';
+import { PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
 
 const TABLE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TTL_DAYS = 30;
+const DAILY_TOTAL_CACHE_TTL_MS = 60_000;
+
+interface DailyTotalCacheEntry {
+  total: number;
+  expiresAt: number;
+}
+const dailyTotalCache = new Map<string, DailyTotalCacheEntry>();
 
 export interface UsageRow {
   agentId: string;
@@ -53,6 +60,13 @@ export async function recordUsage(row: UsageRow): Promise<void> {
         },
       }),
     );
+    // Bump cached daily total optimistically so the next call sees the
+    // freshest figure without re-querying.
+    const cacheKey = day;
+    const entry = dailyTotalCache.get(cacheKey);
+    if (entry && entry.expiresAt > Date.now()) {
+      entry.total += row.costUsd;
+    }
   } catch (err) {
     logger.warn(
       {
@@ -62,4 +76,66 @@ export async function recordUsage(row: UsageRow): Promise<void> {
       'usage record write failed',
     );
   }
+}
+
+/**
+ * Sum costUsd across every agent for the given UTC day. Used by the
+ * cost_cap_per_day kill switch to short-circuit Bedrock when spend
+ * exceeds the cap.
+ *
+ * Caches the result for 60s. With per-turn writes this means the cap
+ * can be exceeded by up to one minute of traffic, which is fine for a
+ * soft cap; tighten the TTL if you need a hard ceiling.
+ */
+export async function getDailyCostUsd(day?: string): Promise<number> {
+  const targetDay = day ?? new Date().toISOString().slice(0, 10);
+  const cached = dailyTotalCache.get(targetDay);
+  if (cached && cached.expiresAt > Date.now()) return cached.total;
+
+  let total = 0;
+  // We don't have a per-day-across-agents index, so we walk the known
+  // agents. The list is small (single digits at v1) and reads are
+  // strongly consistent; query results stream cheaply.
+  const agents = ['main', 'ops', 'research'];
+  for (const agentId of agents) {
+    try {
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const out: {
+          Items?: Array<Record<string, unknown>>;
+          LastEvaluatedKey?: Record<string, unknown>;
+        } = await ddb().send(
+          new QueryCommand({
+            TableName: TABLE,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${targetDay}` },
+            ProjectionExpression: 'costUsd',
+            ExclusiveStartKey: exclusiveStartKey,
+          }),
+        );
+        for (const item of out.Items ?? []) {
+          total += Number(item.costUsd ?? 0);
+        }
+        exclusiveStartKey = out.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+    } catch (err) {
+      logger.warn(
+        {
+          errMessage: err instanceof Error ? err.message : String(err),
+          agentId,
+          day: targetDay,
+        },
+        'daily cost query failed',
+      );
+    }
+  }
+  dailyTotalCache.set(targetDay, {
+    total,
+    expiresAt: Date.now() + DAILY_TOTAL_CACHE_TTL_MS,
+  });
+  return total;
+}
+
+export function invalidateDailyCostCache(): void {
+  dailyTotalCache.clear();
 }
