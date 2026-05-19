@@ -8,6 +8,7 @@
  */
 
 import { logger, truncateForLog } from '../../observability/logger.js';
+import { markdownToMrkdwn } from './mrkdwn.js';
 
 function botToken(): string | undefined {
   return process.env.SLACK_BOT_TOKEN || undefined;
@@ -33,7 +34,11 @@ export async function postMessage(
   if (!token || token === 'REPLACE_ME') {
     return { ok: false, error: 'slack token not configured' };
   }
-  const body: Record<string, unknown> = { channel, text };
+  const body: Record<string, unknown> = {
+    channel,
+    text: markdownToMrkdwn(text),
+    mrkdwn: true,
+  };
   if (opts.threadTs) body.thread_ts = opts.threadTs;
   if (opts.persona?.displayName) body.username = opts.persona.displayName;
   if (opts.persona?.iconUrl) body.icon_url = opts.persona.iconUrl;
@@ -79,7 +84,12 @@ export async function updateMessage(
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json; charset=utf-8',
       },
-      body: JSON.stringify({ channel, ts, text }),
+      body: JSON.stringify({
+        channel,
+        ts,
+        text: markdownToMrkdwn(text),
+        mrkdwn: true,
+      }),
     });
     const json = (await r.json()) as { ok: boolean; error?: string };
     if (!json.ok) return { ok: false, error: json.error ?? `HTTP ${r.status}` };
