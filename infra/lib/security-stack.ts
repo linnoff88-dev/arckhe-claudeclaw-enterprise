@@ -1,6 +1,22 @@
-import { Stack, CfnOutput } from 'aws-cdk-lib';
+import { Stack, CfnOutput, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { CfnWebACL, CfnWebACLAssociation } from 'aws-cdk-lib/aws-wafv2';
+import {
+  Distribution,
+  HttpVersion,
+  OriginProtocolPolicy,
+  ViewerProtocolPolicy,
+  AllowedMethods,
+  CachedMethods,
+  CachePolicy,
+  OriginRequestPolicy,
+  PriceClass,
+  ResponseHeadersPolicy,
+  SecurityPolicyProtocol,
+} from 'aws-cdk-lib/aws-cloudfront';
+import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
+import { HostedZone } from 'aws-cdk-lib/aws-route53';
 import { TAGS, TIERS } from './constants.js';
 import type { BaseStackProps } from './interfaces.js';
 
@@ -123,5 +139,114 @@ export class SecurityStack extends Stack {
     }
 
     new CfnOutput(this, 'WebAclArn', { value: webAcl.attrArn });
+
+    // ── CloudFront (T3 only) ────────────────────────────────────
+    // Distribution in front of the ALB. Origin uses the
+    // `origin.<apex>` alias provisioned by compute-stack so the SSL
+    // hostname matches the ALB cert. The user-facing apex Route 53
+    // record stays on the ALB so the deploy doesn't flip DNS by
+    // surprise — the operator changes the apex alias to point at
+    // CloudFront when they're ready to cut over.
+    //
+    // Origin custom header `X-CloudFront-Origin` is sent on every
+    // origin request. ALB-side enforcement (reject requests without
+    // the header) is a follow-up; today this is a "make casual
+    // ALB-DNS bypass slightly harder" mitigation, not a real security
+    // boundary. The bearer auth on /api/* is the real boundary.
+    if (!tier.cloudFrontEnabled) return;
+    const domainName = process.env.DOMAIN_NAME ?? '';
+    if (!domainName) {
+      // No domain configured -> nothing to alias. Skip CloudFront.
+      return;
+    }
+    const originHost = `origin.${domainName}`;
+
+    // ACM cert for CloudFront viewer. MUST be in us-east-1; since the
+    // app deploys there, we issue it from this stack.
+    const apex = domainName.split('.').slice(-2).join('.');
+    const hostedZone = HostedZone.fromLookup(this, 'HostedZoneCf', {
+      domainName: apex,
+    });
+    const cfCert = new Certificate(this, 'CloudFrontCert', {
+      domainName,
+      validation: CertificateValidation.fromDns(hostedZone),
+    });
+
+    // Three cache behaviors:
+    //   /dashboard and /dashboard/*  → cache 1h, ignore Authorization
+    //     (SPA assets are public; no per-user variation)
+    //   /api/*, /tg/*, /slack/*      → never cache, forward everything
+    //     (webhooks + bearer-auth APIs + SSE)
+    //   default                       → never cache, forward everything
+    //     (matches API behavior so we don't accidentally cache anything
+    //     model-generated)
+    const cfDistribution = new Distribution(this, 'Distribution', {
+      defaultBehavior: {
+        origin: new HttpOrigin(originHost, {
+          protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+          httpsPort: 443,
+          customHeaders: {
+            'X-CloudFront-Origin': 'claudeclaw',
+          },
+          readTimeout: Duration.seconds(60),
+          keepaliveTimeout: Duration.seconds(60),
+        }),
+        viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        allowedMethods: AllowedMethods.ALLOW_ALL,
+        cachedMethods: CachedMethods.CACHE_GET_HEAD,
+        cachePolicy: CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: OriginRequestPolicy.ALL_VIEWER,
+        responseHeadersPolicy: ResponseHeadersPolicy.SECURITY_HEADERS,
+        compress: true,
+      },
+      additionalBehaviors: {
+        '/dashboard': {
+          origin: new HttpOrigin(originHost, {
+            protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+            httpsPort: 443,
+            customHeaders: { 'X-CloudFront-Origin': 'claudeclaw' },
+          }),
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+          cachedMethods: CachedMethods.CACHE_GET_HEAD,
+          cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+          compress: true,
+        },
+        '/dashboard/*': {
+          origin: new HttpOrigin(originHost, {
+            protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+            httpsPort: 443,
+            customHeaders: { 'X-CloudFront-Origin': 'claudeclaw' },
+          }),
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+          cachedMethods: CachedMethods.CACHE_GET_HEAD,
+          cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+          compress: true,
+        },
+      },
+      domainNames: [domainName],
+      certificate: cfCert,
+      minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
+      httpVersion: HttpVersion.HTTP2_AND_3,
+      enableLogging: true,
+      // North America + Europe; T3 enterprise might add the global
+      // PRICE_CLASS_ALL but that ~doubles edge cost.
+      priceClass: PriceClass.PRICE_CLASS_100,
+      comment: 'ClaudeClaw Enterprise edge (T3)',
+    });
+
+    new CfnOutput(this, 'CloudFrontDomain', {
+      value: cfDistribution.distributionDomainName,
+      description:
+        'Point the apex Route 53 record at this CloudFront domain to flip live traffic from ALB to CloudFront.',
+    });
+    new CfnOutput(this, 'CloudFrontDistId', {
+      value: cfDistribution.distributionId,
+    });
+    new CfnOutput(this, 'CloudFrontOriginHost', {
+      value: originHost,
+      description: 'Hostname CloudFront uses to reach the ALB. Provisioned in compute-stack as a Route 53 alias.',
+    });
   }
 }

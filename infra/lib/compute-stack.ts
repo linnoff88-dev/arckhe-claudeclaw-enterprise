@@ -343,8 +343,16 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       const hostedZone = HostedZone.fromLookup(this, 'HostedZone', {
         domainName: apex,
       });
+      // At T3 we also expose the ALB under origin.<apex> so the
+      // CloudFront distribution in security-stack can hit it via a
+      // properly-certificated hostname (CloudFront origin needs SSL
+      // match; ELB's auto-generated AWS DNS doesn't have a cert).
+      const originHost = `origin.${domainName}`;
       const cert = new Certificate(this, 'Cert', {
         domainName,
+        ...(tier.cloudFrontEnabled
+          ? { subjectAlternativeNames: [originHost] }
+          : {}),
         validation: CertificateValidation.fromDns(hostedZone),
       });
       this.loadBalancer.addListener('HttpsListener', {
@@ -372,6 +380,19 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         target: RecordTarget.fromAlias(new LoadBalancerTarget(this.loadBalancer)),
         comment: 'ClaudeClaw Enterprise orchestrator',
       });
+      if (tier.cloudFrontEnabled) {
+        // Origin alias so CloudFront has a stable, properly-certificated
+        // hostname to use. The apex stays on ALB until the operator
+        // manually flips it (see security-stack output for the
+        // CloudFront domain to alias to).
+        new ARecord(this, 'OriginAliasRecord', {
+          zone: hostedZone,
+          recordName: `origin.${sub.length > 0 ? sub : ''}`.replace(/\.$/, ''),
+          target: RecordTarget.fromAlias(new LoadBalancerTarget(this.loadBalancer)),
+          comment: 'ClaudeClaw origin alias for CloudFront',
+        });
+        new CfnOutput(this, 'OriginDomainName', { value: originHost });
+      }
       new CfnOutput(this, 'DomainName', { value: domainName });
     } else if (acmCertArn && acmCertArn.length > 0) {
       const cert = Certificate.fromCertificateArn(this, 'Cert', acmCertArn);
