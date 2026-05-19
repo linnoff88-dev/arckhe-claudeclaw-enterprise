@@ -208,9 +208,24 @@ async function deliverScheduledReply(
 ): Promise<void> {
   const chatId = task.chatId;
   if (chatId.startsWith('slack:')) {
-    // chatId looks like `slack:CXXXX` or `slack:CXXXX:1234567890.123456`
+    // Possible shapes after Phase B2 (multi-user awareness):
+    //   slack:CXXXX                       (DM, legacy pre-v3)
+    //   slack:CXXXX:UYYYY                 (channel, user-scoped)
+    //   slack:CXXXX:1234567890.123456     (DM thread, legacy)
+    //   slack:CXXXX:UYYYY:1234567890.123  (channel thread, user-scoped)
+    //
+    // Slack channel ids start with C/G/D, user ids with U/W. Thread ts
+    // is a numeric.decimal string. Disambiguate by inspecting each seg.
     const rest = chatId.slice('slack:'.length);
-    const [channel, threadTs] = rest.split(':');
+    const parts = rest.split(':');
+    const channel = parts[0];
+    let threadTs: string | undefined;
+    for (const seg of parts.slice(1)) {
+      if (/^\d+\.\d+$/.test(seg)) {
+        threadTs = seg;
+        break;
+      }
+    }
     await sendSlack(channel, text, threadTs ? { threadTs } : {});
     return;
   }

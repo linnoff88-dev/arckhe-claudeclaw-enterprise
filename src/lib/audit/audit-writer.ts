@@ -14,6 +14,8 @@ import { randomUUID } from 'node:crypto';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
+import { captureAwsClient } from '../observability/xray.js';
+import { redactSync, refreshPiiCache } from '../pii/redact.js';
 
 const TABLE = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 const BUCKET = process.env.AUDIT_LOCK_BUCKET ?? '';
@@ -21,7 +23,7 @@ const region = process.env.AWS_REGION ?? 'us-east-1';
 
 let _s3: S3Client | null = null;
 function s3(): S3Client {
-  if (!_s3) _s3 = new S3Client({ region });
+  if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
 }
 
@@ -39,6 +41,8 @@ export interface AuditEvent {
     | 'agent_file_edited';
   agentId?: string;
   chatId?: string;
+  /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */
+  userId?: string;
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
   modelId?: string;
   costUsd?: number;
@@ -65,9 +69,30 @@ export async function writeAudit(event: AuditEvent): Promise<void> {
     return;
   }
 
+  // Refresh the PII cache opportunistically so detail blobs get
+  // redacted when the switch is on. The redactSync below uses whichever
+  // value the cache landed at.
+  void refreshPiiCache();
+
   const id = randomUUID();
   const ts = new Date().toISOString();
   const day = ts.slice(0, 10);
+
+  // Run any string fields under `detail` through the redactor when the
+  // switch is on. This is best-effort; the guardrail still handles the
+  // model-facing path.
+  const redactedDetail = event.detail
+    ? Object.fromEntries(
+        Object.entries(event.detail).map(([k, v]) => [
+          k,
+          typeof v === 'string' ? redactSync(v) : v,
+        ]),
+      )
+    : undefined;
+  const eventForWrite = {
+    ...event,
+    ...(redactedDetail ? { detail: redactedDetail } : {}),
+  };
 
   const ddbPromise = ddb()
     .send(
@@ -80,7 +105,7 @@ export async function writeAudit(event: AuditEvent): Promise<void> {
           GSI1SK: `${ts}#${id}`,
           id,
           ts,
-          ...event,
+          ...eventForWrite,
         },
       }),
     )
@@ -100,7 +125,7 @@ export async function writeAudit(event: AuditEvent): Promise<void> {
           new PutObjectCommand({
             Bucket: BUCKET,
             Key: `audit/${day}/${ts.replace(/:/g, '-')}-${id}.json`,
-            Body: JSON.stringify({ id, ts, ...event }),
+            Body: JSON.stringify({ id, ts, ...eventForWrite }),
             ContentType: 'application/json',
           }),
         )

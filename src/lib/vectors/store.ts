@@ -21,13 +21,14 @@ import {
 } from '@aws-sdk/client-s3';
 import { logger } from '../../observability/logger.js';
 import { cosineSimilarity } from './embedder.js';
+import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const BUCKET = process.env.VECTORS_BUCKET ?? '';
 
 let _s3: S3Client | null = null;
 function s3(): S3Client {
-  if (!_s3) _s3 = new S3Client({ region });
+  if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
 }
 

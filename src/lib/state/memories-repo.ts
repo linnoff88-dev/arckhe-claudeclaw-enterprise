@@ -34,6 +34,8 @@ export interface Memory {
   importance: number;
   source: 'user' | 'agent' | 'ingest';
   createdAt: string;
+  /** Speaker id at the time the memory was saved (for multi-user channels). */
+  userId?: string;
 }
 
 interface MemoryItem {
@@ -48,6 +50,7 @@ interface MemoryItem {
   importance: number;
   source: 'user' | 'agent' | 'ingest';
   createdAt: string;
+  userId?: string;
 }
 
 function pad(n: number): string {
@@ -61,6 +64,7 @@ export async function addMemory(args: {
   tags?: string[];
   importance?: number;
   source?: 'user' | 'agent' | 'ingest';
+  userId?: string;
 }): Promise<Memory> {
   const id = randomUUID();
   const createdAt = new Date().toISOString();
@@ -77,6 +81,7 @@ export async function addMemory(args: {
     importance,
     source: args.source ?? 'user',
     createdAt,
+    ...(args.userId ? { userId: args.userId } : {}),
   };
   await ddb().send(new PutCommand({ TableName: TABLE, Item: item }));
   return {
@@ -88,6 +93,7 @@ export async function addMemory(args: {
     importance,
     source: item.source,
     createdAt,
+    ...(args.userId ? { userId: args.userId } : {}),
   };
 }
 
@@ -156,5 +162,6 @@ function toMemory(agentId: string, i: MemoryItem): Memory {
     importance: i.importance ?? 50,
     source: i.source ?? 'user',
     createdAt: i.createdAt,
+    ...(i.userId ? { userId: i.userId } : {}),
   };
 }

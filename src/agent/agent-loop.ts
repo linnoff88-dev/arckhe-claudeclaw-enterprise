@@ -33,13 +33,16 @@ import { topMemoriesByImportance } from '../lib/state/memories-repo.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
+import { captureAwsClient } from '../lib/observability/xray.js';
 
 const TOOL_TURN_LIMIT = 5;
 const region = process.env.AWS_REGION ?? 'us-east-1';
 
 let _client: BedrockRuntimeClient | null = null;
 function client(): BedrockRuntimeClient {
-  if (!_client) _client = new BedrockRuntimeClient({ region });
+  if (!_client) {
+    _client = captureAwsClient(new BedrockRuntimeClient({ region }));
+  }
   return _client;
 }
 
@@ -310,8 +313,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       detail: {
         cacheReadInputTokens: initial.cacheReadInputTokens,
         cacheWriteInputTokens: initial.cacheWriteInputTokens,
-        ...(req.userId ? { userId: req.userId } : {}),
       },
+      ...(req.userId ? { userId: req.userId } : {}),
       result: 'ok',
     });
     return {
@@ -407,6 +410,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       const result = await tools.invoke(tu.name ?? '', args, {
         agentId: req.agentId,
         chatId: req.chatId,
+        ...(req.userId ? { userId: req.userId } : {}),
       });
       toolResults.push({
         toolResult: {
@@ -466,8 +470,8 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       toolCallCount,
       cacheReadInputTokens: totalCacheRead,
       cacheWriteInputTokens: totalCacheWrite,
-      ...(req.userId ? { userId: req.userId } : {}),
     },
+    ...(req.userId ? { userId: req.userId } : {}),
     result: 'ok',
   });
 

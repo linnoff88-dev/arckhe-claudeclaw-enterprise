@@ -1,12 +1,18 @@
 /**
  * Privacy tools — `forget_me` and the corresponding /api/export endpoint.
  *
- * forget_me deletes every memory + session + scheduled task + inbox
- * item + mission scoped to (agentId, chatId). The audit row stays
- * (immutable S3 bucket) so we can prove compliance with the request,
- * but the content of the deletes is recorded as a hash, not text.
+ * forget_me deletes the chat-scoped data on which we have unambiguous
+ * authority: memories, the session, scheduled tasks the user created,
+ * and inbox items in this chat. Missions are deliberately NOT deleted
+ * here because they may be assigned to other agents who have
+ * downstream dependencies on them; deleting unilaterally would silently
+ * cancel cross-agent work. Missions appear in the export so the user
+ * still sees what we have on them, and can call `update_mission` with
+ * status=cancelled if they want to close them out individually.
  *
- * Export is read-only: dumps the same data to JSON for portability.
+ * The audit row stays (immutable S3 bucket) so we can prove compliance
+ * with the request, but the content of the deletes is recorded as a
+ * sha256 hash of the pre-purge snapshot, not as the raw text.
  */
 
 import type { Tool as BedrockTool } from '@aws-sdk/client-bedrock-runtime';
@@ -137,6 +143,7 @@ export interface PurgeReport {
 export async function purgeChatData(
   agentId: string,
   chatId: string,
+  requestedBy = 'tool:forget_me',
 ): Promise<PurgeReport> {
   // Snapshot first so we can hash the pre-delete state. We don't store
   // the snapshot, only its hash, in the audit row.
@@ -182,6 +189,7 @@ export async function purgeChatData(
     detail: {
       counts: report.counts,
       preDeleteHash,
+      requestedBy,
     },
     result: 'ok',
   });

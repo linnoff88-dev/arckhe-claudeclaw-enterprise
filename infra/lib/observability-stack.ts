@@ -16,7 +16,7 @@ import {
   TextWidget,
   AlarmStatusWidget,
 } from 'aws-cdk-lib/aws-cloudwatch';
-import { Rule, Schedule } from 'aws-cdk-lib/aws-events';
+// aws-events kept out — see canary note below.
 
 export interface ObservabilityStackProps extends BaseStackProps {
   logsKey: IKey;
@@ -256,28 +256,83 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
         height: 6,
       }),
     );
+    // Canary success/failure (metric filter on `canary_fired` audit entries
+    // written by src/agent/canary.ts via the orchestrator log group).
+    const canaryFiredFilter = new MetricFilter(this, 'CanaryFiredFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('"canary_fired"'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'CanaryFired',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+    const canaryErrorFilter = new MetricFilter(this, 'CanaryErrorFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('"canary failed"'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'CanaryError',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+    const canaryErrorAlarm = new Alarm(this, 'CanaryErrorAlarm', {
+      metric: canaryErrorFilter.metric({ period: Duration.minutes(10), statistic: 'Sum' }),
+      threshold: 2,
+      evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: '2+ synthetic-canary failures in 10 min — orchestrator is degraded',
+    });
+    canaryErrorAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
+    dashboard.addWidgets(
+      new GraphWidget({
+        title: 'Synthetic canary',
+        left: [
+          canaryFiredFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+        ],
+        right: [
+          canaryErrorFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+        ],
+        width: 12,
+        height: 6,
+      }),
+      new SingleValueWidget({
+        title: 'Errors per 5 min (rolling)',
+        metrics: [
+          errorFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+        ],
+        width: 6,
+        height: 6,
+      }),
+      new SingleValueWidget({
+        title: 'Bedrock 5xx (5 min)',
+        metrics: [
+          new Metric({
+            namespace: 'AWS/Bedrock',
+            metricName: 'InvocationServerErrors',
+            statistic: 'Sum',
+            period: Duration.minutes(5),
+          }),
+        ],
+        width: 6,
+        height: 6,
+      }),
+    );
+
     dashboard.addWidgets(
       new AlarmStatusWidget({
         title: 'Alarm status',
-        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm],
+        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm, canaryErrorAlarm],
         width: 24,
         height: 4,
       }),
     );
 
-    // ── Synthetic canary ─────────────────────────────────────────
-    // EventBridge rule that fires every 5 minutes. The orchestrator
-    // listens for these events via the EventBridge default bus and runs
-    // /api/test-turn internally; a Lambda target is overkill for the
-    // single call we want. We only provision the rule; the orchestrator
-    // hits its own endpoint via the internal scheduler tick using
-    // CCE_CANARY_ENABLED=1.
-    new Rule(this, 'CanaryHeartbeat', {
-      ruleName: 'claudeclaw-canary-heartbeat',
-      description: 'Fires every 5 min so the in-process canary checks itself.',
-      schedule: Schedule.rate(Duration.minutes(5)),
-      enabled: tier.flowLogsEnabled, // T1+ runs the canary
-    });
+    // Synthetic canary is implemented in-process (src/agent/canary.ts)
+    // and gated on the CCE_CANARY_ENABLED env var set by compute-stack
+    // for T1+. We don't ship the EB Scheduler rule because there's no
+    // target to bind it to — leaving an orphaned rule with no target
+    // would fire into a void and emit CloudWatch warnings.
 
     new CfnOutput(this, 'AlertTopicArn', { value: this.alertTopic.topicArn });
     new CfnOutput(this, 'OrchestratorLogGroupName', {

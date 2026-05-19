@@ -14,6 +14,7 @@ import { PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
+import { listKnownAgents } from '../config/agent-loader.js';
 
 const TABLE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TTL_DAYS = 30;
@@ -95,10 +96,12 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   if (cached && cached.expiresAt > Date.now()) return cached.total;
 
   let total = 0;
-  // We don't have a per-day-across-agents index, so we walk the known
-  // agents. The list is small (single digits at v1) and reads are
-  // strongly consistent; query results stream cheaply.
-  const agents = ['main', 'ops', 'research'];
+  // We don't have a per-day-across-agents index, so we walk every
+  // registered agent. listKnownAgents() reads from the in-memory agent
+  // loader, which includes both built-in agents and any custom agents
+  // loaded from S3. The list is small (single digits at v1) and reads
+  // are strongly consistent; query results stream cheaply.
+  const agents = listKnownAgents();
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;

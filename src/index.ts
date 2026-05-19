@@ -19,6 +19,7 @@ import { buildApp } from './server.js';
 import { loadEnv } from './config/env.js';
 import { logger } from './observability/logger.js';
 import { startScheduler, stopScheduler } from './agent/scheduler.js';
+import { startCanary, stopCanary } from './agent/canary.js';
 import { initXray } from './lib/observability/xray.js';
 
 // Sanity check: the build target uses NodeNext, every relative import in src/
@@ -49,11 +50,15 @@ async function main(): Promise<void> {
   // Background tickers. The scheduler polls scheduled_tasks every
   // CCE_SCHEDULER_TICK_SEC and fires due tasks through the agent loop.
   startScheduler();
+  // Synthetic canary fires /api/test-turn against ourselves every 5 min
+  // when CCE_CANARY_ENABLED=1. Records canary_fired audit row.
+  startCanary();
 
   // Graceful shutdown
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'shutdown requested, draining');
     stopScheduler();
+    stopCanary();
     server.close((err) => {
       if (err) {
         logger.error({ err: err.message }, 'shutdown error');

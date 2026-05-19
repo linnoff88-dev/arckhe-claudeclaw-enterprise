@@ -24,6 +24,8 @@ import { registerIfConfigured } from '../addons/registry.js';
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
+import { getDailyCostUsd } from '../usage/token-tracker.js';
+import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const MODEL_ID = process.env.BEDROCK_NOVA_CANVAS_MODEL ?? 'amazon.nova-canvas-v1:0';
@@ -32,12 +34,12 @@ const PRESIGN_TTL_SEC = 60 * 60 * 24; // 24h
 
 let _bedrock: BedrockRuntimeClient | null = null;
 function bedrock(): BedrockRuntimeClient {
-  if (!_bedrock) _bedrock = new BedrockRuntimeClient({ region });
+  if (!_bedrock) _bedrock = captureAwsClient(new BedrockRuntimeClient({ region }));
   return _bedrock;
 }
 let _s3: S3Client | null = null;
 function s3(): S3Client {
-  if (!_s3) _s3 = new S3Client({ region });
+  if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
 }
 
@@ -107,6 +109,22 @@ registerIfConfigured(
             text: `Image generation is disabled: ${killed.reason ?? 'no reason given'}`,
             isError: true,
           };
+        }
+        // Image generation is ~30-100x the cost of a text turn, so the
+        // cost-cap kill switch is re-checked here even though the agent
+        // loop already checks it once per turn. A long-running tool
+        // chain shouldn't be able to burn through the daily cap on
+        // image calls between turn-level checks.
+        const costCapped = await isKillSwitchActive('cost_cap_per_day');
+        if (costCapped.active) {
+          const capUsd = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+          const spend = await getDailyCostUsd();
+          if (Number.isFinite(capUsd) && spend >= capUsd) {
+            return {
+              text: `Daily cost cap exceeded ($${spend.toFixed(4)} >= $${capUsd}). Image generation refused.`,
+              isError: true,
+            };
+          }
         }
         const prompt = String(args.prompt ?? '').trim();
         if (!prompt) return { text: 'prompt is required', isError: true };

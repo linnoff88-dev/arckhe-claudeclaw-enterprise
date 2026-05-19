@@ -16,6 +16,8 @@ import type { Tool as BedrockTool } from '@aws-sdk/client-bedrock-runtime';
 export interface ToolContext {
   agentId: string;
   chatId: string;
+  /** Speaker id if known (Slack user / Telegram chat); used for audit attribution. */
+  userId?: string;
 }
 
 export interface ToolResult {

@@ -22,6 +22,7 @@ import type { IncomingAttachment } from './types.js';
 import { getBotToken } from './send.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { transcribeAudio, type TranscribeMimeType } from '../../lib/transcribe/transcriber.js';
+import { captureAwsClient } from '../../lib/observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const RAW_BUCKET = process.env.RAW_BUCKET ?? '';
@@ -29,7 +30,7 @@ const MAX_INLINE_BYTES = 20 * 1024 * 1024; // 20MB Bedrock cap
 
 let _s3: S3Client | null = null;
 function s3(): S3Client {
-  if (!_s3) _s3 = new S3Client({ region });
+  if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
 }
 

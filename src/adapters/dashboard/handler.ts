@@ -58,6 +58,36 @@ import {
 import { streamSSE } from 'hono/streaming';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
+
+/**
+ * Constrain dashboard-initiated chatIds so a holder of the bearer
+ * token can't write turns into another surface's session. Allowed
+ * prefixes: dashboard:, system:, smoke:, test:. Everything else gets
+ * the `dashboard:` prefix forced.
+ */
+/**
+ * The dashboard token is a single shared secret, so we can't tell
+ * which human is making any given request. The X-Dashboard-User
+ * header lets ops voluntarily tag mutating requests (file edits,
+ * purges) so the audit log records who did what. Format is free-form
+ * but capped so the header can't be used to smuggle structure into
+ * downstream queries.
+ */
+function operatorIdentity(c: { req: { header: (name: string) => string | undefined } }): string {
+  const raw = (c.req.header('x-dashboard-user') ?? '').trim();
+  if (!raw) return 'dashboard:anonymous';
+  return `dashboard:${raw.replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64)}`;
+}
+
+function safeDashboardChatId(input: string | undefined): string {
+  const raw = (input ?? '').trim();
+  if (!raw) return `dashboard:${Date.now()}`;
+  if (/^(dashboard|system|smoke|test):/.test(raw)) return raw;
+  // Strip anything that looks like another surface's prefix and
+  // re-key under dashboard: with the original embedded as a label.
+  const sanitized = raw.replace(/[^A-Za-z0-9_:.-]/g, '_').slice(0, 100);
+  return `dashboard:${sanitized}`;
+}
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 
@@ -140,7 +170,7 @@ export function buildDashboardRouter(): Hono {
       agentId,
       filename: body.filename ?? 'CLAUDE.md',
       body: body.body,
-      editedBy: 'dashboard',
+      editedBy: operatorIdentity(c),
       ...(body.note ? { note: body.note } : {}),
     });
     return c.json({
@@ -180,11 +210,14 @@ export function buildDashboardRouter(): Hono {
   });
 
   // SSE chat — same shape as /test-turn but streams chunks as they
-  // arrive from Bedrock. Used by the SPA Chat tab.
-  router.get('/test-turn/stream', async (c) => {
-    const text = c.req.query('text') ?? '';
-    const agentId = c.req.query('agentId') ?? 'main';
-    const chatId = c.req.query('chatId') ?? `dashboard:${Date.now()}`;
+  // arrive from Bedrock. POST keeps the user prompt out of access logs.
+  router.post('/test-turn/stream', async (c) => {
+    const body = await c.req
+      .json<{ text?: string; agentId?: string; chatId?: string }>()
+      .catch(() => null);
+    const text = body?.text ?? '';
+    const agentId = body?.agentId ?? 'main';
+    const chatId = safeDashboardChatId(body?.chatId);
     if (!text) {
       return c.json({ error: 'missing_text' }, 400);
     }
@@ -327,7 +360,7 @@ export function buildDashboardRouter(): Hono {
       return c.json({ error: 'missing_text' }, 400);
     }
     const agentId = body.agentId ?? 'main';
-    const chatId = body.chatId ?? `dashboard:${Date.now()}`;
+    const chatId = safeDashboardChatId(body.chatId);
     const persist = body.persistTurns ?? true;
 
     // Slash command path — handled inline.
@@ -511,7 +544,20 @@ export function buildDashboardRouter(): Hono {
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
     if (!chatId) return c.json({ error: 'chatId_required' }, 400);
-    const report = await purgeChatData(agentId, chatId);
+    // GDPR-flavored: log the requestor so we can prove who authorized
+    // the purge. Required header for DELETE to reduce blast radius
+    // when the bearer is shared across operators.
+    const operator = operatorIdentity(c);
+    if (operator === 'dashboard:anonymous') {
+      return c.json(
+        {
+          error: 'operator_required',
+          hint: 'Set X-Dashboard-User header on destructive ops.',
+        },
+        400,
+      );
+    }
+    const report = await purgeChatData(agentId, chatId, operator);
     return c.json(report);
   });
 

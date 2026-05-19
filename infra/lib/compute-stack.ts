@@ -246,6 +246,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
           process.env.CCE_DAILY_COST_CAP_USD ?? String(tier.dailyCostCapDefaultUsd),
         CCE_SCHEDULER_TICK_SEC: process.env.CCE_SCHEDULER_TICK_SEC ?? '30',
         CCE_XRAY_ENABLED: tier.xrayEnabled ? '1' : '0',
+        // Canary runs on T1+ (matches tier.flowLogsEnabled today).
+        CCE_CANARY_ENABLED: tier.flowLogsEnabled ? '1' : '0',
         // Vendor keys for the optional capability tools. Empty string =
         // the tool registry will skip registration.
         TAVILY_API_KEY: process.env.TAVILY_API_KEY ?? '',

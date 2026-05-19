@@ -158,6 +158,13 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
   const chatId = `slack:${channel}${userSeg}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
   const userId = ev.user;
 
+  // Backwards-compat: pre-v3 sessions were keyed `slack:<channel>` (no
+  // user segment). If the new key has no session but the legacy key
+  // does, migrate it on read so we don't orphan history.
+  const legacyChatId =
+    userSeg.length > 0
+      ? `slack:${channel}${ev.thread_ts ? ':' + ev.thread_ts : ''}`
+      : null;
   const sticky = (await getSession('main', chatId))?.turns.length ? 'main' : undefined;
   const picked = pickAgent(rawText, sticky);
   const targetAgentId = picked.agentId;
@@ -170,8 +177,18 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
     return;
   }
 
-  // Load context
-  const session = await getSession(targetAgentId, chatId);
+  // Load context — try new key, fall back to pre-v3 legacy key.
+  let session = await getSession(targetAgentId, chatId);
+  if ((!session || session.turns.length === 0) && legacyChatId) {
+    const legacy = await getSession(targetAgentId, legacyChatId);
+    if (legacy && legacy.turns.length > 0) {
+      session = legacy;
+      logger.info(
+        { chatId, legacyChatId, turns: legacy.turns.length },
+        'slack chatId legacy fallback used (pre-v3 session)',
+      );
+    }
+  }
   const history = session?.turns ?? [];
   const modelOverride = session?.modelOverride;
   const agent = await loadAgent(targetAgentId);

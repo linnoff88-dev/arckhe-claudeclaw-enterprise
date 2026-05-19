@@ -80,11 +80,13 @@ tools.register('add_memory', {
       importance,
       tags,
       source: 'agent',
+      ...(ctx.userId ? { userId: ctx.userId } : {}),
     });
     void writeAudit({
       action: 'memory_add',
       agentId: ctx.agentId,
       chatId: ctx.chatId,
+      ...(ctx.userId ? { userId: ctx.userId } : {}),
       detail: { id: mem.id, importance, tags },
       result: 'ok',
     });

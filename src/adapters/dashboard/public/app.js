@@ -682,13 +682,16 @@ async function renderChat() {
     replyEl.textContent = '…';
     log.appendChild(replyEl);
     log.scrollTop = log.scrollHeight;
-    // SSE streaming. The token goes in the URL because EventSource
-    // doesn't let us set headers; this is OK because the SPA is served
-    // from the same origin and the token is already in sessionStorage.
-    const url = `/api/test-turn/stream?agentId=${encodeURIComponent(agent)}&chatId=${encodeURIComponent(chatId)}&text=${encodeURIComponent(text)}`;
+    // SSE streaming via fetch POST so the bearer token AND the user
+    // prompt both stay out of access logs.
     try {
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${state.token}` },
+      const resp = await fetch('/api/test-turn/stream', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${state.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ agentId: agent, chatId, text }),
       });
       if (!resp.ok || !resp.body) {
         throw new Error(`stream HTTP ${resp.status}`);

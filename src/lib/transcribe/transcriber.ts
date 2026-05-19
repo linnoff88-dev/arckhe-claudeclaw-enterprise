@@ -22,6 +22,7 @@ import {
 } from '@aws-sdk/client-transcribe';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { logger, truncateForLog } from '../../observability/logger.js';
+import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const POLL_INTERVAL_MS = 1500;
@@ -35,7 +36,7 @@ function transcribeClient(): TranscribeClient {
 
 let _s3: S3Client | null = null;
 function s3(): S3Client {
-  if (!_s3) _s3 = new S3Client({ region });
+  if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
 }
 
