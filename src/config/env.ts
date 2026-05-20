@@ -56,6 +56,11 @@ const envSchema = z.object({
   CCE_EMAIL_FROM: z.string().optional(),
   CCE_CANARY_ENABLED: z.string().optional(),
 
+  // ── Outbound PII policy on web_search (B3) ──────────────────────
+  // refuse | redact (default) | allow. Controls what happens when the
+  // query about to be sent to Tavily/Brave/Exa/Serper contains PII.
+  CCE_WEB_SEARCH_PII_POLICY: z.enum(['refuse', 'redact', 'allow']).optional(),
+
   // ── Cross-surface owner aliasing (C3) ───────────────────────────
   // CSV of Telegram chat IDs and Slack user IDs that should map to a
   // single synthetic owner chatId. All matched interactions land in

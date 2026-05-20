@@ -58,3 +58,35 @@ export async function refreshPiiCache(): Promise<boolean> {
 export function invalidatePiiCache(): void {
   cachedActive = null;
 }
+
+/**
+ * B3: synchronous PII detector. Returns whether any of the configured
+ * PATTERNS match, and the list of pattern names that matched. Does NOT
+ * consult the kill switch — this is for outbound-PII filtering on
+ * web-search queries and similar paths where the call MUST be checked
+ * before leaving our network regardless of kill-switch state.
+ */
+export function detectPii(text: string): { found: boolean; types: string[] } {
+  const types: string[] = [];
+  for (const { name, re } of PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(text)) {
+      types.push(name);
+    }
+  }
+  return { found: types.length > 0, types };
+}
+
+/**
+ * Unconditional sync redact: runs every PATTERN regardless of the
+ * kill-switch cache. Used by outbound filters (web search) that decide
+ * policy upstream rather than via the kill switch.
+ */
+export function redactPiiUnconditional(text: string): string {
+  let out = text;
+  for (const { re, replace } of PATTERNS) {
+    re.lastIndex = 0;
+    out = out.replace(re, replace);
+  }
+  return out;
+}

@@ -13,6 +13,8 @@ import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
 import { listSearchAdapters, pickSearchAdapter } from '../search/dispatch.js';
+import { detectPii, redactPiiUnconditional } from '../pii/redact.js';
+import { resolveWebSearchPiiPolicy } from '../pii/web-search-policy.js';
 
 function spec(name: string, description: string, schema: unknown): BedrockTool {
   return {
@@ -99,8 +101,59 @@ registerIfConfigured(
             isError: true,
           };
         }
-        const query = String(args.query ?? '').trim();
-        if (!query) return { text: 'query is required', isError: true };
+        const rawQuery = String(args.query ?? '').trim();
+        if (!rawQuery) return { text: 'query is required', isError: true };
+
+        // B3: outbound PII gate. The query about to leave our network
+        // goes to a third-party vendor (Tavily/Brave/Exa/Serper).
+        // CCE_WEB_SEARCH_PII_POLICY = refuse | redact (default) | allow.
+        const policy = resolveWebSearchPiiPolicy();
+        const detected = detectPii(rawQuery);
+        let query = rawQuery;
+        if (detected.found) {
+          if (policy === 'refuse') {
+            logger.warn(
+              {
+                agentId: ctx.agentId,
+                chatId: ctx.chatId,
+                vendor: adapter.name,
+                types: detected.types,
+              },
+              'web search refused: outbound PII detected',
+            );
+            void writeAudit({
+              action: 'tool_invoke',
+              agentId: ctx.agentId,
+              chatId: ctx.chatId,
+              toolName: 'web_search',
+              detail: {
+                vendor: adapter.name,
+                refused: true,
+                piiTypes: detected.types,
+                queryRedacted: redactPiiUnconditional(rawQuery).slice(0, 200),
+              },
+              result: 'error',
+            });
+            return {
+              text: `Refused: query contains PII (${detected.types.join(', ')}). Rephrase without personal data, or set CCE_WEB_SEARCH_PII_POLICY=redact|allow to change policy.`,
+              isError: true,
+            };
+          }
+          if (policy === 'redact') {
+            query = redactPiiUnconditional(rawQuery);
+            logger.warn(
+              {
+                agentId: ctx.agentId,
+                chatId: ctx.chatId,
+                vendor: adapter.name,
+                types: detected.types,
+              },
+              'web search query redacted before vendor call',
+            );
+          }
+          // policy === 'allow' -> fall through with raw query
+        }
+
         const topK = Number.isFinite(args.top_k) ? Number(args.top_k) : 5;
         const recency = Number.isFinite(args.recency_days)
           ? Number(args.recency_days)
