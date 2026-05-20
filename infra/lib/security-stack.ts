@@ -18,6 +18,10 @@ import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import { HostedZone } from 'aws-cdk-lib/aws-route53';
 import { TAGS, TIERS } from './constants.js';
+import {
+  cloudFrontOriginSecret,
+  ORIGIN_HEADER_NAME,
+} from './cf-origin-secret.js';
 import type { BaseStackProps } from './interfaces.js';
 
 export interface SecurityStackProps extends BaseStackProps {
@@ -160,6 +164,9 @@ export class SecurityStack extends Stack {
       return;
     }
     const originHost = `origin.${domainName}`;
+    // B1: deterministic secret value, shared with the ALB listener rule
+    // in compute-stack so direct ALB DNS hits without the header get 403.
+    const cfOriginSecret = cloudFrontOriginSecret(this.account, this.region);
 
     // ACM cert for CloudFront viewer. MUST be in us-east-1; since the
     // app deploys there, we issue it from this stack.
@@ -186,7 +193,7 @@ export class SecurityStack extends Stack {
           protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
           httpsPort: 443,
           customHeaders: {
-            'X-CloudFront-Origin': 'claudeclaw',
+            [ORIGIN_HEADER_NAME]: cfOriginSecret,
           },
           readTimeout: Duration.seconds(60),
           keepaliveTimeout: Duration.seconds(60),
@@ -204,7 +211,7 @@ export class SecurityStack extends Stack {
           origin: new HttpOrigin(originHost, {
             protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
             httpsPort: 443,
-            customHeaders: { 'X-CloudFront-Origin': 'claudeclaw' },
+            customHeaders: { [ORIGIN_HEADER_NAME]: cfOriginSecret },
           }),
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
@@ -216,7 +223,7 @@ export class SecurityStack extends Stack {
           origin: new HttpOrigin(originHost, {
             protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
             httpsPort: 443,
-            customHeaders: { 'X-CloudFront-Origin': 'claudeclaw' },
+            customHeaders: { [ORIGIN_HEADER_NAME]: cfOriginSecret },
           }),
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           allowedMethods: AllowedMethods.ALLOW_GET_HEAD,

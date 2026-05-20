@@ -19,8 +19,12 @@ provisions:
   - `/dashboard/*` → cache 1h
   - everything else → never cache, forward all viewer headers (so
     Authorization passes through cleanly, webhooks work, SSE works)
-- Origin custom header `X-CloudFront-Origin: claudeclaw` on every
-  origin request (mitigation; not the primary security boundary)
+- Origin custom header `X-CloudFront-Origin: <secret>` on every origin
+  request, paired with an ALB listener rule that 403s anything missing
+  the right header value (B1; see "ALB origin gate" below). The secret
+  is the SHA256 of `<account>-<region>-cf-origin-v1` truncated to 32
+  hex chars, or `$CCE_CF_ORIGIN_SECRET` if set. Both stacks compute the
+  same value from `infra/lib/cf-origin-secret.ts`.
 - CloudFront access logs to the logs bucket
 
 The apex Route 53 record **stays pointing at the ALB** after deploy. No
@@ -80,21 +84,54 @@ After `cdk deploy` finishes, `cdk-outputs.json` has:
 In Route 53, change the apex A alias back to the ALB. Same one-record
 edit. DNS propagation completes in < 5 min.
 
-## Optional follow-up: hard-gate the ALB
+## ALB origin gate (B1)
 
-Today the ALB still accepts direct hits via `origin.<apex>` even after
-cutover. To prevent that:
+At T3, the HTTPS listener's default action is `fixed-response 403
+"origin only"`. A higher-priority listener rule forwards requests
+carrying the matching `X-CloudFront-Origin` secret header to the
+target group. CloudFront sends this header on every origin request.
 
-1. Add an ALB listener rule on port 443:
-   - Condition: `http-header X-CloudFront-Origin equals claudeclaw`
-   - Action: forward to the target group
-2. Change the listener default action to a 403 fixed response.
+Result:
+- `https://<apex>/...` (via CloudFront) → 200 (CF injects the header)
+- `https://origin.<apex>/...` (direct ALB) without the header → 403
+- `https://origin.<apex>/...` with the right header (operator debug) → 200
+- ALB target-group health checks bypass listener rules and stay green
 
-Both can be done via console or CDK. Skipped from the auto-provision
-path because the bearer auth on `/api/*` is the actual security boundary
-and the rule adds a moving-part the deploy script has to keep in sync.
-The custom header is sent on every origin request whether or not the
-ALB checks for it.
+The secret value is computed identically by both stacks via
+`infra/lib/cf-origin-secret.ts` — `SHA256(account-region-cf-origin-v1)`
+truncated to 32 hex chars, or `$CCE_CF_ORIGIN_SECRET` if set.
+
+### Rotating the secret
+
+Two-phase deploy:
+
+1. Set `CCE_CF_ORIGIN_SECRET=<new value>` (or bump `VERSION_TAG` in
+   `cf-origin-secret.ts`) and `npx cdk deploy CCE-Security`.
+2. Wait 10–15 min for global CloudFront edge propagation.
+3. `npx cdk deploy CCE-Compute`.
+
+Skipping the wait risks a window where the ALB requires the new value
+but CloudFront still sends the old one — all CloudFront traffic 403s
+until propagation catches up.
+
+### Disabling the gate (emergency)
+
+If something goes wrong and you need direct ALB access ASAP:
+
+```bash
+# Strip the listener rule + restore default forward action by hand.
+# This is the listener ARN; find it in CCE-Compute outputs.
+LISTENER_ARN=$(aws elbv2 describe-listeners \
+  --load-balancer-arn "$(aws elbv2 describe-load-balancers --names claudeclaw-alb --query 'LoadBalancers[0].LoadBalancerArn' --output text)" \
+  --query 'Listeners[?Port==`443`].ListenerArn' --output text)
+TG_ARN=$(aws elbv2 describe-target-groups --names claudeclaw-tg --query 'TargetGroups[0].TargetGroupArn' --output text)
+
+aws elbv2 modify-listener --listener-arn "$LISTENER_ARN" \
+  --default-actions Type=forward,TargetGroupArn="$TG_ARN"
+```
+
+CDK drift detection will flag this on the next deploy; revert via cdk
+deploy when the root cause is fixed.
 
 ## Costs
 

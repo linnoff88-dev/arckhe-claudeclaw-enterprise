@@ -22,6 +22,7 @@ import {
   TargetType,
   ListenerAction,
   ListenerCertificate,
+  ListenerCondition,
 } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import { HostedZone, ARecord, RecordTarget } from 'aws-cdk-lib/aws-route53';
@@ -31,6 +32,10 @@ import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Key } from 'aws-cdk-lib/aws-kms';
 import { RESOURCE_NAMES, TAGS, TIERS, bucketName } from './constants.js';
+import {
+  cloudFrontOriginSecret,
+  ORIGIN_HEADER_NAME,
+} from './cf-origin-secret.js';
 import type {
   BaseStackProps,
   ComputeOutputs,
@@ -355,12 +360,34 @@ export class ComputeStack extends Stack implements ComputeOutputs {
           : {}),
         validation: CertificateValidation.fromDns(hostedZone),
       });
-      this.loadBalancer.addListener('HttpsListener', {
+      // B1: at T3, the HTTPS listener defaults to 403 and only forwards
+      // requests carrying the shared `X-CloudFront-Origin` secret header.
+      // CloudFront (security-stack) sends this header on every origin
+      // request, so legitimate edge traffic passes; direct ALB DNS hits
+      // get 403. Target-group health checks bypass listener rules and
+      // remain green. At lower tiers (no CloudFront), keep the default
+      // forward behavior so the ALB is still reachable directly.
+      const httpsListener = this.loadBalancer.addListener('HttpsListener', {
         port: 443,
         protocol: ApplicationProtocol.HTTPS,
         certificates: [ListenerCertificate.fromCertificateManager(cert)],
-        defaultAction: ListenerAction.forward([targetGroup]),
+        defaultAction: tier.cloudFrontEnabled
+          ? ListenerAction.fixedResponse(403, {
+              messageBody: 'origin only',
+              contentType: 'text/plain',
+            })
+          : ListenerAction.forward([targetGroup]),
       });
+      if (tier.cloudFrontEnabled) {
+        const cfOriginSecret = cloudFrontOriginSecret(this.account, this.region);
+        httpsListener.addAction('CloudFrontOnly', {
+          priority: 1,
+          conditions: [
+            ListenerCondition.httpHeader(ORIGIN_HEADER_NAME, [cfOriginSecret]),
+          ],
+          action: ListenerAction.forward([targetGroup]),
+        });
+      }
       this.loadBalancer.addListener('HttpRedirect', {
         port: 80,
         protocol: ApplicationProtocol.HTTP,
