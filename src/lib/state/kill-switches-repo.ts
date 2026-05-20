@@ -48,6 +48,7 @@ export type KillSwitchName =
   | 'tts_disabled'
   | 'email_send_disabled'
   | 'web_search_disabled'
+  | 'document_gen_disabled'
   | 'pii_redaction_enabled';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
@@ -68,6 +69,7 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'tts_disabled',
   'email_send_disabled',
   'web_search_disabled',
+  'document_gen_disabled',
   'pii_redaction_enabled',
 ];
 
