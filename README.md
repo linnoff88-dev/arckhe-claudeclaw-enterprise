@@ -1,170 +1,159 @@
 # ClaudeClaw Enterprise
 
-> A no-nonsense Bedrock-native fork of [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os). Single Fargate orchestrator, agents as policies, knowledge as Bedrock tools. Slack and Telegram surfaces. Single-tenant. Deployable in two commands.
+> Bedrock-native AI orchestrator. Single Fargate service hosting many agent policies. Slack + Telegram surfaces. Mission Control SPA. CloudFront edge at T3. One repo, four tiers, deploy in two commands.
 
-[![Build status](https://img.shields.io/badge/build-green-success)]() [![Stacks](https://img.shields.io/badge/cdk%20stacks-9-blue)]() [![Tests](https://img.shields.io/badge/tests-41%20passing-success)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
+[![Build status](https://img.shields.io/badge/build-green-success)]() [![Stacks](https://img.shields.io/badge/cdk%20stacks-10-blue)]() [![Tests](https://img.shields.io/badge/tests-118%20passing-success)]() [![Tiers](https://img.shields.io/badge/tiers-T0%20%C2%B7%20T1%20%C2%B7%20T2%20%C2%B7%20T3-blueviolet)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
 
 ---
 
 ## What this is
 
-ClaudeClaw Enterprise is a personal/team AI operating system that runs entirely on AWS. Talk to it from Slack or Telegram; underneath, every model call goes through Amazon Bedrock. Knowledge is exposed to the model as tool calls (S3 Vectors semantic search, DynamoDB row lookup, optionally Athena and Bedrock Knowledge Bases). State lives in DynamoDB. Config lives in S3. Nothing leaves your AWS account.
+ClaudeClaw Enterprise is a personal/team AI operating system that runs entirely on AWS. Talk to it from Slack or Telegram or the web dashboard; every model call goes through Amazon Bedrock. Knowledge is exposed to the model as tool calls (S3 Vectors semantic search, DynamoDB row lookup, web search via vendor adapter, image generation via Nova Canvas). State lives in DynamoDB. Config lives in S3. Nothing leaves your AWS account.
 
-**One orchestrator, many agent policies, knowledge as tools.** Agents are CLAUDE.md plus an `agent.yaml` plus a model selection plus a Slack persona; they don't get their own process. The Fargate task hosts every agent. Identity comes from which configuration we load for the current turn.
+**One orchestrator, many agent policies, knowledge as tools.** Agents are CLAUDE.md + an `agent.yaml` + a model selection + a Slack persona; they don't get their own process. The Fargate task hosts every agent. Identity comes from which configuration we load for the current turn.
 
-This repo is the production-leaning cousin of [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os). Where OS is feature-maximalist (eight surfaces, three war room modes, five-layer memory, multi-vendor LLMs), Enterprise is reduction-maximalist (two surfaces, one model provider, opt-in knowledge tiers). The design discipline comes from the Three Hills architecture brief.
+Where [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os) is feature-maximalist, Enterprise is reduction-maximalist by design. The pricing-tier framework (T0–T3) lets you grow into more surface area without rewriting anything.
 
 ---
 
 ## Architecture
 
 ```
+                                  ┌─────────────────┐
+                                  │  CloudFront     │  (T3 only, edge cache)
+                                  └────────┬────────┘
+                                           ▼
+┌──────────┐     ┌──────────┐     ┌──────────────────┐     ┌──────────┐
+│ Telegram │────►│  ALB     │◄────│  WAFv2 (T2+)     │◄────│  Slack   │
+└──────────┘     │  + ACM   │     │  rate + AWS      │     │  Events  │
+                 │          │     │  managed rules   │     └──────────┘
+                 └────┬─────┘     └──────────────────┘
+                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                              SURFACES                                    │
-│   ┌──────────────────────┐               ┌───────────────────────┐       │
-│   │  Slack workspace     │               │  Telegram             │       │
-│   │  · 1 Slack app       │               │  · 1 bot per agent    │       │
-│   │  · bot user "Claw"   │               │  · or 1 main bot      │       │
-│   │  · personas via      │               │    fans out internally│       │
-│   │    username override │               │                       │       │
-│   └──────────┬───────────┘               └──────────┬────────────┘       │
-└──────────────│──────────────────────────────────────│────────────────────┘
-               │ Events API webhook                   │ webhook
-               │ POST /slack/events                   │ POST /tg/:agent
-               ▼                                      ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                  ORCHESTRATOR  (Fargate task ≥2 across AZs)              │
-│   1. Verify signature, ack < 3s                                          │
-│   2. Per-chat FIFO queue (SQS-backed, DDB lease with fencing token)      │
-│   3. Agent picker (rules + Haiku classifier)                             │
-│   4. Context builder (CLAUDE.md + recent turns + memory + hive 24h)      │
-│   5. Bedrock Converse loop with tool dispatch                            │
-│   6. Reply dispatcher (Slack persona override / Telegram bot routing)    │
-└──────┬───────────┬──────────────┬──────────────┬──────────────┬──────────┘
-       ▼           ▼              ▼              ▼              ▼
-  ┌────────┐ ┌──────────┐ ┌─────────────┐ ┌──────────┐ ┌──────────────┐
-  │ Bedrock│ │    S3    │ │  DynamoDB   │ │ S3       │ │ SNS / SQS    │
-  │+Guard  │ │ config + │ │  state      │ │ Vectors  │ │ config invld │
-  │rails   │ │ raw +    │ │  hive_mind  │ │ semantic │ │ ingest queue │
-  │        │ │ curated +│ │  sessions   │ │ search   │ │              │
-  │Opus 4.7│ │ audit-   │ │  audit      │ │          │ │ Object Lock  │
-  │Sonnet  │ │ lock     │ │  chat_config│ │          │ │ audit bucket │
-  │Haiku   │ │          │ │  queue_lease│ │          │ │              │
-  └────────┘ └──────────┘ └─────────────┘ └──────────┘ └──────────────┘
+│              ORCHESTRATOR  (Fargate, 1–20 tasks across 2 AZs)            │
+│   1. Signature verify (Slack HMAC / Telegram secret), ack <3s            │
+│   2. Agent picker (slash / @mention / sticky / default)                  │
+│   3. Context build (CLAUDE.md + 10 memories + 5 inbox items + history)  │
+│   4. Bedrock Converse loop with streaming + tool dispatch                │
+│   5. Memory ingest on eviction (Haiku 4.5 distills dropped turns)        │
+│   6. In-process scheduler tick + synthetic canary (T1+)                  │
+│   7. Reply dispatcher (Slack persona override / Telegram bot routing)    │
+└──┬──────────┬──────────┬──────────┬──────────┬──────────┬──────────┬───┘
+   ▼          ▼          ▼          ▼          ▼          ▼          ▼
+┌────────┐ ┌──────┐ ┌────────┐ ┌─────────┐ ┌──────┐ ┌────────┐ ┌──────────┐
+│ Bedrock│ │  S3  │ │ Dynamo │ │ Polly + │ │ SES  │ │ X-Ray  │ │ Web      │
+│ +Guard │ │ raw  │ │ 14 tbl │ │Transcribe│ │email │ │ (T2+)  │ │ search   │
+│ Sonnet │ │ cfg  │ │ +5 GSI │ │  voice  │ │      │ │        │ │ vendor   │
+│ Opus   │ │ aud  │ │        │ │         │ │      │ │        │ │ (Tavily/ │
+│ Haiku  │ │ vec  │ │        │ │  Nova   │ │      │ │        │ │ Brave/   │
+│ Nova   │ │ lock │ │        │ │  Canvas │ │      │ │        │ │ Exa/     │
+│ Titan  │ │      │ │        │ │  image  │ │      │ │        │ │ Serper)  │
+└────────┘ └──────┘ └────────┘ └─────────┘ └──────┘ └────────┘ └──────────┘
 ```
 
-Everything is provisioned via **9 AWS CDK stacks**: Network, Storage, Secrets, IAM, Dynamo, Guardrails, Compute, Observability, Messaging. CloudTrail, CloudWatch alarms, and S3 Object Lock for audit immutability are wired by default.
+Everything is provisioned via **10 AWS CDK stacks**: Network, Storage, Secrets, IAM, Dynamo, Guardrails, Compute, Observability, Messaging, Security. CloudTrail, CloudWatch Mission Control dashboard, kill-switch alarms, S3 Object Lock audit immutability, VPC Flow Logs to S3, and a synthetic canary that fires `/api/test-turn` every 5 min are wired by default at T1+.
 
 ---
 
 ## Quick start
 
-Once shipped, deploy is two commands.
-
 ```bash
-# 1. Configure (12-question interactive wizard)
+# 1. Configure (12-question interactive wizard, asks tier + add-ons + vendor keys)
 npm run setup
 
-# 2. Deploy (Docker build + ECR push + 9-stack cdk deploy + secret population)
+# 2. Deploy (Docker build + ECR push + 10-stack cdk deploy + secret population)
 npm run deploy
+
+# 3. Roll the ECS service to pick up the new image (CDK doesn't trigger this on code-only changes)
+aws ecs update-service --cluster claudeclaw-cluster --service claudeclaw-service --force-new-deployment
 ```
 
 **Prerequisites:**
 
-- Node 20+
-- Docker Desktop running
+- Node 20+, Docker Desktop running
 - AWS CLI v2 with an admin-level profile
-- Bedrock model access approved for Claude Opus 4.7, Sonnet 4.6, Haiku 4.5, and Titan Text Embeddings V2 in your target region
-- Telegram bot token from [@BotFather](https://t.me/BotFather), Slack app credentials, or both
-- Optional but recommended: an ACM certificate in your target region for HTTPS
+- Bedrock model access approved for Claude Opus 4.7, Sonnet 4.6, Haiku 4.5, Titan Embed v2, and Amazon Nova Canvas
+- At least one surface: Telegram bot token from [@BotFather](https://t.me/BotFather) and/or a Slack app
+- A Route 53 hosted zone if you want a custom domain + ACM cert (optional but recommended; T3 CloudFront requires it)
 
 The setup wizard validates every prerequisite before writing `.env`. The deploy CLI explicitly prompts for confirmation before the first `cdk deploy` (irreversible AWS spend).
 
 ---
 
-## What's actually built
+## What ships today
 
-This repo is under active construction. See [`BUILD_LOG.md`](./BUILD_LOG.md) for session-by-session progress and [`BUILD_PLAN.html`](./BUILD_PLAN.html) for the master architecture.
+Every IN-SCOPE item from [BUILD_PLAN_V2](./BUILD_PLAN_V2.html) and [BUILD_PLAN_V3](./BUILD_PLAN_V3.html) is in `main`. Live at [`claudeclaw-enterprise.com`](https://claudeclaw-enterprise.com).
 
-### Session 1 (Foundation) ✅
+### Surfaces
 
-- Monorepo, build tooling, Dockerfile (3-stage, non-root, healthcheck)
-- 8 CDK stacks scaffolded and synthesizing cleanly
-- 14 DynamoDB tables provisioned (PAY_PER_REQUEST, KMS-CMK, PITR, RETAIN)
-- 5 S3 buckets with Bucket Keys enabled
-- 3 customer-managed KMS keys (data, curated, logs)
-- Bedrock Guardrail with PII + content + prompt-attack filters
-- Setup wizard Q1-Q4 (AWS creds, region, real Bedrock InvokeModel test, Docker check)
-- Status script with 14 health checks
-- Orchestrator Hono server with `/health`, `/ready`, `/`
+- **Slack adapter** — Events API + slash commands + signature verification + per-user chatId scoping (so shared channels don't collapse everyone's memory into one bucket). Replies pass through a markdown → mrkdwn translator so the model's GitHub markdown renders correctly (`### → *bold*`, `[text](url) → <url|text>`, `--- → blank line`).
+- **Telegram adapter** — per-agent webhook routing, voice transcription via Amazon Transcribe (voice-in → transcript → agent loop → optional Polly voice reply), photo + PDF multimodal inline up to 20 MB.
+- **Dashboard SPA** at `/dashboard` — Mission Control: Overview (today spend, kill-switch status, active add-ons), Agents (file editor + version history), Chat (SSE streaming), Sessions, Usage, Memories, Hive, Missions (kanban), Scheduled, Vectors (with ingest UI), Audit, Kill switches.
 
-### Session 2 (Deployable pipeline) ✅
+### Agent capabilities (Bedrock tools)
 
-- Setup wizard Q5-Q12 (ECR, tier, Slack, Telegram, dashboard token, manifest bucket, config dir, artifact write)
-- Deploy CLI with idempotent docker-build-push-deploy + Tier B confirmation gate
-- VPC endpoint coverage: Bedrock Runtime, Secrets Manager, ECR (API+DKR), CloudWatch Logs+Metrics, SNS, SQS, STS, plus 3 conditional at tier 2 (Athena, Glue, Bedrock Agent Runtime)
-- IAM tightening with explicit PolicyStatements (no cross-stack auto-grant cycles)
-- Fargate task definition with secrets injection, ALB, target group, ECS service, auto-scaling (2-4 tasks across AZs)
+- `get_time`, `list_agents` — boring but useful
+- `add_memory`, `list_memories`, `forget_memory` — per-(agent, chat) long-term recall, top-10 by importance auto-injected into every turn's system prompt
+- `s3_vectors_search`, `ingest_document` — Titan v2 embeddings, paragraph-aware chunker, S3 JSONL store, citation-bearing retrieval; PDF + DOCX + HTML + Markdown + plain text
+- `dynamodb_query` — allowlisted-table reads with PK + optional SK prefix, per-table caps
+- `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task` — one-shot reminders + recurring jobs, fired by in-process scheduler tick every 30 s
+- `send_dm`, `read_inbox` — inter-agent messaging; queued messages auto-inject into recipient's next system prompt
+- `log_to_hive`, `search_hive` — cross-agent, cross-chat shared scratchpad
+- `create_mission`, `list_missions`, `update_mission` — tracked work units with Haiku 4.5 auto-assigning the owner agent
+- `generate_image` — Amazon Nova Canvas via Bedrock, presigned S3 URL returned
+- `send_email` — Amazon SES v2, multipart HTML + plain, recipient + body caps
+- `web_search` — adapter pattern; uses Tavily / Brave / Exa / Serper depending on which key is configured
+- `forget_me` — GDPR-style purge of every memory, session, scheduled task, and inbox item for the current chat (audit row stays with a pre-delete sha256)
 
-### Session 3 (Battle-test fix block) ✅
+### Safety + operations
 
-41 findings from 4 independent code reviews (CDK auditor, application reviewer, plan-vs-reality auditor, Codex external) addressed in one commit. Highlights:
+- **18 kill switches** in DynamoDB (30-s read cache, fail-open): `bedrock_global`, `tool_use`, `memory_writes`, `telegram_posting`, `slack_posting`, `audit_log_disabled`, `cost_cap_per_day`, `slack_signature_check_disabled`, `memory_ingest_disabled`, `tool_dispatch_disabled`, `guardrail_disabled`, `dashboard_read_disabled`, `media_upload_disabled`, `image_gen_disabled`, `tts_disabled`, `email_send_disabled`, `web_search_disabled`, `pii_redaction_enabled`
+- **Daily cost cap** — sums Bedrock `costUsd` across every registered agent for the UTC day; trips at the configured `CCE_DAILY_COST_CAP_USD` value
+- **Bedrock guardrail** with 19 PII entity types (NAME, EMAIL, PHONE, SSN, AWS keys, credit-card, passport, bank account, etc.), content filters, and prompt-attack detection
+- **PII redaction layer** — when `pii_redaction_enabled` is on, audit-log detail strings get an extra regex pass for email/SSN/CC/phone/AWS-keys/JWT/IPv4 before write
+- **Synthetic canary** — in-process tick fires `/api/test-turn` every 5 min on T1+, emits `canary_fired` audit row, pages SNS on 2 failures in 10 min
+- **Audit log** — dual write to DDB (hot path, day-partitioned) + S3 Object Lock (cold, 7-year retention, governance mode). IAM denies DeleteItem/UpdateItem on the audit table
+- **Mission Control dashboard** in CloudWatch — today's spend, scheduler ticks per 5 min, top-5 chats by cost (Logs Insights), Bedrock throttle + 5xx + canary widgets, alarm-status panel covering 7 alarms
+- **VPC Flow Logs** to the S3 logs bucket (90-day → Glacier, 730-day expire); enabled at T1+
+- **X-Ray** wrapping every AWS SDK v3 client (Bedrock, DDB, S3) at T2+
+- **WAFv2** on the ALB at T2+: rate limit (2000 req/5min/IP) + AWS Common Rules + Known Bad Inputs + Anonymous IP List
+- **CloudFront** edge in front of the ALB at T3 — cached `/dashboard`, passthrough `/api`, `/tg`, `/slack`; HTTP/2 + HTTP/3, TLS 1.2_2021. See [`docs/cloudfront-cutover.md`](./docs/cloudfront-cutover.md) for the apex DNS flip runbook.
 
-- **MessagingStack** (9th CDK stack): SNS config-invalidation topic, EventBridge rule on configBucket, SQS ingest queue + DLQ
-- **CloudWatch alarms**: error rate, fatal entries, Bedrock invocation throttles
-- **CloudTrail trail** with file validation
-- **S3 Object Lock audit bucket** with 7-year governance retention (audit immutability)
-- **HTTPS via optional `ACM_CERT_ARN`** with HTTP → HTTPS redirect
-- **SSM endpoints + IAM** so ECS Exec actually works (break-glass debugging)
-- **Constant-time PIN comparison**, `resetEnvCache()` for tests, secure headers middleware
-- **41 unit tests** across 5 files: env validation, server routes, crypto, YAML renderer, error classifier
+### Developer experience
 
-### Session 4 (Surfaces + agent loop) 🚧 next
-
-Coming up:
-- Slack adapter with HMAC signature verification + persona override
-- Telegram adapter with per-agent webhook routing + file send markers
-- Bedrock Converse client wrapper with cross-region inference profile handling
-- Agent loop with tool dispatch
-- Minimal state repos (sessions, audit_log, hive_mind)
-- First end-to-end `@claw hello` → Bedrock → reply round trip
+- **Setup wizard** — 12 questions + Q11b add-on block. Picks tier, daily cost cap, Slack/Telegram tokens, dashboard token + PIN + kill phrase, image-gen/TTS on/off, SES sender, web-search vendor key
+- **Deploy CLI** — Docker build + ECR push + 10-stack `cdk deploy` + secret population + manifest upload + ALB health poll
+- **Deploy rollback** — `npm run deploy:rollback` retags ECR `:latest` from the previous manifest and forces an ECS roll; 60-second revert
+- **Status script** — 14-check health gate for CI
+- **118 unit tests** (vitest), strict typecheck
 
 ---
 
-## Layout
+## Pricing tiers
 
-```
-.
-├── infra/                        AWS CDK app (9 stacks)
-│   ├── bin/app.ts                entry, dependency-ordered composition
-│   └── lib/
-│       ├── constants.ts          resource names, model IDs, tier defaults
-│       ├── interfaces.ts         cross-stack prop interfaces
-│       ├── network-stack.ts      VPC, NAT, security groups, 12 endpoints
-│       ├── storage-stack.ts      5 S3 buckets + audit lock + 3 KMS CMKs
-│       ├── secrets-stack.ts      5 Secrets Manager entries (placeholder JSON)
-│       ├── iam-stack.ts          task role with least-privilege grants
-│       ├── dynamo-stack.ts       14 DDB tables + GSIs + TTL
-│       ├── guardrails-stack.ts   Bedrock Guardrail
-│       ├── compute-stack.ts      ECR import + Fargate + ALB + auto-scaling
-│       ├── observability-stack.ts log group + 3 alarms + CloudTrail
-│       └── messaging-stack.ts    SNS + EventBridge rule + SQS + DLQ
-├── src/                          orchestrator (Fargate container)
-│   ├── index.ts                  boot path with graceful shutdown
-│   ├── server.ts                 Hono app with security headers
-│   ├── config/env.ts             zod env validation
-│   └── observability/logger.ts   pino structured logger
-├── scripts/                      developer experience
-│   ├── setup.ts                  12-question setup wizard
-│   ├── deploy.ts                 build + push + deploy + populate secrets
-│   ├── status.ts                 14-check health gate
-│   └── lib/                      ANSI, prompt, AWS checks, crypto, YAML, shell
-├── BUILD_PLAN.html               master architecture (open in browser)
-├── BUILD_LOG.md                  session-by-session progress
-├── BATTLE_TEST_REPORT.md         findings from 4-agent review + Codex
-├── Dockerfile                    3-stage build, non-root, healthcheck
-└── README.md                     this file
-```
+Tier is picked in the setup wizard and written to `CCE_TIER` in `.env`. CDK reads it and gates resources accordingly. Tier upgrades are non-destructive (NAT count is capped at 2 across tiers to avoid VPC re-layout).
+
+| Tier | Label | Compute | Logs | Edge | Approx fixed/mo |
+|---|---|---|---|---|---|
+| **T0** | Hobby | 1× Fargate (0.5 vCPU / 1 GB), 1 NAT | 7-day retention | — | ~$50 |
+| **T1** | Standard *(default)* | 2× HA (1 vCPU / 2 GB) | 30-day, Flow Logs ON, canary ON | — | ~$140 |
+| **T2** | Pro | autoscale 2–10 (2 vCPU / 4 GB) | 90-day, X-Ray ON | WAF on ALB | ~$350 |
+| **T3** | Enterprise | autoscale 3–20 | 365-day | WAF + CloudFront edge | ~$500–800 |
+
+Variable cost: Bedrock tokens (Sonnet $3/$15 per 1M, Haiku $0.80/$4, Opus $15/$75, Nova Canvas $0.06/image, Titan embed $0.02/1M). Daily cost cap kill switch protects against runaway spend.
+
+---
+
+## Add-ons (opt-in, vendor-keyed)
+
+| Add-on | Required | Switch | Notes |
+|---|---|---|---|
+| Image generation | Bedrock Nova Canvas access (in IAM by default) | `image_gen_disabled` | Bedrock-native, no vendor key |
+| Voice replies (TTS) | Polly IAM (in default) | `tts_disabled` | Voice-in → voice-out on Telegram |
+| Email send | `CCE_EMAIL_FROM` env + verified SES sender | `email_send_disabled` | Multipart HTML + plain, 5-recipient cap |
+| Web search | `TAVILY_API_KEY` *or* `BRAVE_SEARCH_API_KEY` *or* `EXA_API_KEY` *or* `SERPER_API_KEY` | `web_search_disabled` | Adapter picks first configured vendor |
+
+Tools that don't have their required env var simply don't register at boot. The orchestrator logs a one-line skip and keeps going.
 
 ---
 
@@ -172,146 +161,164 @@ Coming up:
 
 | Command | What it does |
 |---|---|
-| `npm run setup` | Interactive 12-question wizard. Validates AWS creds, Bedrock access, Docker. Writes `.env` and `claudeclaw.config.yaml`. |
+| `npm run setup` | Interactive 12-question wizard (+ Q11b add-ons). Validates AWS creds, Bedrock access, Docker. Writes `.env` and `claudeclaw.config.yaml`. |
 | `npm run status` | 14 health checks. Exits 1 on failure. Safe to run in CI. |
 | `npm run deploy` | Pre-check → CDK bootstrap → Docker build → ECR push → confirmation gate → `cdk deploy` → populate secrets → ALB health poll. |
-| `npm run deploy -- --image-only` | Skip CDK, just rebuild and roll the Fargate service with the new image. |
 | `npm run deploy -- --yes` | Skip the confirmation gate. Use in CI only. |
-| `npm test` | vitest. Currently 41 tests, must pass. |
+| `npm run deploy:rollback` | Retag ECR `:latest` from the previous manifest + force ECS roll. `--list` shows recent deploys, `--to=<sha>` picks one. |
+| `npm test` | vitest. 118 tests, must pass. |
 | `npm run typecheck` | `tsc --noEmit`. Strict mode. |
-| `npm run build` | Compile `src/` to `dist/` (production build). |
+| `npm run build` | Compile `src/` to `dist/`. |
 | `npm run synth` | `cdk synth` (CDK validation, doesn't deploy). |
 | `npm run dev` | tsx watch (local orchestrator). |
 
 ---
 
-## Configuration
+## Dashboard JSON API
 
-All configuration goes through `.env` (gitignored) and `claudeclaw.config.yaml` (committable). The setup wizard writes both. Manual edits are fine, but re-running setup is idempotent and validates everything.
+All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is the UI on top.
 
-Key env vars (full list in `.env.example`):
+| Route | Method | Purpose |
+|---|---|---|
+| `/api/agents` | GET | List configured agents + system-prompt previews |
+| `/api/agents/:id/file` | GET, PUT | Read/save agent CLAUDE.md (writes a new revision) |
+| `/api/agents/:id/history` | GET | List revisions of an agent's file |
+| `/api/agents/:id/history/:revId` | GET | Read a specific revision's body |
+| `/api/sessions` | GET | Recent sessions (per agent + chat) |
+| `/api/usage` | GET | Token usage rows, summed totals; `?days=7&agentId=main` |
+| `/api/cost-today` | GET | Sum of today's Bedrock cost across all agents |
+| `/api/audit` | GET | Audit rows from the last N days |
+| `/api/memories` | GET | Memories for a `?chatId=X` |
+| `/api/scheduled` | GET, DELETE | List + cancel scheduled tasks |
+| `/api/inbox` | GET | Inter-agent inbox for an agent |
+| `/api/hive` | GET | Recent Hive Mind notes |
+| `/api/missions` | GET, POST status | Kanban data + status transitions |
+| `/api/vectors`, `/api/ingest` | GET, POST, DELETE | List + add + remove docs from the vector index |
+| `/api/tier` | GET | Active tier + label + cost cap + X-Ray flag |
+| `/api/addons` | GET | What's configured, what's tripped, what's active |
+| `/api/kill-switches` | GET, POST | Read + flip kill switches |
+| `/api/test-turn` | POST | Drive a full agent turn server-side (no Telegram/Slack needed) |
+| `/api/test-turn/stream` | POST | Same, with SSE chunk streaming |
+| `/api/export` | GET, DELETE | Per-chat data export (GDPR portability) and purge (GDPR erasure). DELETE requires `X-Dashboard-User` header. |
 
-```bash
-# AWS context
-AWS_ACCOUNT_ID=
-AWS_REGION=us-east-1
+---
 
-# Bedrock (resolved by setup wizard via ListInferenceProfiles)
-BEDROCK_OPUS_MODEL=us.anthropic.claude-opus-4-7-...
-BEDROCK_SONNET_MODEL=us.anthropic.claude-sonnet-4-6-...
-BEDROCK_HAIKU_MODEL=us.anthropic.claude-haiku-4-5-...
-BEDROCK_DEFAULT_MODEL=  # defaults to Sonnet
-BEDROCK_EMBED_MODEL=amazon.titan-embed-text-v2:0
+## Layout
 
-# Deploy targets
-CDK_STACK_NAME=CCE
-ECR_REPO_NAME=claudeclaw-orchestrator
-DEPLOY_TIER=1   # 0/1/2
-DEPLOY_MANIFEST_BUCKET=
-
-# Optional: HTTPS via ACM
-ACM_CERT_ARN=arn:aws:acm:...    # if set, deploy adds HTTPS:443 listener
-
-# Surfaces (at least one required)
-SLACK_BOT_TOKEN=xoxb-...
-SLACK_SIGNING_SECRET=
-TELEGRAM_TOKENS_JSON={"main":"..."}
-TELEGRAM_WEBHOOK_SECRET=
-
-# Generated by setup
-DASHBOARD_TOKEN=
-APP_ENCRYPTION_KEY=
-EMERGENCY_KILL_PHRASE=
-SECURITY_PIN_HASH=
 ```
-
----
-
-## Deployment tiers
-
-Pick a tier in the setup wizard or via `--tier` on deploy.
-
-| Tier | Knowledge stores | Approx monthly | Best for |
-|---|---|---|---|
-| **0** | DynamoDB only | $170 | Personal, demo |
-| **1** | + S3 Vectors semantic search | $230 | **Recommended default** |
-| **2** | + Athena ad-hoc analytics + Bedrock Knowledge Bases | $260+ | Enterprise with structured data + connectors |
-
-Tier 2 conditionally provisions extra VPC endpoints (Athena, Glue, Bedrock Agent Runtime) and IAM grants. Upgrades are additive; downgrades require resource cleanup.
-
----
-
-## Cost expectation
-
-us-east-1, includes everything CDK provisions plus light usage (~200 messages/day).
-
-| Component | Light | Medium | Heavy |
-|---|---|---|---|
-| Fixed (ALB, NAT, 12 endpoints, KMS, Secrets) | ~$140 | ~$140 | ~$140 |
-| Fargate (2 tasks, 1 vCPU, 2 GB) | $72 | $100 | $144 |
-| DynamoDB on-demand | $1 | $5 | $20 |
-| CloudWatch Logs ingest | $10 | $30 | $100 |
-| S3 storage | $2 | $5 | $15 |
-| Bedrock Sonnet (default) | $4 | $19 | $93 |
-| Bedrock Haiku (memory ingest) | $1 | $5 | $25 |
-| **Tier 0 total** | **$230** | **$304** | **$537** |
-| Tier 1 (+ S3 Vectors + Titan embeddings) | +$3 | +$5 | +$17 |
-| Tier 2 (+ Athena scans + Bedrock KB OpenSearch) | +$30 | +$45 | +$90 |
-
-Cost levers: drop NAT entirely if endpoint coverage is sufficient ($60/mo), tighten CloudWatch Logs retention (7-day default already conservative), turn off CloudTrail data events.
-
----
-
-## Design discipline
-
-The Three Hills brief is the editorial filter for what ships in this repo. Two questions are asked of every proposed feature:
-
-1. Does it answer one of the user's two question shapes (structured row lookups or semantic search)?
-2. Is it a "must" rather than a "nice"?
-
-If the answer to both is yes, it ships. Otherwise it gets deferred to a tier-2 opt-in or dropped. ClaudeClaw OS has every feature; ClaudeClaw Enterprise has only the features that earn their place.
-
-The plan after Phase 1 (current) is:
-- **Phase 2:** Slack adapter with persona override, Bedrock client, agent loop, first round-trip
-- **Phase 3:** Telegram adapter with per-agent webhooks, file send markers, voice transcription
-- **Phase 4:** Memory pipeline (Haiku ingest, Titan embeddings, 5-search retrieval, decay)
-- **Phase 5:** Multi-agent picker + persona switching
-- **Phase 6:** Knowledge tools (S3 Vectors search, DynamoDB query, log-to-hive, send-dm)
-- **Phase 7:** Dashboard (Preact SPA with Mission Control kanban + chat + memories views)
-- **Phase 8:** Production hardening (kill switches, scheduled tasks, audit log writes, cost tracking)
-- **Phase 9 (optional, tier 2):** Athena query tool + Bedrock KB retrieve tool
-
----
-
-## What's NOT here yet
-
-The orchestrator currently exposes only `/health`, `/ready`, and `/`. No Slack or Telegram routes yet. The CDK stacks provision everything the runtime will need (DDB tables, S3 buckets, SQS queues, secrets, IAM grants), but the application code that uses them lands in subsequent sessions.
-
-You can deploy today and the orchestrator will boot cleanly with `/health` returning 200. It will report `/ready` as 503 until at least one surface is wired (session 4 work).
+.
+├── infra/                              AWS CDK app (10 stacks)
+│   ├── bin/app.ts                      entry, dependency-ordered composition
+│   └── lib/
+│       ├── constants.ts                resource names, model IDs, TIERS[]
+│       ├── interfaces.ts               cross-stack prop interfaces
+│       ├── network-stack.ts            VPC, 12 endpoints, Flow Logs to S3 (T1+)
+│       ├── storage-stack.ts            6 S3 buckets + 3 KMS CMKs + lifecycle
+│       ├── secrets-stack.ts            5 Secrets Manager entries
+│       ├── iam-stack.ts                task role with least-privilege grants
+│       ├── dynamo-stack.ts             14 DDB tables + GSIs + TTL
+│       ├── guardrails-stack.ts         Bedrock Guardrail (19 PII types)
+│       ├── compute-stack.ts            ECR + Fargate + ALB + autoscale + cert SAN
+│       ├── observability-stack.ts      log group + 7 alarms + dashboard + CloudTrail
+│       ├── messaging-stack.ts          SNS + EventBridge + SQS + DLQ
+│       └── security-stack.ts           WAFv2 (T2+) + CloudFront (T3)
+├── src/
+│   ├── index.ts                        boot path + scheduler + canary
+│   ├── server.ts                       Hono app, routes /tg /slack /api /dashboard
+│   ├── config/env.ts                   zod env validation
+│   ├── agent/
+│   │   ├── agent-loop.ts               Bedrock Converse + tool dispatch + memory injection
+│   │   ├── picker.ts                   slash / mention / sticky / default routing
+│   │   ├── commands.ts                 /start /help /newchat /model /agent...
+│   │   ├── memory-ingest.ts            Haiku 4.5 distillation on eviction
+│   │   ├── scheduler.ts                in-process scheduled-task tick
+│   │   └── canary.ts                   in-process synthetic canary (T1+)
+│   ├── adapters/
+│   │   ├── telegram/                   handler, parse, send, media (Transcribe+Polly)
+│   │   ├── slack/                      handler, verify (HMAC), send, mrkdwn translator
+│   │   └── dashboard/                  /api router, SPA shell, public/{index.html,app.js}
+│   ├── lib/
+│   │   ├── bedrock/                    Converse client + pricing
+│   │   ├── audit/audit-writer.ts       dual write DDB + S3 lock
+│   │   ├── usage/token-tracker.ts      per-call usage + daily cost sum
+│   │   ├── state/                      7 repos: sessions, memories, kill_switches,
+│   │   │                               scheduled, inter_agent, hive, mission, agent_file_history
+│   │   ├── tools/                      builtin, memory, schedule, agent, vector,
+│   │   │                               dynamodb, mission, nova-canvas, email,
+│   │   │                               web-search, privacy
+│   │   ├── search/adapters/            tavily, brave, exa, serper
+│   │   ├── vectors/                    embedder, chunker, ingest, store, extractors
+│   │   ├── transcribe/                 Amazon Transcribe job wrapper
+│   │   ├── polly/                      TTS wrapper
+│   │   ├── pii/redact.ts               regex redactor (audit-log secondary pass)
+│   │   ├── addons/registry.ts          conditional tool registration
+│   │   └── observability/xray.ts       SDK wrapper, gated on CCE_XRAY_ENABLED
+│   └── observability/logger.ts         pino structured logger
+├── scripts/
+│   ├── setup.ts                        12-question setup wizard
+│   ├── deploy.ts                       build + push + deploy + populate secrets
+│   ├── rollback.ts                     ECR retag + ECS roll
+│   ├── status.ts                       14-check health gate
+│   └── lib/                            ANSI, prompt, AWS checks, crypto, YAML, shell
+├── docs/
+│   ├── slack/                          app manifest JSON + README
+│   └── cloudfront-cutover.md           apex DNS flip runbook for T3
+├── BUILD_PLAN_V2.html, BUILD_PLAN_V3.html
+├── Dockerfile                          3-stage, ARM64, non-root, healthcheck
+└── README.md                           this file
+```
 
 ---
 
 ## Security model
 
-- **Encryption at rest:** every S3 bucket and DDB table uses customer-managed KMS keys. Bucket Keys cut KMS request cost by ~99%. Application-layer AES-256-GCM on top for message bodies, prompts, agent.yaml content.
-- **Encryption in transit:** TLS 1.2+ on every AWS API call. HTTPS on ALB when `ACM_CERT_ARN` is configured.
-- **Audit immutability:** every audit event double-writes to DynamoDB (with append-only IAM deny) AND to an S3 Object Lock bucket (7-year governance retention, write-once-read-many).
-- **Secret handling:** placeholders in CDK, real values populated post-deploy from `.env` via `aws secretsmanager put-secret-value`. The deploy script handles this. Secrets never appear in CDK templates or source.
-- **Signature verification:** Slack HMAC verification on every Events API call. Telegram webhook secret token on every update.
-- **Guardrails:** Bedrock Guardrail attached to every Converse call with PII anonymization, content filters, and prompt-injection detection.
-- **Kill switches:** 13 boolean flags in DynamoDB for runtime feature gating. ~2 second cache TTL.
-- **VPC endpoints:** all AWS service calls (Bedrock, S3, DDB, Secrets, ECR, CloudWatch, SNS, SQS, STS, SSM) traverse PrivateLink endpoints. No data leaves the AWS backbone.
-- **Constant-time PIN comparison:** dashboard PIN verification uses `timingSafeEqual` to prevent timing attacks.
+- **Encryption at rest:** every S3 bucket and DDB table uses customer-managed KMS keys. Bucket Keys cut KMS request cost by ~99%.
+- **Encryption in transit:** TLS 1.2+ on every AWS API call. HTTPS on ALB via ACM. TLSv1.2_2021 on CloudFront viewer cert at T3.
+- **Audit immutability:** every audit event double-writes to DynamoDB (with append-only IAM deny) AND to an S3 Object Lock bucket (7-year governance retention).
+- **Secret handling:** placeholders in CDK; real values populated post-deploy from `.env` via `aws secretsmanager put-secret-value`. Secrets never appear in CDK templates.
+- **Signature verification:** Slack HMAC verification (5-min replay window) on every Events API call. Telegram webhook secret token on every update.
+- **Guardrails:** Bedrock Guardrail attached to every Converse call with 19 PII filters, content filters, and prompt-injection detection.
+- **Kill switches:** 18 boolean flags in DynamoDB for runtime feature gating, 30-s cache.
+- **Daily cost cap:** soft enforcement via `cost_cap_per_day` switch + `CCE_DAILY_COST_CAP_USD`. Re-checked inside expensive tools (Nova Canvas).
+- **WAFv2 at T2+:** rate limit + 3 AWS managed rule groups (Common, Known Bad Inputs, Anonymous IP).
+- **Operator identity:** destructive `/api/export` DELETE requires `X-Dashboard-User` header; recorded on the audit row + on agent-file revisions.
 - **Append-only audit IAM deny:** the task role cannot DeleteItem, UpdateItem, or DeleteTable on the audit_log DDB table.
+- **VPC endpoints:** 12 PrivateLink endpoints (Bedrock, S3, DDB, Secrets, ECR ×2, CloudWatch ×2, SNS, SQS, STS, SSM); 3 more at T2+ (Athena, Glue, Bedrock Agent Runtime).
+- **VPC Flow Logs** to S3 (T1+), 90-day → Glacier.
+
+---
+
+## Design discipline
+
+Two questions are asked of every proposed feature:
+
+1. Does it answer one of the user's two question shapes (structured row lookups or semantic search) — or does it remove an operational risk?
+2. Is it a "must" rather than a "nice"?
+
+If yes to both, it ships. Otherwise it gets deferred to a higher tier opt-in or dropped.
+
+---
+
+## What's NOT here yet (intentional defers)
+
+- **EventBridge Scheduler swap.** The in-process scheduler works; migration is on the roadmap if both Fargate replicas restart in the same 30-s window becomes a real problem.
+- **Slack `/slack/interactive` Block Kit modals.** Endpoint stubs are wired; modal/button dispatch is a follow-up.
+- **Cookie-session dashboard auth.** Bearer-only today. Cookie sessions land with the Cognito multi-tenant story.
+- **AWS Config + Security Hub.** Worth a dedicated session once SOC 2 evidence is on the roadmap.
+- **DDB → S3 daily export.** PITR covers recovery; export is gated on the data lake decision.
+- **Secrets rotation Lambdas.** Manual rotation works at single-tenant scale.
+- **Cognito multi-tenant.** ClaudeClaw is single-tenant on purpose. See the README's product strategy notes for the pattern-1 (deploy-per-customer) vs pattern-3 (hybrid) tradeoff.
+- **Phase 9 Tier-2 tools** (Athena query, Bedrock KB retrieve, OpenSearch Serverless). Code is ready; provisioning is gated on a real data lake.
+- **CloudFront WAF** (separate `CLOUDFRONT`-scope WebACL in us-east-1). Regional WAF on the ALB still covers all traffic through CloudFront.
+- **ALB hard-gating on the CloudFront origin header.** Today the bearer auth on `/api/*` is the real security boundary; ALB-side rejection of non-CloudFront traffic is documented as a follow-up in `docs/cloudfront-cutover.md`.
 
 ---
 
 ## Acknowledgements
 
-- Built on AWS [Bedrock](https://aws.amazon.com/bedrock/) (Claude Opus 4.7, Sonnet 4.6, Haiku 4.5; Titan Text Embeddings V2)
+- Built on AWS [Bedrock](https://aws.amazon.com/bedrock/) (Claude Opus 4.7, Sonnet 4.6, Haiku 4.5; Titan Embed v2; Amazon Nova Canvas)
 - Inherits design opinions from [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os)
-- Architecture discipline from the Three Hills brief (Salesforce/HubSpot/payroll on AWS reference design)
-- Battle-tested by parallel CDK / application / plan-vs-reality / Codex reviewers before any AWS spend
+- 4-agent gap-analysis review (plan-vs-code auditor, security reviewer, exploration sweeper, v2-leftover auditor) ran across every major phase before merge
 
 ---
 
