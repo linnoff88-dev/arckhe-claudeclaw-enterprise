@@ -763,10 +763,64 @@ async function render() {
     };
     const fn = renderers[state.view] || renderOverview;
     await fn();
+    // D3: keying the data-view attribute restarts the CSS fade-in.
+    const main = $('#main');
+    if (main) main.dataset.view = state.view;
+    // D3: wrap any table inside #main in a scrollable container so the
+    // mobile media query can scroll horizontally without breaking the
+    // viewport. Skips tables that are already wrapped.
+    $$('#main table').forEach((t) => {
+      if (t.parentElement && !t.parentElement.classList.contains('table-wrap')) {
+        const wrap = document.createElement('div');
+        wrap.className = 'table-wrap';
+        t.parentElement.insertBefore(wrap, t);
+        wrap.appendChild(t);
+      }
+    });
   } catch (err) {
     console.error(err);
     toast(err.message, 'error');
   }
 }
 
+// D3: first-run welcome modal. Shows once per session and once per
+// machine (sessionStorage AND localStorage flag). Dismissing sets both.
+function maybeShowWelcome() {
+  const seenSession = sessionStorage.getItem('claudeclaw_seen');
+  const seenEver = localStorage.getItem('claudeclaw_seen');
+  if (seenSession || seenEver) return;
+  const root = $('#modal-root');
+  if (!root) return;
+  root.innerHTML = `
+    <div class="welcome-overlay" id="welcome-overlay" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+      <div class="welcome-modal">
+        <h2 id="welcome-title">Welcome to Mission Control</h2>
+        <p class="muted">A quick three-step orientation so the rest of the UI feels less mysterious.</p>
+        <ol>
+          <li><strong>Sign in with your dashboard token.</strong> Recoverable any time with <code>aws secretsmanager get-secret-value --secret-id /claudeclaw/dashboard</code>.</li>
+          <li><strong>Use the top nav to switch views.</strong> Overview is the at-a-glance state; Chat lets you drive a turn end-to-end.</li>
+          <li><strong>Kill switches</strong> are your circuit breakers. Trip them when something downstream is misbehaving and disarm when fixed. Effects propagate in ~10s.</li>
+        </ol>
+        <div class="actions">
+          <button class="action" id="welcome-dismiss">Got it</button>
+        </div>
+      </div>
+    </div>
+  `;
+  $('#welcome-dismiss').addEventListener('click', () => {
+    sessionStorage.setItem('claudeclaw_seen', '1');
+    localStorage.setItem('claudeclaw_seen', '1');
+    root.innerHTML = '';
+  });
+  // ESC dismisses
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape') $('#welcome-dismiss')?.click();
+    },
+    { once: true },
+  );
+}
+
+maybeShowWelcome();
 render();

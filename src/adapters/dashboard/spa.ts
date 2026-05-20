@@ -70,6 +70,13 @@ export function buildDashboardSpaRouter(): Hono {
     );
     return c.body(body, 200, { 'Content-Type': contentType });
   });
+  router.get('/style.css', async (c) => {
+    const { body, contentType } = await loadAsset(
+      'style.css',
+      'text/css; charset=utf-8',
+    );
+    return c.body(body, 200, { 'Content-Type': contentType });
+  });
   router.get('/healthz', (c) => c.text('ok'));
 
   return router;
