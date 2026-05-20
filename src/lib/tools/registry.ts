@@ -12,6 +12,7 @@
  */
 
 import type { Tool as BedrockTool } from '@aws-sdk/client-bedrock-runtime';
+import { emitToolMetric } from '../../observability/emf.js';
 
 export interface ToolContext {
   agentId: string;
@@ -62,11 +63,33 @@ class ToolRegistry {
   ): Promise<ToolResult> {
     const handler = this.tools.get(name);
     if (!handler) {
+      // Track dispatch failures too so an "Unknown" bar shows up in the
+      // dashboard rather than the call disappearing silently.
+      emitToolMetric({
+        toolName: name,
+        agentId: ctx.agentId,
+        latencyMs: 0,
+        isError: true,
+      });
       return { text: `Unknown tool: ${name}`, isError: true };
     }
+    const startedAt = Date.now();
     try {
-      return await handler.invoke(args, ctx);
+      const result = await handler.invoke(args, ctx);
+      emitToolMetric({
+        toolName: name,
+        agentId: ctx.agentId,
+        latencyMs: Date.now() - startedAt,
+        isError: Boolean(result.isError),
+      });
+      return result;
     } catch (err) {
+      emitToolMetric({
+        toolName: name,
+        agentId: ctx.agentId,
+        latencyMs: Date.now() - startedAt,
+        isError: true,
+      });
       const msg = err instanceof Error ? err.message : String(err);
       return { text: `Tool '${name}' failed: ${msg}`, isError: true };
     }

@@ -411,6 +411,40 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
       }),
     );
 
+    // D2: per-tool invocation metrics. EMF lines from src/lib/tools/registry.ts
+    // populate the ClaudeClaw namespace (Metrics: ToolInvocation, ToolLatency,
+    // ToolError; Dimensions: ToolName, AgentId). Tool names are dynamic, so we
+    // use Logs Insights for "top N" rather than enumerating Metric() calls at
+    // synth time.
+    dashboard.addWidgets(
+      new LogQueryWidget({
+        title: 'Top 10 tools by invocations (last 1h)',
+        logGroupNames: [this.orchestratorLogGroup.logGroupName],
+        queryString:
+          'fields @timestamp, ToolName, ToolInvocation, ToolError\n' +
+          '| filter ispresent(ToolName)\n' +
+          '| stats sum(ToolInvocation) as invocations, sum(ToolError) as errors by ToolName\n' +
+          '| sort invocations desc\n' +
+          '| limit 10',
+        view: LogQueryVisualizationType.TABLE,
+        width: 12,
+        height: 6,
+      }),
+      new LogQueryWidget({
+        title: 'Tool latency p95 / p50 (last 1h)',
+        logGroupNames: [this.orchestratorLogGroup.logGroupName],
+        queryString:
+          'fields @timestamp, ToolName, ToolLatency\n' +
+          '| filter ispresent(ToolName) and ispresent(ToolLatency)\n' +
+          '| stats pct(ToolLatency, 50) as p50_ms, pct(ToolLatency, 95) as p95_ms, count() as samples by ToolName\n' +
+          '| sort p95_ms desc\n' +
+          '| limit 10',
+        view: LogQueryVisualizationType.TABLE,
+        width: 12,
+        height: 6,
+      }),
+    );
+
     dashboard.addWidgets(
       new AlarmStatusWidget({
         title: 'Alarm status',
