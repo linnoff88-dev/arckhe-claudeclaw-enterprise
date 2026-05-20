@@ -315,15 +315,10 @@ export class SecurityStack extends Stack {
         ],
       });
 
-      const configRecorder = new CfnConfigurationRecorder(this, 'ConfigRecorder', {
-        name: 'claudeclaw-config-recorder',
-        roleArn: configRole.roleArn,
-        recordingGroup: {
-          allSupported: true,
-          includeGlobalResourceTypes: true,
-        },
-      });
-
+      // AWS Config requires the delivery channel to exist BEFORE the
+      // configuration recorder, otherwise create+start fails with
+      // NoAvailableDeliveryChannelException. CDK doesn't infer this
+      // ordering on its own — we set it explicitly below.
       const configChannel = new CfnDeliveryChannel(this, 'ConfigDeliveryChannel', {
         name: 'claudeclaw-config-delivery',
         s3BucketName: props.logsBucket.bucketName,
@@ -332,7 +327,16 @@ export class SecurityStack extends Stack {
           deliveryFrequency: 'Six_Hours',
         },
       });
-      configChannel.addDependency(configRecorder);
+
+      const configRecorder = new CfnConfigurationRecorder(this, 'ConfigRecorder', {
+        name: 'claudeclaw-config-recorder',
+        roleArn: configRole.roleArn,
+        recordingGroup: {
+          allSupported: true,
+          includeGlobalResourceTypes: true,
+        },
+      });
+      configRecorder.addDependency(configChannel);
 
       // 15 managed rules. Each is a one-line declaration; AWS evaluates
       // and reports compliance. Skipping rules that don't apply to our
