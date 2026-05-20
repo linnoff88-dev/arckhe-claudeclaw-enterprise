@@ -61,7 +61,7 @@ jobs:
     if: inputs.confirm == 'deploy'
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.env == 'staging' && 'staging' || 'production' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Resolve env-specific values
         id: cfg
