@@ -31,7 +31,13 @@ import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Key } from 'aws-cdk-lib/aws-kms';
-import { RESOURCE_NAMES, TAGS, TIERS, bucketName } from './constants.js';
+import {
+  BEDROCK_MODELS,
+  RESOURCE_NAMES,
+  TAGS,
+  TIERS,
+  bucketName,
+} from './constants.js';
 import {
   cloudFrontOriginSecret,
   ORIGIN_HEADER_NAME,
@@ -225,18 +231,22 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         LOG_LEVEL: 'info',
         AWS_REGION: region,
         AWS_ACCOUNT_ID: account,
-        // Bedrock model IDs are forwarded from the deploy environment.
-        // Empty strings fall through to the orchestrator's `/ready`
-        // check which correctly reports not-ready.
-        BEDROCK_OPUS_MODEL: process.env.BEDROCK_OPUS_MODEL ?? '',
-        BEDROCK_SONNET_MODEL: process.env.BEDROCK_SONNET_MODEL ?? '',
+        // Bedrock model IDs. The deploy environment can override via
+        // BEDROCK_*_MODEL env vars (local `npm run deploy` reads them
+        // from .env). When unset (e.g. CI deploys, which don't carry
+        // the .env file), we fall back to the canonical inference
+        // profile IDs in BEDROCK_MODELS. Result: CI deploys produce a
+        // working task def without having to plumb model IDs through
+        // workflow inputs.
+        BEDROCK_OPUS_MODEL: process.env.BEDROCK_OPUS_MODEL || BEDROCK_MODELS.opus,
+        BEDROCK_SONNET_MODEL: process.env.BEDROCK_SONNET_MODEL || BEDROCK_MODELS.sonnet,
         BEDROCK_DEFAULT_MODEL:
-          process.env.BEDROCK_DEFAULT_MODEL ??
-          process.env.BEDROCK_SONNET_MODEL ??
-          process.env.BEDROCK_HAIKU_MODEL ??
-          '',
-        BEDROCK_HAIKU_MODEL: process.env.BEDROCK_HAIKU_MODEL ?? '',
-        BEDROCK_EMBED_MODEL: process.env.BEDROCK_EMBED_MODEL ?? 'amazon.titan-embed-text-v2:0',
+          process.env.BEDROCK_DEFAULT_MODEL ||
+          process.env.BEDROCK_SONNET_MODEL ||
+          BEDROCK_MODELS.sonnet,
+        BEDROCK_HAIKU_MODEL: process.env.BEDROCK_HAIKU_MODEL || BEDROCK_MODELS.haiku,
+        BEDROCK_EMBED_MODEL:
+          process.env.BEDROCK_EMBED_MODEL || BEDROCK_MODELS.embedTitanV2,
         CONFIG_BUCKET: bucketName(RESOURCE_NAMES.configBucket, account, region),
         RAW_BUCKET: bucketName(RESOURCE_NAMES.rawBucket, account, region),
         CURATED_BUCKET: bucketName(RESOURCE_NAMES.curatedBucket, account, region),
