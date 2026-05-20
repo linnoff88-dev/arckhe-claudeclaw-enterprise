@@ -2,7 +2,7 @@
 
 > Bedrock-native AI orchestrator. Single Fargate service hosting many agent policies. Slack + Telegram surfaces. Mission Control SPA. CloudFront edge at T3. One repo, four tiers, deploy in two commands.
 
-[![Build status](https://img.shields.io/badge/build-green-success)]() [![Stacks](https://img.shields.io/badge/cdk%20stacks-10-blue)]() [![Tests](https://img.shields.io/badge/tests-118%20passing-success)]() [![Tiers](https://img.shields.io/badge/tiers-T0%20%C2%B7%20T1%20%C2%B7%20T2%20%C2%B7%20T3-blueviolet)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
+[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml) [![Stacks](https://img.shields.io/badge/cdk%20stacks-10-blue)]() [![Tests](https://img.shields.io/badge/tests-118%20passing-success)]() [![Tiers](https://img.shields.io/badge/tiers-T0%20%C2%B7%20T1%20%C2%B7%20T2%20%C2%B7%20T3-blueviolet)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
 
 ---
 

@@ -1,6 +1,13 @@
 import { Stack } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { Role, ServicePrincipal, PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';
+import {
+  Role,
+  ServicePrincipal,
+  PolicyStatement,
+  Effect,
+  FederatedPrincipal,
+  OpenIdConnectProvider,
+} from 'aws-cdk-lib/aws-iam';
 import { TAGS } from './constants.js';
 import type {
   BaseStackProps,
@@ -399,6 +406,134 @@ export class IamStack extends Stack implements IamOutputs {
         resources: ['*'],
       }),
     );
+
+    // ─── GitHub Actions deploy role (A2) ────────────────────────
+    // Gated on CCE_CICD_ENABLED=1 so the role only materializes when CI
+    // is opted in. The role trusts the existing account OIDC provider
+    // for token.actions.githubusercontent.com, scoped to this repo on
+    // main / staging refs and the `production` / `staging` GH environments.
+    if (process.env.CCE_CICD_ENABLED === '1') {
+      const repoSubject = 'repo:earlyaidopters/claudeclaw-enterprise';
+      const oidcProvider = OpenIdConnectProvider.fromOpenIdConnectProviderArn(
+        this,
+        'GithubOidcProvider',
+        `arn:aws:iam::${this.account}:oidc-provider/token.actions.githubusercontent.com`,
+      );
+      const cicdRole = new Role(this, 'GithubDeployRole', {
+        roleName: 'ClaudeClawGitHubDeploy',
+        assumedBy: new FederatedPrincipal(
+          oidcProvider.openIdConnectProviderArn,
+          {
+            StringEquals: {
+              'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+            },
+            StringLike: {
+              'token.actions.githubusercontent.com:sub': [
+                `${repoSubject}:ref:refs/heads/main`,
+                `${repoSubject}:ref:refs/heads/staging`,
+                `${repoSubject}:environment:production`,
+                `${repoSubject}:environment:staging`,
+              ],
+            },
+          },
+          'sts:AssumeRoleWithWebIdentity',
+        ),
+        description: 'GitHub Actions OIDC deploy role for ClaudeClaw',
+      });
+
+      // CDK CLI assumes the four cdk-* roles produced by `cdk bootstrap`.
+      // The cfn-exec role is assumed by CloudFormation itself, not the CLI,
+      // so it's not needed in this allow-list.
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'AssumeCdkBootstrapRoles',
+          effect: Effect.ALLOW,
+          actions: ['sts:AssumeRole'],
+          resources: [
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-deploy-role-${this.account}-*`,
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-file-publishing-role-${this.account}-*`,
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-image-publishing-role-${this.account}-*`,
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-lookup-role-${this.account}-*`,
+          ],
+        }),
+      );
+
+      // ECR auth + push for the orchestrator image (built outside cdk-assets).
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'EcrAuth',
+          effect: Effect.ALLOW,
+          actions: ['ecr:GetAuthorizationToken'],
+          resources: ['*'],
+        }),
+      );
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'EcrPushOrchestrator',
+          effect: Effect.ALLOW,
+          actions: [
+            'ecr:BatchCheckLayerAvailability',
+            'ecr:GetDownloadUrlForLayer',
+            'ecr:BatchGetImage',
+            'ecr:InitiateLayerUpload',
+            'ecr:UploadLayerPart',
+            'ecr:CompleteLayerUpload',
+            'ecr:PutImage',
+            'ecr:DescribeRepositories',
+            'ecr:DescribeImages',
+          ],
+          resources: [
+            `arn:aws:ecr:${this.region}:${this.account}:repository/claudeclaw-orchestrator`,
+          ],
+        }),
+      );
+
+      // Force ECS rollout after the new image is published.
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'EcsForceRollout',
+          effect: Effect.ALLOW,
+          actions: [
+            'ecs:UpdateService',
+            'ecs:DescribeServices',
+            'ecs:DescribeTasks',
+            'ecs:ListTasks',
+          ],
+          resources: [
+            `arn:aws:ecs:${this.region}:${this.account}:service/claudeclaw-cluster/claudeclaw-service`,
+            `arn:aws:ecs:${this.region}:${this.account}:task/claudeclaw-cluster/*`,
+          ],
+        }),
+      );
+
+      // Smoke check after deploy needs the dashboard token to hit /api/tier.
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'DashboardSecretRead',
+          effect: Effect.ALLOW,
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: [
+            `arn:aws:secretsmanager:${this.region}:${this.account}:secret:/claudeclaw/dashboard-*`,
+          ],
+        }),
+      );
+
+      // Read-only CloudFormation describe for diagnostics after deploy.
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'CloudFormationDescribe',
+          effect: Effect.ALLOW,
+          actions: [
+            'cloudformation:DescribeStacks',
+            'cloudformation:DescribeStackEvents',
+            'cloudformation:DescribeStackResources',
+            'cloudformation:GetTemplate',
+            'cloudformation:ListStacks',
+          ],
+          resources: ['*'],
+        }),
+      );
+    }
 
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {
