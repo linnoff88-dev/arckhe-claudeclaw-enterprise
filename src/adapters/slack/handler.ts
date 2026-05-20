@@ -22,6 +22,7 @@ import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
+import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 
@@ -155,7 +156,12 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
   // lineage distinct in shared channels. DMs (channel_type === 'im')
   // skip the user segment because the channel itself is 1:1.
   const userSeg = ev.channel_type === 'im' || !ev.user ? '' : `:${ev.user}`;
-  const chatId = `slack:${channel}${userSeg}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+  const nativeChatId = `slack:${channel}${userSeg}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+  // C3 owner aliasing: if the speaker is on the configured CCE_OWNER_SLACK_USERS
+  // list, route this turn into the shared `owner:<label>` namespace so it
+  // shares memory with the matching Telegram chat.
+  const ownerAlias = resolveOwnerChatId('slack', ev.user);
+  const chatId = ownerAlias ?? nativeChatId;
   const userId = ev.user;
 
   // Backwards-compat: pre-v3 sessions were keyed `slack:<channel>` (no

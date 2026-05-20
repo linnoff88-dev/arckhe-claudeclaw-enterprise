@@ -32,6 +32,7 @@ import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
+import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 
@@ -73,10 +74,16 @@ export function buildTelegramRouter(): Hono {
       'telegram message received',
     );
 
+    // C3 owner aliasing: if the chat is on CCE_OWNER_TELEGRAM_CHATS, all
+    // memory operations key on the shared owner namespace. Replies still
+    // go to the original Telegram chat (replyChatId).
+    const logicalChatId = resolveOwnerChatId('telegram', msg.chatId) ?? msg.chatId;
+
     // Ack first, process async. Telegram retries on non-200 within ~60s.
     void handleMessage(
       botAgentId,
-      msg.chatId,
+      msg.chatId, // replyChatId — used for all Telegram API calls
+      logicalChatId, // chatId — used for sessions, memories, audit
       msg.text,
       Number(msg.messageId),
       msg.attachment,
@@ -90,6 +97,7 @@ export function buildTelegramRouter(): Hono {
 
 async function handleMessage(
   botAgentId: string,
+  replyChatId: string,
   chatId: string,
   rawText: string,
   replyTo: number,
@@ -115,13 +123,14 @@ async function handleMessage(
       if (cmd.forwardedAgentId && cmd.forwardedText) {
         return handleMessage(
           botAgentId,
+          replyChatId,
           chatId,
           `/${cmd.forwardedAgentId} ${cmd.forwardedText}`,
           replyTo,
         );
       }
       if (cmd.reply) {
-        await sendMessage(botAgentId, chatId, cmd.reply, { replyToMessageId: replyTo });
+        await sendMessage(botAgentId, replyChatId, cmd.reply, { replyToMessageId: replyTo });
       }
       return;
     }
@@ -130,12 +139,12 @@ async function handleMessage(
   // Media path: download + store + decide if we can analyze inline
   let attachmentBlocks: AttachmentBlock[] = [];
   if (attachment) {
-    void sendChatAction(botAgentId, chatId, 'upload_document');
+    void sendChatAction(botAgentId, replyChatId, 'upload_document');
     const media = await downloadAndStore(botAgentId, chatId, attachment);
     if (!media) {
       await sendMessage(
         botAgentId,
-        chatId,
+        replyChatId,
         "I couldn't grab that file from Telegram. Try again?",
         { replyToMessageId: replyTo },
       );
@@ -143,7 +152,7 @@ async function handleMessage(
     }
     if (media.ackText) {
       // Non-analyzable media (large doc, transcribe failure) — ack + stop.
-      await sendMessage(botAgentId, chatId, media.ackText, {
+      await sendMessage(botAgentId, replyChatId, media.ackText, {
         replyToMessageId: replyTo,
       });
       return;
@@ -175,8 +184,8 @@ async function handleMessage(
   }
 
   // Streaming setup: post a placeholder, then edit it as text streams in.
-  void sendChatAction(botAgentId, chatId, 'typing');
-  const placeholder = await sendMessage(botAgentId, chatId, '…', {
+  void sendChatAction(botAgentId, replyChatId, 'typing');
+  const placeholder = await sendMessage(botAgentId, replyChatId, '…', {
     replyToMessageId: replyTo,
   });
   if (!placeholder.ok || !placeholder.messageId) {
@@ -201,8 +210,8 @@ async function handleMessage(
     lastSent = text;
     lastEditAt = now;
     const visible = decorateForStream(text, agent.personaPrefix);
-    void editMessage(botAgentId, chatId, placeholderId, visible);
-    void sendChatAction(botAgentId, chatId, 'typing');
+    void editMessage(botAgentId, replyChatId, placeholderId, visible);
+    void sendChatAction(botAgentId, replyChatId, 'typing');
   };
 
   try {
@@ -223,7 +232,7 @@ async function handleMessage(
       ? `\n\n_${result.modelId.split('.').pop()} · ${Math.round(result.latencyMs)}ms · $${result.costUsd.toFixed(4)}${result.toolCallCount > 0 ? ` · ${result.toolCallCount} tool` : ''}_`
       : '';
     const finalText = decorateForStream(result.text, agent.personaPrefix) + footer;
-    await editMessage(botAgentId, chatId, placeholderId, finalText);
+    await editMessage(botAgentId, replyChatId, placeholderId, finalText);
 
     // Voice reply: if the user spoke and TTS is enabled, follow up with
     // a voice note. We send the text edit first so the user always sees
@@ -239,7 +248,7 @@ async function handleMessage(
         const audio = await synthesize({ text: result.text });
         await sendVoice(
           botAgentId,
-          chatId,
+          replyChatId,
           {
             bytes: audio.bytes,
             filename: 'reply.ogg',
@@ -266,7 +275,7 @@ async function handleMessage(
     logger.error({ chatId, agentId: targetAgentId, errMessage }, 'agent turn failed');
     await editMessage(
       botAgentId,
-      chatId,
+      replyChatId,
       placeholderId,
       `Something went wrong: ${errMessage.slice(0, 300)}`,
     );

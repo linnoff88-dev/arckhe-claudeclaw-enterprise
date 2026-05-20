@@ -56,6 +56,16 @@ const envSchema = z.object({
   CCE_EMAIL_FROM: z.string().optional(),
   CCE_CANARY_ENABLED: z.string().optional(),
 
+  // ── Cross-surface owner aliasing (C3) ───────────────────────────
+  // CSV of Telegram chat IDs and Slack user IDs that should map to a
+  // single synthetic owner chatId. All matched interactions land in
+  // one memory namespace across surfaces.
+  CCE_OWNER_TELEGRAM_CHATS: z.string().optional(),
+  CCE_OWNER_SLACK_USERS: z.string().optional(),
+  // Default ('mark') lives in src/lib/identity/owner-alias.ts so zod's
+  // inferred type stays optional and existing tests don't have to add it.
+  CCE_OWNER_LABEL: z.string().optional(),
+
   // ── Add-on vendor keys (optional). Tools register themselves only
   // when their required key is present, so a deploy without any of
   // these still boots cleanly.
