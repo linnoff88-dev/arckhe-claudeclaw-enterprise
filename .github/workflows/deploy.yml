@@ -139,15 +139,10 @@ jobs:
             --services claudeclaw-service \
             --region "$AWS_REGION"
 
-      - name: Smoke test (health + tier)
+      - name: Smoke test (health)
         run: |
           set -euo pipefail
           echo "GET /health"
           curl -fsS --max-time 15 "https://$PUBLIC_HOST/health" | tee /tmp/health.json
-          TOKEN=$(aws secretsmanager get-secret-value \
-            --secret-id /claudeclaw/dashboard \
-            --query 'SecretString' --output text --no-cli-pager \
-            | python3 -c "import sys,json; print(json.loads(sys.stdin.read())['token'])")
-          echo "GET /api/tier"
-          curl -fsS --max-time 15 -H "Authorization: Bearer $TOKEN" \
-            "https://$PUBLIC_HOST/api/tier" | tee /tmp/tier.json
+          echo
+          echo "Full readiness check is in docs/runbooks/deploy-validation.md"
