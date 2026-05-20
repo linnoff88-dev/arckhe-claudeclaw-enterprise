@@ -79,8 +79,12 @@ const messaging = new MessagingStack(app, `${stackPrefix}-Messaging`, {
 const security = new SecurityStack(app, `${stackPrefix}-Security`, {
   ...baseProps,
   albArn: compute.albArn,
+  alertTopic: observability.alertTopic,
+  logsBucket: storage.logsBucket,
 });
 security.addDependency(compute);
+security.addDependency(observability);
+security.addDependency(storage);
 
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 // VPC Flow Logs write to the storage stack's logs bucket; the bucket

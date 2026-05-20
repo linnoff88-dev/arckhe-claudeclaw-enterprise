@@ -1,6 +1,22 @@
 import { Stack, CfnOutput, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { CfnWebACL, CfnWebACLAssociation } from 'aws-cdk-lib/aws-wafv2';
+import { CfnDetector as GuardDutyDetector } from 'aws-cdk-lib/aws-guardduty';
+import {
+  CfnConfigurationRecorder,
+  CfnDeliveryChannel,
+  ManagedRule,
+  ManagedRuleIdentifiers,
+} from 'aws-cdk-lib/aws-config';
+import { Rule } from 'aws-cdk-lib/aws-events';
+import { SnsTopic } from 'aws-cdk-lib/aws-events-targets';
+import type { ITopic } from 'aws-cdk-lib/aws-sns';
+import type { IBucket } from 'aws-cdk-lib/aws-s3';
+import {
+  Role as IamRole,
+  ServicePrincipal,
+  ManagedPolicy,
+} from 'aws-cdk-lib/aws-iam';
 import {
   Distribution,
   HttpVersion,
@@ -28,6 +44,12 @@ export interface SecurityStackProps extends BaseStackProps {
   /** ARN of the ALB to associate the web ACL with. Empty string means
    * the WAF is provisioned but unattached (T0/T1 fallback). */
   albArn?: string;
+  /** SNS topic ops alerts go to. Optional — when absent, B2 GuardDuty
+   * findings still go to CloudWatch Events history but no email/page. */
+  alertTopic?: ITopic;
+  /** S3 bucket the AWS Config delivery channel writes snapshots to.
+   * Required at T3 for B2. */
+  logsBucket?: IBucket;
 }
 
 /**
@@ -255,5 +277,92 @@ export class SecurityStack extends Stack {
       value: originHost,
       description: 'Hostname CloudFront uses to reach the ALB. Provisioned in compute-stack as a Route 53 alias.',
     });
+
+    // ── B2 · GuardDuty + AWS Config baseline (T3 only) ───────────
+    // GuardDuty: managed threat detection. Findings flow through
+    // EventBridge → the existing ops alert SNS topic.
+    // AWS Config: continuous compliance recording against ~15 managed
+    // rules. Delivery channel writes snapshots to the shared logs
+    // bucket under config/. The bucket policy for Config writes is
+    // added in storage-stack so the dependency direction stays
+    // storage → security and not the other way around.
+    const guardduty = new GuardDutyDetector(this, 'GuardDutyDetector', {
+      enable: true,
+      findingPublishingFrequency: 'FIFTEEN_MINUTES',
+    });
+
+    if (props.alertTopic) {
+      new Rule(this, 'GuardDutyFindingRule', {
+        ruleName: 'claudeclaw-guardduty-findings',
+        description: 'Forward GuardDuty findings to the ops alert SNS topic.',
+        eventPattern: {
+          source: ['aws.guardduty'],
+          detailType: ['GuardDuty Finding'],
+        },
+        targets: [new SnsTopic(props.alertTopic)],
+      });
+    }
+
+    // Skip Config provisioning if we don't have a logs bucket to deliver
+    // snapshots to. (The deploy-tier matrix guarantees logs bucket
+    // exists at T3 — this is defensive belt-and-suspenders.)
+    if (props.logsBucket) {
+      const configRole = new IamRole(this, 'ConfigServiceRole', {
+        assumedBy: new ServicePrincipal('config.amazonaws.com'),
+        description: 'AWS Config service role for recording + delivery',
+        managedPolicies: [
+          ManagedPolicy.fromAwsManagedPolicyName('service-role/AWS_ConfigRole'),
+        ],
+      });
+
+      const configRecorder = new CfnConfigurationRecorder(this, 'ConfigRecorder', {
+        name: 'claudeclaw-config-recorder',
+        roleArn: configRole.roleArn,
+        recordingGroup: {
+          allSupported: true,
+          includeGlobalResourceTypes: true,
+        },
+      });
+
+      const configChannel = new CfnDeliveryChannel(this, 'ConfigDeliveryChannel', {
+        name: 'claudeclaw-config-delivery',
+        s3BucketName: props.logsBucket.bucketName,
+        s3KeyPrefix: 'config',
+        configSnapshotDeliveryProperties: {
+          deliveryFrequency: 'Six_Hours',
+        },
+      });
+      configChannel.addDependency(configRecorder);
+
+      // 15 managed rules. Each is a one-line declaration; AWS evaluates
+      // and reports compliance. Skipping rules that don't apply to our
+      // architecture (e.g. db-encrypted for RDS — we have no RDS).
+      const ruleDefs: Array<[string, string]> = [
+        ['S3BucketPublicReadProhibited', ManagedRuleIdentifiers.S3_BUCKET_PUBLIC_READ_PROHIBITED],
+        ['S3BucketPublicWriteProhibited', ManagedRuleIdentifiers.S3_BUCKET_PUBLIC_WRITE_PROHIBITED],
+        ['S3BucketServerSideEncryptionEnabled', ManagedRuleIdentifiers.S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED],
+        ['IamRootAccessKeyCheck', ManagedRuleIdentifiers.IAM_ROOT_ACCESS_KEY_CHECK],
+        ['IamPasswordPolicy', ManagedRuleIdentifiers.IAM_PASSWORD_POLICY],
+        ['IamUserMfaEnabled', ManagedRuleIdentifiers.IAM_USER_MFA_ENABLED],
+        ['KmsCmkNotScheduledForDeletion', ManagedRuleIdentifiers.CMK_BACKING_KEY_ROTATION_ENABLED],
+        ['EncryptedVolumes', ManagedRuleIdentifiers.EBS_ENCRYPTED_VOLUMES],
+        ['CloudTrailEnabled', ManagedRuleIdentifiers.CLOUD_TRAIL_ENABLED],
+        ['CloudWatchAlarmActionCheck', ManagedRuleIdentifiers.CLOUDWATCH_ALARM_ACTION_CHECK],
+        ['VpcFlowLogsEnabled', ManagedRuleIdentifiers.VPC_FLOW_LOGS_ENABLED],
+        ['VpcDefaultSecurityGroupClosed', ManagedRuleIdentifiers.VPC_DEFAULT_SECURITY_GROUP_CLOSED],
+        ['SecretsManagerRotationEnabledCheck', ManagedRuleIdentifiers.SECRETSMANAGER_ROTATION_ENABLED_CHECK],
+        ['IncomingSshDisabled', ManagedRuleIdentifiers.EC2_SECURITY_GROUPS_INCOMING_SSH_DISABLED],
+        ['Ec2InstancesInVpc', ManagedRuleIdentifiers.EC2_INSTANCES_IN_VPC],
+      ];
+      for (const [id, identifier] of ruleDefs) {
+        const rule = new ManagedRule(this, id, { identifier });
+        rule.node.addDependency(configRecorder);
+      }
+
+      new CfnOutput(this, 'GuardDutyDetectorId', { value: guardduty.attrId });
+      new CfnOutput(this, 'ConfigRecorderName', {
+        value: 'claudeclaw-config-recorder',
+      });
+    }
   }
 }

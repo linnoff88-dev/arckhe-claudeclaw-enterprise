@@ -183,6 +183,32 @@ export class StorageStack extends Stack implements StorageOutputs {
       }),
     );
 
+    // AWS Config delivery channel writes snapshots to config/ prefix.
+    // The grants are inert without an associated ConfigRecorder +
+    // DeliveryChannel (provisioned by security-stack at T3); keeping
+    // them in storage-stack means no cross-stack bucket-policy cycle.
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSConfigBucketPermissionsCheck',
+        principals: [new ServicePrincipal('config.amazonaws.com')],
+        actions: ['s3:GetBucketAcl', 's3:ListBucket'],
+        resources: [this.logsBucket.bucketArn],
+      }),
+    );
+    this.logsBucket.addToResourcePolicy(
+      new PolicyStatement({
+        sid: 'AWSConfigBucketDelivery',
+        principals: [new ServicePrincipal('config.amazonaws.com')],
+        actions: ['s3:PutObject'],
+        resources: [`${this.logsBucket.bucketArn}/config/AWSLogs/${account}/Config/*`],
+        conditions: {
+          StringEquals: {
+            's3:x-amz-acl': 'bucket-owner-full-control',
+          },
+        },
+      }),
+    );
+
     // ELBv2 access logs need a specific principal too. In us-east-1 the
     // ELB account ID is 127311923021. (Different in other regions.)
     // CDK normally handles this via `loadBalancer.logAccessLogs`, but
