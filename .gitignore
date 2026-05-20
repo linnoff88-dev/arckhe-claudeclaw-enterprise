@@ -11,6 +11,7 @@ build/
 # CDK
 cdk.out/
 cdk-outputs.json
+cdk-outputs.*.json
 .cdk.staging/
 cdk.context.json
 
@@ -21,6 +22,10 @@ cdk.context.json
 .env
 .env.local
 .env.*.local
+# Per-environment .env files (e.g. .env.staging). The *.example
+# templates ARE checked in.
+.env.staging
+.env.production
 claudeclaw.config.yaml
 
 # Test coverage

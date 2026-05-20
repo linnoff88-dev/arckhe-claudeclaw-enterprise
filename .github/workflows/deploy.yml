@@ -7,8 +7,16 @@ name: Deploy
 on:
   workflow_dispatch:
     inputs:
+      env:
+        description: 'Target environment'
+        required: true
+        default: 'prod'
+        type: choice
+        options:
+          - prod
+          - staging
       tier:
-        description: 'Deploy tier (1/2/3)'
+        description: 'Deploy tier (1/2/3) — must match env'
         required: false
         default: '3'
       confirm:
@@ -28,10 +36,9 @@ permissions:
 env:
   AWS_REGION: us-east-1
   AWS_ACCOUNT_ID: '637423318609'
-  ECR_REPO_NAME: claudeclaw-orchestrator
-  CDK_STACK_NAME: CCE
+  TARGET_ENV: ${{ github.event.inputs.env || 'prod' }}
+  # env-specific values are resolved per-step from TARGET_ENV.
   CCE_TIER: ${{ github.event.inputs.tier || '3' }}
-  PUBLIC_HOST: claudeclaw-enterprise.com
 
 jobs:
   verify:
@@ -53,9 +60,26 @@ jobs:
     needs: verify
     if: inputs.confirm == 'deploy'
     runs-on: ubuntu-latest
-    environment: production
+    environment: ${{ github.event.inputs.env == 'staging' && 'staging' || 'production' }}
     timeout-minutes: 30
     steps:
+      - name: Resolve env-specific values
+        id: cfg
+        run: |
+          if [ "$TARGET_ENV" = "staging" ]; then
+            echo "ecr_repo=claudeclaw-orchestrator-staging" >> "$GITHUB_OUTPUT"
+            echo "stack_name=CCE-STAGING" >> "$GITHUB_OUTPUT"
+            echo "public_host=staging.claudeclaw-enterprise.com" >> "$GITHUB_OUTPUT"
+            echo "cluster=claudeclaw-staging-cluster" >> "$GITHUB_OUTPUT"
+            echo "service=claudeclaw-staging-service" >> "$GITHUB_OUTPUT"
+          else
+            echo "ecr_repo=claudeclaw-orchestrator" >> "$GITHUB_OUTPUT"
+            echo "stack_name=CCE" >> "$GITHUB_OUTPUT"
+            echo "public_host=claudeclaw-enterprise.com" >> "$GITHUB_OUTPUT"
+            echo "cluster=claudeclaw-cluster" >> "$GITHUB_OUTPUT"
+            echo "service=claudeclaw-service" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -102,12 +126,13 @@ jobs:
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           SHA: ${{ steps.tag.outputs.sha }}
+          ECR_REPO: ${{ steps.cfg.outputs.ecr_repo }}
         run: |
           docker buildx build \
             --platform linux/arm64 \
             --build-arg DEPLOY_TIER="$CCE_TIER" \
-            -t "$REGISTRY/$ECR_REPO_NAME:$SHA" \
-            -t "$REGISTRY/$ECR_REPO_NAME:latest" \
+            -t "$REGISTRY/$ECR_REPO:$SHA" \
+            -t "$REGISTRY/$ECR_REPO:latest" \
             --provenance=false \
             --push \
             -f Dockerfile \
@@ -117,8 +142,14 @@ jobs:
         env:
           CDK_DEFAULT_ACCOUNT: ${{ env.AWS_ACCOUNT_ID }}
           CDK_DEFAULT_REGION: ${{ env.AWS_REGION }}
-          DOMAIN_NAME: ${{ env.PUBLIC_HOST }}
+          DOMAIN_NAME: ${{ steps.cfg.outputs.public_host }}
+          CDK_STACK_NAME: ${{ steps.cfg.outputs.stack_name }}
           DEPLOY_TIER: ${{ env.CCE_TIER }}
+          CCE_TIER: ${{ env.CCE_TIER }}
+          # Empty for prod, `staging` for staging. Cascades through
+          # constants.ts so every named resource lives under
+          # `claudeclaw[-suffix]-*`.
+          CCE_NAME_SUFFIX: ${{ env.TARGET_ENV == 'staging' && 'staging' || '' }}
           CCE_CICD_ENABLED: '1'
         run: |
           npx cdk deploy --all \
@@ -126,20 +157,25 @@ jobs:
             --outputs-file cdk-outputs.json
 
       - name: Force ECS rollout
+        env:
+          CLUSTER: ${{ steps.cfg.outputs.cluster }}
+          SERVICE: ${{ steps.cfg.outputs.service }}
         run: |
           aws ecs update-service \
-            --cluster claudeclaw-cluster \
-            --service claudeclaw-service \
+            --cluster "$CLUSTER" \
+            --service "$SERVICE" \
             --force-new-deployment \
             --region "$AWS_REGION" \
             --no-cli-pager > /dev/null
           echo "Waiting for service to stabilize..."
           aws ecs wait services-stable \
-            --cluster claudeclaw-cluster \
-            --services claudeclaw-service \
+            --cluster "$CLUSTER" \
+            --services "$SERVICE" \
             --region "$AWS_REGION"
 
       - name: Smoke test (health)
+        env:
+          PUBLIC_HOST: ${{ steps.cfg.outputs.public_host }}
         run: |
           set -euo pipefail
           echo "GET /health"

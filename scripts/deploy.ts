@@ -29,8 +29,24 @@ import { checkDocker } from './lib/docker-check.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = dirname(dirname(__filename));
-const envPath = join(repoRoot, '.env');
-const outputsPath = join(repoRoot, 'cdk-outputs.json');
+
+// --env=staging|prod|<name> picks which env file to load.
+// prod (default)  → .env
+// staging         → .env.staging
+// any other value → .env.<value>
+function resolveEnvFile(): { name: string; path: string; outputsPath: string } {
+  const flag = process.argv.find((a) => a.startsWith('--env='))?.split('=')[1] ?? 'prod';
+  const fileName = flag === 'prod' ? '.env' : `.env.${flag}`;
+  const outputsName = flag === 'prod' ? 'cdk-outputs.json' : `cdk-outputs.${flag}.json`;
+  return {
+    name: flag,
+    path: join(repoRoot, fileName),
+    outputsPath: join(repoRoot, outputsName),
+  };
+}
+const envSpec = resolveEnvFile();
+const envPath = envSpec.path;
+const outputsPath = envSpec.outputsPath;
 
 interface EnvBag {
   AWS_ACCOUNT_ID: string;
@@ -49,7 +65,7 @@ async function main(): Promise<void> {
   const tierArg = args.find((a) => a.startsWith('--tier='))?.split('=')[1];
 
   // eslint-disable-next-line no-console
-  console.log('\n' + bold('ClaudeClaw Enterprise · Deploy'));
+  console.log('\n' + bold(`ClaudeClaw Enterprise · Deploy (${envSpec.name})`));
   // eslint-disable-next-line no-console
   console.log(gray('─'.repeat(36)));
 
@@ -91,7 +107,14 @@ async function preCheck(tierOverride?: string): Promise<EnvBag> {
   section('Pre-check');
   if (!existsSync(envPath)) {
     // eslint-disable-next-line no-console
-    console.log(fail('No .env file found. Run `npm run setup` first.'));
+    console.log(
+      fail(
+        `No env file at ${envPath}. ` +
+          (envSpec.name === 'prod'
+            ? 'Run `npm run setup` first.'
+            : `Create it by copying .env.staging.example or following docs/staging.md.`),
+      ),
+    );
     closePrompt();
     process.exit(1);
   }
@@ -367,6 +390,10 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
         CDK_DEFAULT_REGION: env.AWS_REGION,
         DEPLOY_TIER: env.DEPLOY_TIER ?? '1',
         CDK_STACK_NAME: env.CDK_STACK_NAME,
+        // Suffix every named resource (`claudeclaw[-suffix]-*`) so staging
+        // can sit alongside prod in the same account without collisions.
+        // Empty for prod (default), `staging` for staging.
+        CCE_NAME_SUFFIX: envSpec.name === 'prod' ? '' : envSpec.name,
         // Forward Bedrock model IDs so the compute stack can inject them
         // into the task definition. Without these forwards, the
         // `process.env.BEDROCK_*` reads in `compute-stack.ts` would be undefined.
@@ -408,12 +435,18 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
 // ─────────────────────────────────────────────────────────────────────
 async function populateSecrets(env: EnvBag): Promise<void> {
   section('Populating Secrets Manager from .env');
+  // Secret paths follow `/claudeclaw[-suffix]/...`. CCE_NAME_SUFFIX is
+  // empty for prod and `staging` for the staging env (set above before
+  // any cdk command). We mirror that here so this script writes to the
+  // matching path.
+  const nameSuffix = process.env.CCE_NAME_SUFFIX ?? '';
+  const secretBase = nameSuffix ? `/claudeclaw-${nameSuffix}` : '/claudeclaw';
   const writes: Array<{ secretId: string; value: string; label: string }> = [];
 
   // Slack
   if (env.SLACK_BOT_TOKEN || env.SLACK_SIGNING_SECRET || env.SLACK_APP_TOKEN) {
     writes.push({
-      secretId: '/claudeclaw/slack',
+      secretId: `${secretBase}/slack`,
       value: JSON.stringify({
         bot_token: env.SLACK_BOT_TOKEN ?? '',
         signing_secret: env.SLACK_SIGNING_SECRET ?? '',
@@ -426,7 +459,7 @@ async function populateSecrets(env: EnvBag): Promise<void> {
   // Telegram (tokens map + webhook secret as separate fields)
   if (env.TELEGRAM_TOKENS_JSON || env.TELEGRAM_WEBHOOK_SECRET) {
     writes.push({
-      secretId: '/claudeclaw/telegram',
+      secretId: `${secretBase}/telegram`,
       value: JSON.stringify({
         tokens: env.TELEGRAM_TOKENS_JSON ?? '{}',
         webhook_secret: env.TELEGRAM_WEBHOOK_SECRET ?? '',
@@ -437,7 +470,7 @@ async function populateSecrets(env: EnvBag): Promise<void> {
 
   // Dashboard token + PIN hash + kill phrase
   writes.push({
-    secretId: '/claudeclaw/dashboard',
+    secretId: `${secretBase}/dashboard`,
     value: JSON.stringify({
       token: env.DASHBOARD_TOKEN ?? '',
       pin_hash: env.SECURITY_PIN_HASH ?? '',
@@ -449,7 +482,7 @@ async function populateSecrets(env: EnvBag): Promise<void> {
   // App encryption key
   if (env.APP_ENCRYPTION_KEY) {
     writes.push({
-      secretId: '/claudeclaw/db-encryption',
+      secretId: `${secretBase}/db-encryption`,
       value: JSON.stringify({ key: env.APP_ENCRYPTION_KEY }),
       label: 'DB encryption',
     });

@@ -3,8 +3,28 @@
  * Resource names, tag values, magic strings.
  */
 
-export const APP = 'claudeclaw';
+const APP_BASE = 'claudeclaw';
 export const APP_LONG = 'claudeclaw-enterprise';
+
+/**
+ * `CCE_NAME_SUFFIX` lets us deploy a second copy of every named resource
+ * alongside prod inside the same AWS account. Defaults to empty (= prod).
+ * Staging passes `staging`, which becomes `claudeclaw-staging-*` across
+ * every DDB table, bucket, cluster, secret path, etc. Set BEFORE the CDK
+ * app loads — `infra/bin/app.ts` reads it as the very first thing it does.
+ */
+export const APP_NAME_SUFFIX = process.env.CCE_NAME_SUFFIX ?? '';
+
+/**
+ * Helper: build the app slug from a suffix. Empty suffix yields the
+ * prod-default `claudeclaw`; any non-empty value produces
+ * `claudeclaw-<suffix>`. Exported for tests; production callers use `APP`.
+ */
+export function buildApp(suffix: string = APP_NAME_SUFFIX): string {
+  return suffix ? `${APP_BASE}-${suffix}` : APP_BASE;
+}
+
+export const APP = buildApp();
 
 export const TAGS = {
   Application: APP_LONG,
@@ -16,77 +36,91 @@ export const TAGS = {
 export { APP as app };
 
 /**
- * Deterministic resource names. We avoid CDK auto-generated hashes
- * so the orchestrator can be configured via env vars without circular
- * dependency on CDK outputs.
+ * Per-suffix resource-name shape. `buildResourceNames(suffix)` produces a
+ * struct of deterministic names rooted at `claudeclaw[-suffix]`. The
+ * default `RESOURCE_NAMES` below is what every stack actually uses; this
+ * builder exists so tests can verify the staging shape without mutating
+ * process.env.
  */
-export const RESOURCE_NAMES = {
-  // ECR
-  ecrRepo: `${APP}-orchestrator`,
+export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
+  const app = buildApp(suffix);
+  return {
+    // ECR
+    ecrRepo: `${app}-orchestrator`,
 
-  // S3 buckets (suffixed with account+region at provision time for global uniqueness)
-  configBucket: `${APP}-config`,
-  rawBucket: `${APP}-raw`,
-  curatedBucket: `${APP}-curated`,
-  vectorsStagingBucket: `${APP}-vectors-staging`,
-  logsBucket: `${APP}-logs`,
-  auditLockBucket: `${APP}-audit-lock`,
+    // S3 buckets (suffixed with account+region at provision time for global uniqueness)
+    configBucket: `${app}-config`,
+    rawBucket: `${app}-raw`,
+    curatedBucket: `${app}-curated`,
+    vectorsStagingBucket: `${app}-vectors-staging`,
+    logsBucket: `${app}-logs`,
+    auditLockBucket: `${app}-audit-lock`,
 
-  // KMS key aliases
-  dataKeyAlias: `alias/${APP}-data`,
-  curatedKeyAlias: `alias/${APP}-curated`,
-  logsKeyAlias: `alias/${APP}-logs`,
+    // KMS key aliases
+    dataKeyAlias: `alias/${app}-data`,
+    curatedKeyAlias: `alias/${app}-curated`,
+    logsKeyAlias: `alias/${app}-logs`,
 
-  // DynamoDB tables
-  ddb: {
-    sessions: `${APP}-sessions`,
-    hiveMind: `${APP}-hive-mind`,
-    auditLog: `${APP}-audit-log`,
-    chatConfig: `${APP}-chat-config`,
-    tokenUsage: `${APP}-token-usage`,
-    memories: `${APP}-memories`,
-    consolidations: `${APP}-consolidations`,
-    agentFileHistory: `${APP}-agent-file-history`,
-    missionTasks: `${APP}-mission-tasks`,
-    scheduledTasks: `${APP}-scheduled-tasks`,
-    killSwitches: `${APP}-kill-switches`,
-    interAgentTasks: `${APP}-inter-agent-tasks`,
-    compactionEvents: `${APP}-compaction-events`,
-    queueLease: `${APP}-queue-lease`,
-  },
+    // DynamoDB tables
+    ddb: {
+      sessions: `${app}-sessions`,
+      hiveMind: `${app}-hive-mind`,
+      auditLog: `${app}-audit-log`,
+      chatConfig: `${app}-chat-config`,
+      tokenUsage: `${app}-token-usage`,
+      memories: `${app}-memories`,
+      consolidations: `${app}-consolidations`,
+      agentFileHistory: `${app}-agent-file-history`,
+      missionTasks: `${app}-mission-tasks`,
+      scheduledTasks: `${app}-scheduled-tasks`,
+      killSwitches: `${app}-kill-switches`,
+      interAgentTasks: `${app}-inter-agent-tasks`,
+      compactionEvents: `${app}-compaction-events`,
+      queueLease: `${app}-queue-lease`,
+    },
 
-  // ECS / compute
-  ecsCluster: `${APP}-cluster`,
-  fargateService: `${APP}-service`,
-  taskFamily: `${APP}-orchestrator`,
+    // ECS / compute
+    ecsCluster: `${app}-cluster`,
+    fargateService: `${app}-service`,
+    taskFamily: `${app}-orchestrator`,
 
-  // ALB
-  alb: `${APP}-alb`,
-  targetGroup: `${APP}-tg`,
+    // ALB
+    alb: `${app}-alb`,
+    targetGroup: `${app}-tg`,
 
-  // Secrets Manager paths
-  secrets: {
-    slack: `/${APP}/slack`,
-    telegram: `/${APP}/telegram`,
-    dashboard: `/${APP}/dashboard`,
-    dbEncryption: `/${APP}/db-encryption`,
-    bedrockGuardrails: `/${APP}/bedrock-guardrails`,
-  },
+    // Secrets Manager paths
+    secrets: {
+      slack: `/${app}/slack`,
+      telegram: `/${app}/telegram`,
+      dashboard: `/${app}/dashboard`,
+      dbEncryption: `/${app}/db-encryption`,
+      bedrockGuardrails: `/${app}/bedrock-guardrails`,
+    },
 
-  // Bedrock guardrail
-  guardrail: `${APP}-default`,
+    // Bedrock guardrail
+    guardrail: `${app}-default`,
 
-  // CloudWatch
-  logGroupOrchestrator: `/${APP}/orchestrator`,
-  logGroupAlb: `/${APP}/alb-access`,
-  alertTopic: `${APP}-ops-alerts`,
-  cloudTrailName: `${APP}-audit`,
+    // CloudWatch
+    logGroupOrchestrator: `/${app}/orchestrator`,
+    logGroupAlb: `/${app}/alb-access`,
+    alertTopic: `${app}-ops-alerts`,
+    cloudTrailName: `${app}-audit`,
 
-  // SNS / SQS for config invalidation
-  configInvalidationTopic: `${APP}-config-invalidation`,
-  configInvalidationQueuePrefix: `${APP}-config-invalidation-task-`,
-  ingestQueue: `${APP}-ingest`,
-} as const;
+    // SNS / SQS for config invalidation
+    configInvalidationTopic: `${app}-config-invalidation`,
+    configInvalidationQueuePrefix: `${app}-config-invalidation-task-`,
+    ingestQueue: `${app}-ingest`,
+  } as const;
+}
+
+/**
+ * Deterministic resource names for this CDK process. The suffix is fixed
+ * at module-load time from `CCE_NAME_SUFFIX`; production deploys leave it
+ * empty, staging deploys set it to `staging`. We avoid CDK auto-generated
+ * hashes so the orchestrator can be configured via env vars without
+ * circular dependency on CDK outputs.
+ */
+export const RESOURCE_NAMES = buildResourceNames();
 
 /**
  * Bedrock model IDs. These are cross-region inference profile IDs which
@@ -215,4 +249,5 @@ export function bucketName(prefix: string, account: string, region: string): str
 }
 
 // Convenience re-export for storage-stack's audit lock bucket naming.
+// Always equals `APP` (= `claudeclaw[-suffix]`).
 export const APP_PREFIX = APP;

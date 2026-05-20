@@ -8,7 +8,7 @@ import {
   FederatedPrincipal,
   OpenIdConnectProvider,
 } from 'aws-cdk-lib/aws-iam';
-import { TAGS } from './constants.js';
+import { TAGS, RESOURCE_NAMES } from './constants.js';
 import type {
   BaseStackProps,
   IamOutputs,
@@ -332,14 +332,15 @@ export class IamStack extends Stack implements IamOutputs {
     );
 
     // Audit lock bucket: write-only (Object Lock prevents tampering)
+    const auditLockBucketName = `${RESOURCE_NAMES.auditLockBucket}-${this.account}-${this.region}`;
     this.taskRole.addToPolicy(
       new PolicyStatement({
         sid: 'AuditLockWriteOnly',
         effect: Effect.ALLOW,
         actions: ['s3:PutObject', 's3:GetBucketLocation'],
         resources: [
-          `arn:aws:s3:::claudeclaw-audit-lock-${this.account}-${this.region}`,
-          `arn:aws:s3:::claudeclaw-audit-lock-${this.account}-${this.region}/*`,
+          `arn:aws:s3:::${auditLockBucketName}`,
+          `arn:aws:s3:::${auditLockBucketName}/*`,
         ],
       }),
     );
@@ -467,6 +468,8 @@ export class IamStack extends Stack implements IamOutputs {
           resources: ['*'],
         }),
       );
+      // Cover both prod (`claudeclaw-orchestrator`) and staging
+      // (`claudeclaw-staging-orchestrator`) repos with one wildcard.
       cicdRole.addToPolicy(
         new PolicyStatement({
           sid: 'EcrPushOrchestrator',
@@ -484,11 +487,13 @@ export class IamStack extends Stack implements IamOutputs {
           ],
           resources: [
             `arn:aws:ecr:${this.region}:${this.account}:repository/claudeclaw-orchestrator`,
+            `arn:aws:ecr:${this.region}:${this.account}:repository/claudeclaw-*-orchestrator`,
           ],
         }),
       );
 
-      // Force ECS rollout after the new image is published.
+      // Force ECS rollout after the new image is published. Cluster +
+      // service names follow `claudeclaw[-suffix]-{cluster,service}`.
       cicdRole.addToPolicy(
         new PolicyStatement({
           sid: 'EcsForceRollout',
@@ -501,19 +506,9 @@ export class IamStack extends Stack implements IamOutputs {
           ],
           resources: [
             `arn:aws:ecs:${this.region}:${this.account}:service/claudeclaw-cluster/claudeclaw-service`,
+            `arn:aws:ecs:${this.region}:${this.account}:service/claudeclaw-*-cluster/claudeclaw-*-service`,
             `arn:aws:ecs:${this.region}:${this.account}:task/claudeclaw-cluster/*`,
-          ],
-        }),
-      );
-
-      // Smoke check after deploy needs the dashboard token to hit /api/tier.
-      cicdRole.addToPolicy(
-        new PolicyStatement({
-          sid: 'DashboardSecretRead',
-          effect: Effect.ALLOW,
-          actions: ['secretsmanager:GetSecretValue'],
-          resources: [
-            `arn:aws:secretsmanager:${this.region}:${this.account}:secret:/claudeclaw/dashboard-*`,
+            `arn:aws:ecs:${this.region}:${this.account}:task/claudeclaw-*-cluster/*`,
           ],
         }),
       );

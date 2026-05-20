@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { TIERS, bucketName } from './constants.js';
+import {
+  TIERS,
+  bucketName,
+  buildApp,
+  buildResourceNames,
+  RESOURCE_NAMES,
+} from './constants.js';
 
 describe('tier defaults', () => {
   it('has all four tiers defined', () => {
@@ -57,5 +63,51 @@ describe('bucketName', () => {
     expect(bucketName('claudeclaw-raw', '123', 'us-east-1')).toBe(
       'claudeclaw-raw-123-us-east-1',
     );
+  });
+});
+
+describe('buildApp', () => {
+  it('returns the base slug with no suffix', () => {
+    expect(buildApp('')).toBe('claudeclaw');
+  });
+
+  it('joins a non-empty suffix with a dash', () => {
+    expect(buildApp('staging')).toBe('claudeclaw-staging');
+    expect(buildApp('preview')).toBe('claudeclaw-preview');
+  });
+});
+
+describe('buildResourceNames', () => {
+  it('produces prod-shape names with empty suffix', () => {
+    const names = buildResourceNames('');
+    expect(names.ecrRepo).toBe('claudeclaw-orchestrator');
+    expect(names.ecsCluster).toBe('claudeclaw-cluster');
+    expect(names.fargateService).toBe('claudeclaw-service');
+    expect(names.alb).toBe('claudeclaw-alb');
+    expect(names.ddb.sessions).toBe('claudeclaw-sessions');
+    expect(names.ddb.auditLog).toBe('claudeclaw-audit-log');
+    expect(names.secrets.dashboard).toBe('/claudeclaw/dashboard');
+    expect(names.logGroupOrchestrator).toBe('/claudeclaw/orchestrator');
+    expect(names.dataKeyAlias).toBe('alias/claudeclaw-data');
+  });
+
+  it('prefixes every name when a suffix is supplied', () => {
+    const names = buildResourceNames('staging');
+    expect(names.ecrRepo).toBe('claudeclaw-staging-orchestrator');
+    expect(names.ecsCluster).toBe('claudeclaw-staging-cluster');
+    expect(names.fargateService).toBe('claudeclaw-staging-service');
+    expect(names.alb).toBe('claudeclaw-staging-alb');
+    expect(names.ddb.sessions).toBe('claudeclaw-staging-sessions');
+    expect(names.ddb.auditLog).toBe('claudeclaw-staging-audit-log');
+    expect(names.secrets.dashboard).toBe('/claudeclaw-staging/dashboard');
+    expect(names.logGroupOrchestrator).toBe('/claudeclaw-staging/orchestrator');
+    expect(names.dataKeyAlias).toBe('alias/claudeclaw-staging-data');
+  });
+
+  it('default RESOURCE_NAMES export resolves the current-process suffix', () => {
+    // In the test runtime CCE_NAME_SUFFIX is unset, so RESOURCE_NAMES is
+    // the prod shape and matches buildResourceNames('').
+    expect(RESOURCE_NAMES.ecrRepo).toBe(buildResourceNames('').ecrRepo);
+    expect(RESOURCE_NAMES.ddb.sessions).toBe(buildResourceNames('').ddb.sessions);
   });
 });
