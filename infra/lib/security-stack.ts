@@ -2,21 +2,11 @@ import { Stack, CfnOutput, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { CfnWebACL, CfnWebACLAssociation } from 'aws-cdk-lib/aws-wafv2';
 import { CfnDetector as GuardDutyDetector } from 'aws-cdk-lib/aws-guardduty';
-import {
-  CfnConfigurationRecorder,
-  CfnDeliveryChannel,
-  ManagedRule,
-  ManagedRuleIdentifiers,
-} from 'aws-cdk-lib/aws-config';
+import { ManagedRule, ManagedRuleIdentifiers } from 'aws-cdk-lib/aws-config';
 import { Rule } from 'aws-cdk-lib/aws-events';
 import { SnsTopic } from 'aws-cdk-lib/aws-events-targets';
 import type { ITopic } from 'aws-cdk-lib/aws-sns';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
-import {
-  Role as IamRole,
-  ServicePrincipal,
-  ManagedPolicy,
-} from 'aws-cdk-lib/aws-iam';
 import {
   Distribution,
   HttpVersion,
@@ -303,44 +293,28 @@ export class SecurityStack extends Stack {
       });
     }
 
-    // Skip Config provisioning if we don't have a logs bucket to deliver
-    // snapshots to. (The deploy-tier matrix guarantees logs bucket
-    // exists at T3 — this is defensive belt-and-suspenders.)
-    if (props.logsBucket) {
-      const configRole = new IamRole(this, 'ConfigServiceRole', {
-        assumedBy: new ServicePrincipal('config.amazonaws.com'),
-        description: 'AWS Config service role for recording + delivery',
-        managedPolicies: [
-          ManagedPolicy.fromAwsManagedPolicyName('service-role/AWS_ConfigRole'),
-        ],
-      });
+    new CfnOutput(this, 'GuardDutyDetectorId', { value: guardduty.attrId });
 
-      // AWS Config requires the delivery channel to exist BEFORE the
-      // configuration recorder, otherwise create+start fails with
-      // NoAvailableDeliveryChannelException. CDK doesn't infer this
-      // ordering on its own — we set it explicitly below.
-      const configChannel = new CfnDeliveryChannel(this, 'ConfigDeliveryChannel', {
-        name: 'claudeclaw-config-delivery',
-        s3BucketName: props.logsBucket.bucketName,
-        s3KeyPrefix: 'config',
-        configSnapshotDeliveryProperties: {
-          deliveryFrequency: 'Six_Hours',
-        },
-      });
-
-      const configRecorder = new CfnConfigurationRecorder(this, 'ConfigRecorder', {
-        name: 'claudeclaw-config-recorder',
-        roleArn: configRole.roleArn,
-        recordingGroup: {
-          allSupported: true,
-          includeGlobalResourceTypes: true,
-        },
-      });
-      configRecorder.addDependency(configChannel);
-
-      // 15 managed rules. Each is a one-line declaration; AWS evaluates
-      // and reports compliance. Skipping rules that don't apply to our
-      // architecture (e.g. db-encrypted for RDS — we have no RDS).
+    // AWS Config: gated on CCE_CONFIG_ENABLED=1. The recorder + delivery
+    // channel have a mutual create-time dependency that pure CFN can't
+    // express cleanly — both orderings of `addDependency` fail with
+    // either NoAvailableDeliveryChannelException (recorder-first) or
+    // NoAvailableConfigurationRecorderException (channel-first). The
+    // robust pattern is a Custom Resource that calls Put + Put + Start
+    // in sequence; tracked as a follow-up. For now, GuardDuty alone
+    // covers the threat-detection half of B2.
+    //
+    // Out-of-band bootstrap (one-shot, run before flipping the flag):
+    //   aws iam create-role ... claudeclaw-config-role
+    //   aws iam attach-role-policy ... AWS_ConfigRole
+    //   aws configservice put-configuration-recorder ...
+    //   aws configservice put-delivery-channel ...
+    //   aws configservice start-configuration-recorder ...
+    // See docs/runbooks/bootstrap-aws-config.md (to be written).
+    if (process.env.CCE_CONFIG_ENABLED === '1' && props.logsBucket) {
+      // ManagedRule constructs reference the recorder by NAME only — no
+      // CDK dependency edge needed. Bootstrap the recorder out-of-band
+      // first; these rules adopt it implicitly.
       const ruleDefs: Array<[string, string]> = [
         ['S3BucketPublicReadProhibited', ManagedRuleIdentifiers.S3_BUCKET_PUBLIC_READ_PROHIBITED],
         ['S3BucketPublicWriteProhibited', ManagedRuleIdentifiers.S3_BUCKET_PUBLIC_WRITE_PROHIBITED],
@@ -359,14 +333,8 @@ export class SecurityStack extends Stack {
         ['Ec2InstancesInVpc', ManagedRuleIdentifiers.EC2_INSTANCES_IN_VPC],
       ];
       for (const [id, identifier] of ruleDefs) {
-        const rule = new ManagedRule(this, id, { identifier });
-        rule.node.addDependency(configRecorder);
+        new ManagedRule(this, id, { identifier });
       }
-
-      new CfnOutput(this, 'GuardDutyDetectorId', { value: guardduty.attrId });
-      new CfnOutput(this, 'ConfigRecorderName', {
-        value: 'claudeclaw-config-recorder',
-      });
     }
   }
 }
