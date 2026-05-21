@@ -60,7 +60,7 @@ export class BackupStack extends Stack {
     // ── Lambda role ───────────────────────────────────────────────
     const role = new Role(this, 'BackupLambdaRole', {
       assumedBy: new ServicePrincipal('lambda.amazonaws.com'),
-      description: 'DDB → S3 daily export lambda',
+      description: 'DDB to S3 daily export lambda',
       managedPolicies: [
         ManagedPolicy.fromAwsManagedPolicyName(
           'service-role/AWSLambdaBasicExecutionRole',
@@ -157,7 +157,7 @@ exports.handler = async () => {
         TABLE_ARNS: props.tableArns.join(','),
         BUCKET: bucketName,
       },
-      description: 'Daily DDB → S3 export for all ClaudeClaw tables',
+      description: 'Daily DDB to S3 export for all ClaudeClaw tables',
     });
 
     // ── EventBridge daily schedule (02:00 UTC) ────────────────────
@@ -174,7 +174,7 @@ exports.handler = async () => {
     const noRunAlarm = new Alarm(this, 'BackupMissingAlarm', {
       alarmName: 'claudeclaw-ddb-backup-missing',
       alarmDescription:
-        'DDB export Lambda has not run in 36 hours — daily cron is misfiring.',
+        'DDB export Lambda has not run in 36 hours - daily cron is misfiring.',
       metric: new Metric({
         namespace: 'AWS/Lambda',
         metricName: 'Invocations',
@@ -193,7 +193,7 @@ exports.handler = async () => {
     const errorAlarm = new Alarm(this, 'BackupErrorAlarm', {
       alarmName: 'claudeclaw-ddb-backup-errors',
       alarmDescription:
-        'DDB export Lambda errored on its last run — at least one table failed to export.',
+        'DDB export Lambda errored on its last run - at least one table failed to export.',
       metric: new Metric({
         namespace: 'AWS/Lambda',
         metricName: 'Errors',
