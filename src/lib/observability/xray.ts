@@ -28,12 +28,13 @@ export function isXrayEnabled(): boolean {
 export function initXray(): void {
   if (initialized) return;
   if (!isXrayEnabled()) return;
-  // Fargate doesn't ship an X-Ray daemon by default. Without a daemon
-  // every AWS SDK call would either crash (default strategy) or spam
-  // an error per call (LOG_ERROR). IGNORE_ERROR silently no-ops; we
-  // accept losing the trace data until a sidecar daemon is added.
-  // Re-evaluate when the X-Ray daemon container lands.
-  setContextMissingStrategy('IGNORE_ERROR');
+  // D1: with the X-Ray daemon sidecar in the Fargate task (T2+),
+  // localhost:2000 reaches a real listener. Use LOG_ERROR so missing
+  // segments surface as warnings rather than silently dropping. If we
+  // ever ship a tier with X-Ray on but no daemon, this would spam logs
+  // — that combination doesn't currently exist (compute-stack adds the
+  // daemon whenever tier.xrayEnabled is true).
+  setContextMissingStrategy('LOG_ERROR');
   const daemonAddress = process.env.AWS_XRAY_DAEMON_ADDRESS;
   if (daemonAddress) {
     setDaemonAddress(daemonAddress);

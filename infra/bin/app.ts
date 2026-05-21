@@ -10,6 +10,7 @@ import { ComputeStack } from '../lib/compute-stack.js';
 import { ObservabilityStack } from '../lib/observability-stack.js';
 import { MessagingStack } from '../lib/messaging-stack.js';
 import { SecurityStack } from '../lib/security-stack.js';
+import { BackupStack } from '../lib/backup-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -86,6 +87,34 @@ security.addDependency(compute);
 security.addDependency(observability);
 security.addDependency(storage);
 
+// A4: daily DDB → S3 export Lambda + cron + alarms. Gated on T1+ inside
+// the stack itself; the construct is always declared so the dependency
+// graph stays uniform across tiers.
+const backup = new BackupStack(app, `${stackPrefix}-Backup`, {
+  ...baseProps,
+  logsBucket: storage.logsBucket,
+  alertTopic: observability.alertTopic,
+  tableArns: [
+    dynamo.sessionsTable.tableArn,
+    dynamo.hiveMindTable.tableArn,
+    dynamo.auditLogTable.tableArn,
+    dynamo.chatConfigTable.tableArn,
+    dynamo.tokenUsageTable.tableArn,
+    dynamo.memoriesTable.tableArn,
+    dynamo.consolidationsTable.tableArn,
+    dynamo.agentFileHistoryTable.tableArn,
+    dynamo.missionTasksTable.tableArn,
+    dynamo.scheduledTasksTable.tableArn,
+    dynamo.killSwitchesTable.tableArn,
+    dynamo.interAgentTasksTable.tableArn,
+    dynamo.compactionEventsTable.tableArn,
+    dynamo.queueLeaseTable.tableArn,
+  ],
+});
+backup.addDependency(dynamo);
+backup.addDependency(storage);
+backup.addDependency(observability);
+
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 // VPC Flow Logs write to the storage stack's logs bucket; the bucket
 // policy in storage must exist before the flow log is created.
@@ -106,5 +135,6 @@ void compute;
 void observability;
 void messaging;
 void security;
+void backup;
 
 app.synth();

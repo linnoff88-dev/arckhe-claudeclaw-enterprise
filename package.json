@@ -17,6 +17,7 @@
     "status": "tsx scripts/status.ts",
     "deploy": "tsx scripts/deploy.ts",
     "deploy:rollback": "tsx scripts/rollback.ts",
+    "restore:ddb": "tsx scripts/restore-ddb.ts",
     "synth": "cdk synth",
     "cdk": "cdk"
   },

@@ -10,6 +10,7 @@ import {
   LogDrivers,
   OperatingSystemFamily,
   FargateService,
+  Protocol as EcsProtocol,
   Secret as EcsSecret,
   PropagatedTagSource,
 } from 'aws-cdk-lib/aws-ecs';
@@ -309,6 +310,29 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         startPeriod: Duration.seconds(60),
       },
     });
+
+    // ── X-Ray sidecar (D1) ──────────────────────────────────────
+    // Only added at T2+ where tier.xrayEnabled is true. awsvpc mode
+    // means localhost:2000 inside the orchestrator reaches the daemon
+    // — no env-var change needed in the app. With the daemon in place
+    // we flip xray.ts back from IGNORE_ERROR to LOG_ERROR so missing
+    // segments surface in logs instead of silently dropping.
+    if (tier.xrayEnabled) {
+      taskDef.addContainer('xray-daemon', {
+        image: ContainerImage.fromRegistry('public.ecr.aws/xray/aws-xray-daemon:latest'),
+        containerName: 'xray-daemon',
+        essential: false,
+        cpu: 32,
+        memoryReservationMiB: 64,
+        portMappings: [
+          { containerPort: 2000, protocol: EcsProtocol.UDP },
+        ],
+        logging: LogDrivers.awsLogs({
+          streamPrefix: 'xray',
+          logGroup,
+        }),
+      });
+    }
 
     // ── ALB ─────────────────────────────────────────────────────
     this.loadBalancer = new ApplicationLoadBalancer(this, 'Alb', {
