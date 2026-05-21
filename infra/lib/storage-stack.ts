@@ -183,31 +183,11 @@ export class StorageStack extends Stack implements StorageOutputs {
       }),
     );
 
-    // A4: DDB export-to-S3 writes under ddb-exports/<table>/<date>/.
-    // The DynamoDB service principal does the upload (not our Lambda).
-    // Bucket policy needs to allow it; the existing 90-day → Glacier
-    // lifecycle rule on this bucket covers the cost story.
-    this.logsBucket.addToResourcePolicy(
-      new PolicyStatement({
-        sid: 'AWSDynamoDBExportBucketAcl',
-        principals: [new ServicePrincipal('dynamodb.amazonaws.com')],
-        actions: ['s3:GetBucketLocation', 's3:ListBucket'],
-        resources: [this.logsBucket.bucketArn],
-      }),
-    );
-    this.logsBucket.addToResourcePolicy(
-      new PolicyStatement({
-        sid: 'AWSDynamoDBExportBucketWrite',
-        principals: [new ServicePrincipal('dynamodb.amazonaws.com')],
-        actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
-        resources: [`${this.logsBucket.bucketArn}/ddb-exports/*`],
-        conditions: {
-          StringEquals: {
-            's3:x-amz-acl': 'bucket-owner-full-control',
-          },
-        },
-      }),
-    );
+    // A4: DDB ExportTableToPointInTime uses the CALLING identity's S3
+    // permissions (the backup Lambda's role), not the DDB service
+    // principal — so no bucket-policy grant is needed here. The
+    // existing 90-day → Glacier lifecycle rule on this bucket covers
+    // the cost story for ddb-exports/ objects.
 
     // AWS Config delivery channel writes snapshots to config/ prefix.
     // The grants are inert without an associated ConfigRecorder +
