@@ -18,6 +18,7 @@
     "deploy": "tsx scripts/deploy.ts",
     "deploy:rollback": "tsx scripts/rollback.ts",
     "restore:ddb": "tsx scripts/restore-ddb.ts",
+    "loadtest": "k6 run tests/load/test-turn.js",
     "synth": "cdk synth",
     "cdk": "cdk"
   },

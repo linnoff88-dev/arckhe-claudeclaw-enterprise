@@ -14,6 +14,11 @@
 import { Hono } from 'hono';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { verifySlackSignature } from './verify.js';
+import { confirmActionBlocks } from './blocks.js';
+import {
+  dispatch as dispatchInteractive,
+  parseInteractivePayload,
+} from './interactive-dispatch.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { postMessage, updateMessage, describeSenderError } from './send.js';
 import type { SlackEventCallback, SlackInbound } from './types.js';
@@ -132,6 +137,28 @@ export function buildSlackRouter(): Hono {
       'slack slash command',
     );
 
+    // C2: destructive commands get a Slack-native confirm gate before
+    // the agent loop sees them. Right now: /claw forget-me. The button
+    // click hits /slack/interactive → forget_me_confirm action_id →
+    // purgeChatData.
+    if (command === '/claw' && text.trim().toLowerCase() === 'forget-me') {
+      const chatId = `slack:${channel}:${userId}`;
+      return c.json({
+        response_type: 'ephemeral',
+        text: 'Confirm memory purge?',
+        blocks: confirmActionBlocks({
+          title: 'Forget me',
+          detail:
+            'This permanently deletes memories, scheduled tasks, inbox items, and session history scoped to *you* in this channel. The pre-delete state is hashed and recorded in the audit log so we can prove what was removed, but the data itself does not come back.',
+          confirmActionId: 'forget_me_confirm',
+          cancelActionId: 'forget_me_cancel',
+          confirmLabel: 'Purge my data',
+          cancelLabel: 'Cancel',
+          value: chatId,
+        }),
+      });
+    }
+
     // Run command synchronously and reply ephemerally
     const result = await runCommand('main', `slack:${channel}`, `${command} ${text}`);
     return c.json({
@@ -140,9 +167,45 @@ export function buildSlackRouter(): Hono {
     });
   });
 
+  // C2: Slack interactive endpoint. Slack POSTs here when a Block Kit
+  // button is clicked or a modal is submitted. Signature is verified
+  // (same HMAC pattern as /events + /commands); payload is parsed from
+  // the form-encoded body; dispatch routes by payload.type.
   router.post('/interactive', async (c) => {
-    // Block Kit modal submissions / button clicks. Placeholder for now.
-    return c.json({ ok: true });
+    const rawBody = await c.req.text();
+    const signature = c.req.header('x-slack-signature');
+    const timestamp = c.req.header('x-slack-request-timestamp');
+    const signingSecret = process.env.SLACK_SIGNING_SECRET ?? '';
+    const sigKilled = await isKillSwitchActive('slack_signature_check_disabled');
+    if (sigKilled.active) {
+      logger.warn(
+        { reason: sigKilled.reason },
+        'slack_signature_check_disabled kill switch active; accepting unverified interactive payload',
+      );
+    } else if (signingSecret && signingSecret !== 'REPLACE_ME') {
+      const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
+      if (!v.ok) return c.json({ error: 'unauthorized' }, 401);
+    }
+
+    const payload = parseInteractivePayload(rawBody);
+    if (!payload) {
+      logger.warn({}, 'slack interactive payload missing or unparseable');
+      return c.json({ error: 'bad_request' }, 400);
+    }
+
+    logger.info(
+      {
+        type: payload.type,
+        userId: payload.user?.id,
+        channel: payload.channel?.id,
+        actionId: payload.actions?.[0]?.action_id,
+        callbackId: payload.view?.callback_id,
+      },
+      'slack interactive received',
+    );
+
+    const result = await dispatchInteractive(payload);
+    return c.json(result.body, (result.status ?? 200) as 200);
   });
 
   return router;
