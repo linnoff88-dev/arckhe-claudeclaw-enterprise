@@ -77,6 +77,8 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       interAgentTasks: `${app}-inter-agent-tasks`,
       compactionEvents: `${app}-compaction-events`,
       queueLease: `${app}-queue-lease`,
+      // C4: cross-surface identity mapping.
+      identities: `${app}-identities`,
     },
 
     // ECS / compute
@@ -110,6 +112,13 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
     configInvalidationTopic: `${app}-config-invalidation`,
     configInvalidationQueuePrefix: `${app}-config-invalidation-task-`,
     ingestQueue: `${app}-ingest`,
+
+    // A1: SQS queue EventBridge Scheduler fires into for each due task.
+    // Drained in-process by the orchestrator; per-task one-shot schedule
+    // pattern (see src/lib/scheduler/eb-scheduler.ts).
+    scheduledFireQueue: `${app}-scheduled-fire`,
+    schedulerExecutionRole: `${app}-scheduler-exec`,
+    schedulerGroupName: app,
   } as const;
 }
 

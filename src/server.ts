@@ -31,6 +31,7 @@ import './lib/tools/email-tools.js';
 import './lib/tools/web-search-tools.js';
 import './lib/tools/privacy-tools.js';
 import './lib/tools/document-generation-tools.js';
+import './lib/tools/identity-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();

@@ -43,12 +43,22 @@ const dynamo = new DynamoStack(app, `${stackPrefix}-Dynamo`, {
   dataKey: storage.dataKey,
 });
 
-// IAM with least-privilege grants from storage, secrets, and dynamo
+// Messaging depends on storage (configBucket for the EventBridge rule).
+// A1 lifted this above IAM so the scheduler-exec role ARN is available
+// to IAM grants on the task role (PassRole + scheduler:*).
+const messaging = new MessagingStack(app, `${stackPrefix}-Messaging`, {
+  ...baseProps,
+  configBucket: storage.configBucket,
+});
+
+// IAM with least-privilege grants from storage, secrets, dynamo, and
+// messaging (A1: scheduler:* + PassRole on the scheduler exec role).
 const iam = new IamStack(app, `${stackPrefix}-Iam`, {
   ...baseProps,
   storage,
   secrets,
   dynamo,
+  messaging,
 });
 
 // Compute consumes network (VPC + SGs), iam (task role), secrets (for env injection)
@@ -60,6 +70,7 @@ const compute = new ComputeStack(app, `${stackPrefix}-Compute`, {
   taskRole: iam.taskRole,
   secrets,
   logsBucket: storage.logsBucket,
+  messaging,
 });
 
 // Observability depends on storage (logsKey + logsBucket)
@@ -67,12 +78,6 @@ const observability = new ObservabilityStack(app, `${stackPrefix}-Observability`
   ...baseProps,
   logsKey: storage.logsKey,
   logsBucket: storage.logsBucket,
-});
-
-// Messaging depends on storage (configBucket for the EventBridge rule)
-const messaging = new MessagingStack(app, `${stackPrefix}-Messaging`, {
-  ...baseProps,
-  configBucket: storage.configBucket,
 });
 
 // Security stack: WAFv2 only provisioned for tier >= 2 (otherwise the
@@ -109,6 +114,7 @@ const backup = new BackupStack(app, `${stackPrefix}-Backup`, {
     dynamo.interAgentTasksTable.tableArn,
     dynamo.compactionEventsTable.tableArn,
     dynamo.queueLeaseTable.tableArn,
+    dynamo.identitiesTable.tableArn,
   ],
 });
 backup.addDependency(dynamo);
@@ -127,8 +133,10 @@ iam.addDependency(dynamo);
 compute.addDependency(network);
 compute.addDependency(iam);
 compute.addDependency(observability); // log group must exist before ECS task def references it
+compute.addDependency(messaging);
 observability.addDependency(storage);
 messaging.addDependency(storage);
+iam.addDependency(messaging);
 
 void guardrails;
 void compute;

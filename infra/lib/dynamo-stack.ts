@@ -42,6 +42,8 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly interAgentTasksTable: Table;
   public readonly compactionEventsTable: Table;
   public readonly queueLeaseTable: Table;
+  /** C4: cross-surface identity mapping. */
+  public readonly identitiesTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -236,6 +238,31 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       timeToLiveAttribute: 'ttl',
     });
 
+    // ── identities (C4) ─────────────────────────────────────────────
+    // Cross-surface identity claim: a single canonical user spans
+    // multiple Telegram chats / Slack user ids / future WhatsApp ids.
+    //
+    // Schema:
+    //   PK = SURFACE#<surface>#<surfaceUserId>
+    //   SK = CLAIM           (one row per surface-user link)
+    //
+    //   PK = CANONICAL#<canonicalUserId>
+    //   SK = SURFACE#<surface>#<surfaceUserId>
+    //
+    // Pending claim codes live with:
+    //   PK = CODE#<code>
+    //   SK = CLAIM-STATE     (ttl = 10 min)
+    //
+    // The repo issues a 6-digit code on one surface, then accepts the
+    // same code on another surface to bind both to a canonical id.
+    this.identitiesTable = new Table(this, 'IdentitiesTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.identities,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'ttl',
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -252,6 +279,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       InterAgentTasks: this.interAgentTasksTable,
       CompactionEvents: this.compactionEventsTable,
       QueueLease: this.queueLeaseTable,
+      Identities: this.identitiesTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });

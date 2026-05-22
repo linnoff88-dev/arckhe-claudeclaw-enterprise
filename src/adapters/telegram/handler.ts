@@ -33,6 +33,7 @@ import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
+import { resolveCanonical } from '../../lib/state/identities-repo.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 
@@ -77,7 +78,16 @@ export function buildTelegramRouter(): Hono {
     // C3 owner aliasing: if the chat is on CCE_OWNER_TELEGRAM_CHATS, all
     // memory operations key on the shared owner namespace. Replies still
     // go to the original Telegram chat (replyChatId).
-    const logicalChatId = resolveOwnerChatId('telegram', msg.chatId) ?? msg.chatId;
+    //
+    // C4 identity claim: if the user explicitly linked this Telegram
+    // chat to a canonical identity via the claim flow, all memory and
+    // session work key on `user:<canonicalId>`. C3 takes precedence
+    // because operator-configured owner mapping is the strongest signal.
+    let logicalChatId = resolveOwnerChatId('telegram', msg.chatId) ?? msg.chatId;
+    if (logicalChatId === msg.chatId) {
+      const canonical = await resolveCanonical('telegram', String(msg.chatId));
+      if (canonical) logicalChatId = `user:${canonical}`;
+    }
 
     // Ack first, process async. Telegram retries on non-200 within ~60s.
     void handleMessage(

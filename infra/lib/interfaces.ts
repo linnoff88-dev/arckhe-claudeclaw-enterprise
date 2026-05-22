@@ -57,7 +57,7 @@ export interface SecretsOutputs {
 }
 
 /**
- * DynamoStack exports. All 14 tables.
+ * DynamoStack exports. All 15 tables (C4 added identities).
  */
 export interface DynamoOutputs {
   sessionsTable: ITable;
@@ -74,6 +74,8 @@ export interface DynamoOutputs {
   interAgentTasksTable: ITable;
   compactionEventsTable: ITable;
   queueLeaseTable: ITable;
+  /** C4: cross-surface identity mapping. */
+  identitiesTable: ITable;
 }
 
 /**
@@ -116,4 +118,11 @@ export interface ObservabilityOutputs {
 export interface MessagingOutputs {
   configInvalidationTopicArn: string;
   ingestQueueUrl: string;
+  /** A1: SQS queue EventBridge Scheduler fires into. */
+  scheduledFireQueueUrl: string;
+  scheduledFireQueueArn: string;
+  /** Execution role EB Scheduler assumes to write into the scheduled-fire queue. */
+  schedulerExecutionRoleArn: string;
+  /** EB Scheduler schedule-group name (defaults to app slug). */
+  schedulerGroupName: string;
 }

@@ -94,11 +94,29 @@ const envSchema = z.object({
   TABLE_INTER_AGENT_TASKS: z.string().optional(),
   TABLE_COMPACTION_EVENTS: z.string().optional(),
   TABLE_QUEUE_LEASE: z.string().optional(),
+  TABLE_IDENTITIES: z.string().optional(),
+
+  // ── Cross-surface identity resolution (C4) ──────────────────────
+  // Set to "1" to bypass the identities table lookup and use the
+  // legacy v3 chatId shape (per-surface namespacing). Rollback knob
+  // if the resolver misbehaves in production.
+  CCE_IDENTITY_RESOLUTION_DISABLED: z.string().optional(),
 
   // ── Messaging (set by CDK outputs) ──────────────────────────────
   CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
   CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),
   INGEST_QUEUE_URL: z.string().optional(),
+
+  // ── A1: EventBridge Scheduler ────────────────────────────────────
+  // When CCE_USE_IN_PROCESS_SCHEDULER=1, the orchestrator falls back to
+  // the legacy DDB-polling tick in src/agent/scheduler.ts and skips both
+  // the queue drain and EB Scheduler create/update/delete calls.
+  // Default (=0 or unset) → use EB Scheduler + queue drain.
+  CCE_USE_IN_PROCESS_SCHEDULER: z.string().optional(),
+  SCHEDULED_FIRE_QUEUE_URL: z.string().optional(),
+  SCHEDULED_FIRE_QUEUE_ARN: z.string().optional(),
+  SCHEDULER_GROUP_NAME: z.string().optional(),
+  SCHEDULER_ROLE_ARN: z.string().optional(),
 
   // ── Secrets (injected from Secrets Manager by ECS task def) ─────
   SLACK_BOT_TOKEN: z.string().optional(),

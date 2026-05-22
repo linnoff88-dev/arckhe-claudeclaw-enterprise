@@ -28,6 +28,7 @@ import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
+import { resolveCanonical } from '../../lib/state/identities-repo.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 
@@ -223,8 +224,16 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
   // C3 owner aliasing: if the speaker is on the configured CCE_OWNER_SLACK_USERS
   // list, route this turn into the shared `owner:<label>` namespace so it
   // shares memory with the matching Telegram chat.
+  //
+  // C4 identity claim: if the speaker explicitly linked this Slack
+  // user to a canonical identity, route into `user:<canonicalId>`.
+  // C3 wins when set (operator config beats user claim by design).
   const ownerAlias = resolveOwnerChatId('slack', ev.user);
-  const chatId = ownerAlias ?? nativeChatId;
+  let chatId = ownerAlias ?? nativeChatId;
+  if (!ownerAlias && ev.user) {
+    const canonical = await resolveCanonical('slack', ev.user);
+    if (canonical) chatId = `user:${canonical}`;
+  }
   const userId = ev.user;
 
   // Backwards-compat: pre-v3 sessions were keyed `slack:<channel>` (no

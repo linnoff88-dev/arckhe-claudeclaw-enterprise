@@ -19,6 +19,9 @@ import { buildApp } from './server.js';
 import { loadEnv } from './config/env.js';
 import { logger } from './observability/logger.js';
 import { startScheduler, stopScheduler } from './agent/scheduler.js';
+import { startQueueDrain, stopQueueDrain } from './lib/scheduler/queue-drain.js';
+import { runScheduleBackfill } from './lib/scheduler/backfill.js';
+import { isEbSchedulerEnabled } from './lib/scheduler/eb-scheduler.js';
 import { startCanary, stopCanary } from './agent/canary.js';
 import { initXray } from './lib/observability/xray.js';
 
@@ -47,9 +50,25 @@ async function main(): Promise<void> {
   });
   logger.info({ port: env.PORT }, 'listening');
 
-  // Background tickers. The scheduler polls scheduled_tasks every
-  // CCE_SCHEDULER_TICK_SEC and fires due tasks through the agent loop.
-  startScheduler();
+  // A1: scheduler backend selection.
+  //   default              → EventBridge Scheduler + SQS queue drain
+  //   CCE_USE_IN_PROCESS_SCHEDULER=1 → legacy in-process DDB-poll tick
+  // The two modes are mutually exclusive. Flipping the env var is the
+  // one-config rollback when something goes sideways with EB Scheduler.
+  if (isEbSchedulerEnabled()) {
+    startQueueDrain();
+    // Idempotent boot-time backfill: every active scheduled_tasks row
+    // gets a paired EB schedule. Fire-and-forget so a slow DDB scan
+    // can't block /health from coming up.
+    void runScheduleBackfill().catch((err) => {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'scheduler backfill threw',
+      );
+    });
+  } else {
+    startScheduler();
+  }
   // Synthetic canary fires /api/test-turn against ourselves every 5 min
   // when CCE_CANARY_ENABLED=1. Records canary_fired audit row.
   startCanary();
@@ -58,6 +77,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'shutdown requested, draining');
     stopScheduler();
+    stopQueueDrain();
     stopCanary();
     server.close((err) => {
       if (err) {

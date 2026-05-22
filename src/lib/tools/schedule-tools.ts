@@ -19,6 +19,7 @@ import {
   createScheduledTask,
   listScheduledTasksForAgent,
 } from '../state/scheduled-tasks-repo.js';
+import { upsertSchedule, deleteSchedule } from '../scheduler/eb-scheduler.js';
 
 function spec(name: string, description: string, schema: unknown): BedrockTool {
   return {
@@ -149,6 +150,13 @@ tools.register('schedule_task', {
         ? { description: args.description }
         : {}),
     });
+    // A1: pair the DDB row with an EB Scheduler one-shot entry that
+    // fires SQS at nextRunAt. No-op when EB Scheduler is disabled.
+    await upsertSchedule({
+      taskId: task.id,
+      agentId: task.agentId,
+      nextRunAtUnixSec: task.nextRunAt,
+    });
     const whenIso = new Date(nextRunAt * 1000).toISOString();
     const recurDesc = intervalSec ? ` every ${intervalSec}s` : ' (one-shot)';
     return {
@@ -211,7 +219,12 @@ tools.register('cancel_scheduled_task', {
   async invoke(args, ctx) {
     const id = String(args.task_id ?? '').trim();
     if (!id) return { text: 'task_id is required', isError: true };
+    // Resolve to the canonical id (cancelScheduledTask tolerates an
+    // 8-char prefix; EB Scheduler does not).
+    const all = await listScheduledTasksForAgent(ctx.agentId, 200);
+    const match = all.find((t) => t.id === id || t.id.startsWith(id));
     const ok = await cancelScheduledTask(ctx.agentId, id);
+    if (match) await deleteSchedule(match.id);
     return ok
       ? { text: `Cancelled task ${id}.` }
       : { text: `No scheduled task matches ${id}.`, isError: true };

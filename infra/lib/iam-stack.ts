@@ -15,12 +15,15 @@ import type {
   StorageOutputs,
   SecretsOutputs,
   DynamoOutputs,
+  MessagingOutputs,
 } from './interfaces.js';
 
 export interface IamStackProps extends BaseStackProps {
   storage: StorageOutputs;
   secrets: SecretsOutputs;
   dynamo: DynamoOutputs;
+  /** A1: messaging outputs (scheduled-fire queue + scheduler exec role). */
+  messaging: MessagingOutputs;
 }
 
 /**
@@ -61,6 +64,7 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.interAgentTasksTable.tableArn,
       props.dynamo.compactionEventsTable.tableArn,
       props.dynamo.queueLeaseTable.tableArn,
+      props.dynamo.identitiesTable.tableArn,
     ];
     const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
     const bucketArns = [
@@ -361,11 +365,58 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
-    // EventBridge Scheduler permissions were here. We ship an in-process
-    // scheduler instead (src/agent/scheduler.ts) which polls the
-    // scheduled_tasks DDB table directly, so no scheduler:* perms needed.
-    // Re-add this block if we ever migrate to EB Scheduler for tasks that
-    // must survive both Fargate replicas restarting simultaneously.
+    // ─── A1 · EventBridge Scheduler grants ──────────────────────
+    // The orchestrator creates / updates / deletes a per-task EB
+    // Schedule for each row in scheduled_tasks. The schedule's target
+    // is the scheduled-fire SQS queue; PassRole lets us hand the
+    // scheduler exec role (from messaging-stack) to EB Scheduler when
+    // we create schedules.
+    //
+    // Schedule names live under the deterministic group from
+    // RESOURCE_NAMES.schedulerGroupName, scoped to this account + region.
+    // The `*` on resources is intentional: schedule ARNs are
+    // arn:aws:scheduler:<region>:<account>:schedule/<group>/<name>, and
+    // we don't pre-know task IDs. Scoping by group prefix prevents this
+    // role from touching schedules in any other group.
+    const schedulerGroupArn = `arn:aws:scheduler:${this.region}:${this.account}:schedule-group/${props.messaging.schedulerGroupName}`;
+    const schedulesInGroupArn = `arn:aws:scheduler:${this.region}:${this.account}:schedule/${props.messaging.schedulerGroupName}/*`;
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SchedulerManageSchedules',
+        effect: Effect.ALLOW,
+        actions: [
+          'scheduler:CreateSchedule',
+          'scheduler:UpdateSchedule',
+          'scheduler:DeleteSchedule',
+          'scheduler:GetSchedule',
+          'scheduler:TagResource',
+        ],
+        resources: [schedulesInGroupArn],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SchedulerListSchedules',
+        effect: Effect.ALLOW,
+        actions: ['scheduler:ListSchedules', 'scheduler:GetScheduleGroup'],
+        resources: [schedulerGroupArn, '*'],
+      }),
+    );
+    // PassRole the scheduler execution role to EB Scheduler when
+    // creating schedules. Strictly scoped to that single role ARN.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SchedulerPassExecutionRole',
+        effect: Effect.ALLOW,
+        actions: ['iam:PassRole'],
+        resources: [props.messaging.schedulerExecutionRoleArn],
+        conditions: {
+          StringEquals: {
+            'iam:PassedToService': 'scheduler.amazonaws.com',
+          },
+        },
+      }),
+    );
 
     // Amazon Polly — TTS voice replies (Phase A2).
     this.taskRole.addToPolicy(

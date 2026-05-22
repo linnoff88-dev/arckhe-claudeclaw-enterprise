@@ -47,6 +47,7 @@ import type {
   BaseStackProps,
   ComputeOutputs,
   SecretsOutputs,
+  MessagingOutputs,
 } from './interfaces.js';
 
 export interface ComputeStackProps extends BaseStackProps {
@@ -56,6 +57,8 @@ export interface ComputeStackProps extends BaseStackProps {
   taskRole: IRole;
   secrets: SecretsOutputs;
   logsBucket: IBucket;
+  /** A1: messaging outputs (scheduled-fire queue + scheduler exec role). */
+  messaging: MessagingOutputs;
 }
 
 /**
@@ -288,6 +291,16 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_INTER_AGENT_TASKS: RESOURCE_NAMES.ddb.interAgentTasks,
         TABLE_COMPACTION_EVENTS: RESOURCE_NAMES.ddb.compactionEvents,
         TABLE_QUEUE_LEASE: RESOURCE_NAMES.ddb.queueLease,
+        TABLE_IDENTITIES: RESOURCE_NAMES.ddb.identities,
+        // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
+        // the orchestrator ignores these and falls back to the legacy
+        // DDB-polling tick in src/agent/scheduler.ts.
+        SCHEDULED_FIRE_QUEUE_URL: props.messaging.scheduledFireQueueUrl,
+        SCHEDULED_FIRE_QUEUE_ARN: props.messaging.scheduledFireQueueArn,
+        SCHEDULER_GROUP_NAME: props.messaging.schedulerGroupName,
+        SCHEDULER_ROLE_ARN: props.messaging.schedulerExecutionRoleArn,
+        CCE_USE_IN_PROCESS_SCHEDULER:
+          process.env.CCE_USE_IN_PROCESS_SCHEDULER ?? '0',
       },
       secrets: {
         SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),

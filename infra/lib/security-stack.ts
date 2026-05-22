@@ -191,6 +191,95 @@ export class SecurityStack extends Stack {
       validation: CertificateValidation.fromDns(hostedZone),
     });
 
+    // ── B4 · CloudFront WAF (CLOUDFRONT scope) ──────────────────
+    // Second WebACL with scope=CLOUDFRONT. Edge drops are faster and
+    // cheaper than regional WAF drops on the ALB, so this rule set
+    // mirrors the regional one and fires before the ALB even sees
+    // the request. CLOUDFRONT scope ACLs MUST live in us-east-1 —
+    // this stack already does, so no cross-region machinery needed.
+    //
+    // The regional WAF on the ALB stays in place: it's still a
+    // boundary if traffic ever bypasses CloudFront (e.g., direct
+    // origin.<apex> probes that somehow get past the B1 header gate).
+    const cfWebAcl = new CfnWebACL(this, 'CloudFrontWebAcl', {
+      name: 'claudeclaw-cf-web-acl',
+      description: 'ClaudeClaw CloudFront-scope edge WAF',
+      scope: 'CLOUDFRONT',
+      defaultAction: { allow: {} },
+      visibilityConfig: {
+        cloudWatchMetricsEnabled: true,
+        metricName: 'claudeclaw-cf-web-acl',
+        sampledRequestsEnabled: true,
+      },
+      rules: [
+        {
+          name: 'RateLimit',
+          priority: 0,
+          action: { block: {} },
+          statement: {
+            rateBasedStatement: {
+              limit: 2000,
+              aggregateKeyType: 'IP',
+            },
+          },
+          visibilityConfig: {
+            cloudWatchMetricsEnabled: true,
+            metricName: 'cf-rate-limit',
+            sampledRequestsEnabled: true,
+          },
+        },
+        {
+          name: 'AwsCommonRules',
+          priority: 10,
+          overrideAction: { none: {} },
+          statement: {
+            managedRuleGroupStatement: {
+              vendorName: 'AWS',
+              name: 'AWSManagedRulesCommonRuleSet',
+            },
+          },
+          visibilityConfig: {
+            cloudWatchMetricsEnabled: true,
+            metricName: 'cf-aws-common-rules',
+            sampledRequestsEnabled: true,
+          },
+        },
+        {
+          name: 'AwsKnownBadInputs',
+          priority: 20,
+          overrideAction: { none: {} },
+          statement: {
+            managedRuleGroupStatement: {
+              vendorName: 'AWS',
+              name: 'AWSManagedRulesKnownBadInputsRuleSet',
+            },
+          },
+          visibilityConfig: {
+            cloudWatchMetricsEnabled: true,
+            metricName: 'cf-aws-known-bad-inputs',
+            sampledRequestsEnabled: true,
+          },
+        },
+        {
+          name: 'AwsAnonymousIpList',
+          priority: 30,
+          overrideAction: { none: {} },
+          statement: {
+            managedRuleGroupStatement: {
+              vendorName: 'AWS',
+              name: 'AWSManagedRulesAnonymousIpList',
+            },
+          },
+          visibilityConfig: {
+            cloudWatchMetricsEnabled: true,
+            metricName: 'cf-aws-anonymous-ip-list',
+            sampledRequestsEnabled: true,
+          },
+        },
+      ],
+    });
+    new CfnOutput(this, 'CloudFrontWebAclArn', { value: cfWebAcl.attrArn });
+
     // Three cache behaviors:
     //   /dashboard and /dashboard/*  → cache 1h, ignore Authorization
     //     (SPA assets are public; no per-user variation)
@@ -249,6 +338,9 @@ export class SecurityStack extends Stack {
       minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
       httpVersion: HttpVersion.HTTP2_AND_3,
       enableLogging: true,
+      // B4: attach the CLOUDFRONT-scope WebACL. webAclId on the L2
+      // construct accepts the full ARN despite the name.
+      webAclId: cfWebAcl.attrArn,
       // North America + Europe; T3 enterprise might add the global
       // PRICE_CLASS_ALL but that ~doubles edge cost.
       priceClass: PriceClass.PRICE_CLASS_100,

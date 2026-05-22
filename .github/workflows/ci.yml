@@ -37,3 +37,52 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+  integration:
+    name: Integration Tests (LocalStack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # No --health-cmd: the localstack/localstack image does not ship
+      # curl, so any curl-based healthcheck reports unhealthy even after
+      # the service is up. We poll from the runner instead (see "Wait
+      # for LocalStack" step).
+      localstack:
+        image: localstack/localstack:3.8
+        ports:
+          - 4566:4566
+        env:
+          SERVICES: dynamodb,s3,sqs,kms,secretsmanager,iam,scheduler
+          AWS_DEFAULT_REGION: us-east-1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Wait for LocalStack
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:4566/_localstack/health >/dev/null 2>&1; then
+              echo "LocalStack ready after ${i} attempts"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "LocalStack failed to become ready in 120s" >&2
+          exit 1
+
+      - name: Integration tests
+        env:
+          AWS_ENDPOINT_URL: http://localhost:4566
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+        run: npm run test:integration
