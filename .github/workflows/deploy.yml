@@ -205,7 +205,19 @@ jobs:
           PUBLIC_HOST: ${{ steps.cfg.outputs.public_host }}
         run: |
           set -euo pipefail
-          echo "GET /health"
-          curl -fsS --max-time 15 "https://$PUBLIC_HOST/health" | tee /tmp/health.json
+          echo "GET /health (with retry — CloudFront origin-header propagation can take ~60-90s after a Compute stack update)"
+          attempts=0
+          max_attempts=8
+          delay=15
+          until curl -fsS --max-time 15 "https://$PUBLIC_HOST/health" -o /tmp/health.json; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge "$max_attempts" ]; then
+              echo "Smoke failed after ${attempts} attempts (${max_attempts} x ${delay}s)" >&2
+              exit 1
+            fi
+            echo "  attempt ${attempts}/${max_attempts} failed, retrying in ${delay}s..."
+            sleep "$delay"
+          done
+          cat /tmp/health.json
           echo
           echo "Full readiness check is in docs/runbooks/deploy-validation.md"

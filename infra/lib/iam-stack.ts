@@ -548,6 +548,29 @@ export class IamStack extends Stack implements IamOutputs {
           ],
         }),
       );
+      // Allow the deploy workflow's "Ensure ECR repo exists" step to
+      // bootstrap a fresh-environment repo on first deploy. CreateRepository
+      // requires `resources: ['*']` because the repo ARN doesn't exist yet
+      // when the create call is made; the API itself does not accept an
+      // ARN-scoped Resource for Create. We narrow blast radius with a
+      // resource-name condition on the orchestrator naming pattern, so
+      // this role cannot create arbitrary ECR repositories.
+      cicdRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'EcrCreateOrchestratorRepo',
+          effect: Effect.ALLOW,
+          actions: ['ecr:CreateRepository'],
+          resources: ['*'],
+          conditions: {
+            StringLike: {
+              'ecr:RepositoryName': [
+                'claudeclaw-orchestrator',
+                'claudeclaw-*-orchestrator',
+              ],
+            },
+          },
+        }),
+      );
 
       // Force ECS rollout after the new image is published. Cluster +
       // service names follow `claudeclaw[-suffix]-{cluster,service}`.
