@@ -135,6 +135,22 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesAnonymousIpList',
+              // Exclude /health: the endpoint is intentionally public
+              // and is hit by the deploy workflow from GitHub Actions
+              // runners (Azure IPs, which this rule classifies as
+              // "anonymous"). Everything else still gets the rule.
+              scopeDownStatement: {
+                notStatement: {
+                  statement: {
+                    byteMatchStatement: {
+                      searchString: '/health',
+                      fieldToMatch: { uriPath: {} },
+                      positionalConstraint: 'EXACTLY',
+                      textTransformations: [{ priority: 0, type: 'NONE' }],
+                    },
+                  },
+                },
+              },
             },
           },
           visibilityConfig: {
@@ -268,6 +284,21 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesAnonymousIpList',
+              // Same /health exclusion as the regional WAF; without it,
+              // the GitHub Actions smoke step gets blocked at the edge
+              // because Azure runner IPs count as "anonymous".
+              scopeDownStatement: {
+                notStatement: {
+                  statement: {
+                    byteMatchStatement: {
+                      searchString: '/health',
+                      fieldToMatch: { uriPath: {} },
+                      positionalConstraint: 'EXACTLY',
+                      textTransformations: [{ priority: 0, type: 'NONE' }],
+                    },
+                  },
+                },
+              },
             },
           },
           visibilityConfig: {
