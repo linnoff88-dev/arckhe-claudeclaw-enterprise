@@ -23,7 +23,7 @@ import {
 import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import { HostedZone } from 'aws-cdk-lib/aws-route53';
-import { TAGS, TIERS } from './constants.js';
+import { APP, TAGS, TIERS } from './constants.js';
 import {
   cloudFrontOriginSecret,
   ORIGIN_HEADER_NAME,
@@ -69,13 +69,13 @@ export class SecurityStack extends Stack {
     }
 
     const webAcl = new CfnWebACL(this, 'WebAcl', {
-      name: 'claudeclaw-web-acl',
+      name: `${APP}-web-acl`,
       description: 'ClaudeClaw orchestrator edge WAF',
       scope: 'REGIONAL',
       defaultAction: { allow: {} },
       visibilityConfig: {
         cloudWatchMetricsEnabled: true,
-        metricName: 'claudeclaw-web-acl',
+        metricName: `${APP}-web-acl`,
         sampledRequestsEnabled: true,
       },
       rules: [
@@ -202,13 +202,13 @@ export class SecurityStack extends Stack {
     // boundary if traffic ever bypasses CloudFront (e.g., direct
     // origin.<apex> probes that somehow get past the B1 header gate).
     const cfWebAcl = new CfnWebACL(this, 'CloudFrontWebAcl', {
-      name: 'claudeclaw-cf-web-acl',
+      name: `${APP}-cf-web-acl`,
       description: 'ClaudeClaw CloudFront-scope edge WAF',
       scope: 'CLOUDFRONT',
       defaultAction: { allow: {} },
       visibilityConfig: {
         cloudWatchMetricsEnabled: true,
-        metricName: 'claudeclaw-cf-web-acl',
+        metricName: `${APP}-cf-web-acl`,
         sampledRequestsEnabled: true,
       },
       rules: [
@@ -375,7 +375,7 @@ export class SecurityStack extends Stack {
 
     if (props.alertTopic) {
       new Rule(this, 'GuardDutyFindingRule', {
-        ruleName: 'claudeclaw-guardduty-findings',
+        ruleName: `${APP}-guardduty-findings`,
         description: 'Forward GuardDuty findings to the ops alert SNS topic.',
         eventPattern: {
           source: ['aws.guardduty'],

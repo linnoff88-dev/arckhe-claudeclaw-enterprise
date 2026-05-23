@@ -33,7 +33,7 @@ import {
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import type { ITopic } from 'aws-cdk-lib/aws-sns';
-import { TAGS, TIERS } from './constants.js';
+import { APP, TAGS, TIERS } from './constants.js';
 import type { BaseStackProps } from './interfaces.js';
 
 export interface BackupStackProps extends BaseStackProps {
@@ -99,7 +99,7 @@ export class BackupStack extends Stack {
 
     // ── Lambda function (inline JS) ───────────────────────────────
     const logGroup = new LogGroup(this, 'BackupLambdaLogs', {
-      logGroupName: '/aws/lambda/claudeclaw-ddb-export',
+      logGroupName: `/aws/lambda/${APP}-ddb-export`,
       retention: RetentionDays.ONE_MONTH,
       removalPolicy: RemovalPolicy.DESTROY,
     });
@@ -145,7 +145,7 @@ exports.handler = async () => {
 `;
 
     const fn = new LambdaFunction(this, 'BackupLambda', {
-      functionName: 'claudeclaw-ddb-export',
+      functionName: `${APP}-ddb-export`,
       runtime: Runtime.NODEJS_20_X,
       handler: 'index.handler',
       code: Code.fromInline(lambdaSource),
@@ -162,7 +162,7 @@ exports.handler = async () => {
 
     // ── EventBridge daily schedule (02:00 UTC) ────────────────────
     new Rule(this, 'BackupSchedule', {
-      ruleName: 'claudeclaw-ddb-export-daily',
+      ruleName: `${APP}-ddb-export-daily`,
       description: 'Triggers the DDB export Lambda once per day at 02:00 UTC',
       schedule: Schedule.cron({ hour: '2', minute: '0' }),
       targets: [new LambdaTarget(fn)],
@@ -172,7 +172,7 @@ exports.handler = async () => {
     // Lambda emits its own AWS/Lambda Invocations metric; we alarm if
     // it stops firing. 36h gives the daily cron a comfortable buffer.
     const noRunAlarm = new Alarm(this, 'BackupMissingAlarm', {
-      alarmName: 'claudeclaw-ddb-backup-missing',
+      alarmName: `${APP}-ddb-backup-missing`,
       alarmDescription:
         'DDB export Lambda has not run in 36 hours - daily cron is misfiring.',
       metric: new Metric({
@@ -191,7 +191,7 @@ exports.handler = async () => {
 
     // ── Alarm: any Lambda error in last 24 hours ─────────────────
     const errorAlarm = new Alarm(this, 'BackupErrorAlarm', {
-      alarmName: 'claudeclaw-ddb-backup-errors',
+      alarmName: `${APP}-ddb-backup-errors`,
       alarmDescription:
         'DDB export Lambda errored on its last run - at least one table failed to export.',
       metric: new Metric({

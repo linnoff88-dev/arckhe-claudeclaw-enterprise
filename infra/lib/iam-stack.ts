@@ -464,7 +464,13 @@ export class IamStack extends Stack implements IamOutputs {
     // is opted in. The role trusts the existing account OIDC provider
     // for token.actions.githubusercontent.com, scoped to this repo on
     // main / staging refs and the `production` / `staging` GH environments.
-    if (process.env.CCE_CICD_ENABLED === '1') {
+    //
+    // The role is a single account-wide identity used by BOTH prod and
+    // staging deploys — its grants already cover the suffixed staging
+    // resource names. Creating it only from the prod IAM stack avoids
+    // the EntityAlreadyExists conflict when staging deploys after prod.
+    const isStagingDeploy = (process.env.CCE_NAME_SUFFIX ?? '').length > 0;
+    if (process.env.CCE_CICD_ENABLED === '1' && !isStagingDeploy) {
       const repoSubject = 'repo:earlyaidopters/claudeclaw-enterprise';
       const oidcProvider = OpenIdConnectProvider.fromOpenIdConnectProviderArn(
         this,

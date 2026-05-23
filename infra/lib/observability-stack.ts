@@ -7,7 +7,7 @@ import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { Trail, ReadWriteType } from 'aws-cdk-lib/aws-cloudtrail';
 import type { IKey } from 'aws-cdk-lib/aws-kms';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
-import { RESOURCE_NAMES, TAGS, TIERS } from './constants.js';
+import { APP, RESOURCE_NAMES, TAGS, TIERS } from './constants.js';
 import type { BaseStackProps, ObservabilityOutputs } from './interfaces.js';
 import {
   Dashboard,
@@ -164,8 +164,10 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     // ── Mission Control dashboard ────────────────────────────────
     // One CloudWatch dashboard pinning the must-see metrics. Free up to
     // three dashboards per account.
+    // Dashboard names are account-global. Honor the suffix so prod
+    // and staging don't collide on `claudeclaw-mission-control`.
     const dashboard = new Dashboard(this, 'MissionControl', {
-      dashboardName: `claudeclaw-mission-control`,
+      dashboardName: `${APP}-mission-control`,
     });
     dashboard.addWidgets(
       new TextWidget({
