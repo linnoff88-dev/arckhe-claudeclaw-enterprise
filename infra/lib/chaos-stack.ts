@@ -35,7 +35,13 @@ import { CfnExperimentTemplate } from 'aws-cdk-lib/aws-fis';
 import { APP, RESOURCE_NAMES, TAGS } from './constants.js';
 import type { BaseStackProps } from './interfaces.js';
 
-export interface ChaosStackProps extends BaseStackProps {}
+export interface ChaosStackProps extends BaseStackProps {
+  /** ARN of the orchestrator task role. The two throttle experiments
+   * target this role so the injection blast radius is scoped to our
+   * workload's IAM identity and cannot leak into anything else in the
+   * account. */
+  taskRoleArn: string;
+}
 
 export class ChaosStack extends Stack {
   public readonly killTaskTemplateId?: string;
@@ -147,12 +153,7 @@ export class ChaosStack extends Stack {
         OrchestratorRole: {
           resourceType: 'aws:iam:role',
           selectionMode: 'ALL',
-          resourceArns: [
-            // Resolved at deploy time from CCE_TASK_ROLE_ARN. The
-            // CDK pass-through preserves cross-stack references via
-            // the task role's exported ARN.
-            process.env.CCE_TASK_ROLE_ARN ?? '*',
-          ],
+          resourceArns: [props.taskRoleArn],
         },
       },
       actions: {
@@ -183,7 +184,7 @@ export class ChaosStack extends Stack {
         OrchestratorRole: {
           resourceType: 'aws:iam:role',
           selectionMode: 'ALL',
-          resourceArns: [process.env.CCE_TASK_ROLE_ARN ?? '*'],
+          resourceArns: [props.taskRoleArn],
         },
       },
       actions: {

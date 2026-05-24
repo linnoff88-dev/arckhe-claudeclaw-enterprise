@@ -124,7 +124,10 @@ backup.addDependency(observability);
 
 // F3: AWS FIS experiment templates (tier >= 2 only). The stack
 // resolves cleanly at lower tiers — it just emits no resources.
-const chaos = new ChaosStack(app, `${stackPrefix}-Chaos`, baseProps);
+const chaos = new ChaosStack(app, `${stackPrefix}-Chaos`, {
+  ...baseProps,
+  taskRoleArn: iam.taskRole.roleArn,
+});
 chaos.addDependency(compute);
 chaos.addDependency(iam);
 
