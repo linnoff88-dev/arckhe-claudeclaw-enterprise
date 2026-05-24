@@ -33,6 +33,7 @@ import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Key } from 'aws-cdk-lib/aws-kms';
 import {
+  APP,
   BEDROCK_MODELS,
   RESOURCE_NAMES,
   TAGS,
@@ -301,6 +302,10 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         SCHEDULER_ROLE_ARN: props.messaging.schedulerExecutionRoleArn,
         CCE_USE_IN_PROCESS_SCHEDULER:
           process.env.CCE_USE_IN_PROCESS_SCHEDULER ?? '0',
+        // D5: status page filters CloudWatch alarms by this prefix and
+        // reads CFN stack events for this stack.
+        CCE_RESOURCE_PREFIX: APP,
+        CCE_COMPUTE_STACK: this.stackName,
       },
       secrets: {
         SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),

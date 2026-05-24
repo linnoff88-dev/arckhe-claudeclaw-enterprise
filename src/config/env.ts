@@ -102,6 +102,13 @@ const envSchema = z.object({
   // if the resolver misbehaves in production.
   CCE_IDENTITY_RESOLUTION_DISABLED: z.string().optional(),
 
+  // ── D5 status page ──────────────────────────────────────────────
+  // App-name prefix (claudeclaw, claudeclaw-staging) used to filter
+  // CloudWatch alarms shown on /status. CFN compute-stack name used
+  // to pull recent deploy events. Both have safe defaults.
+  CCE_RESOURCE_PREFIX: z.string().optional(),
+  CCE_COMPUTE_STACK: z.string().optional(),
+
   // ── Messaging (set by CDK outputs) ──────────────────────────────
   CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
   CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),

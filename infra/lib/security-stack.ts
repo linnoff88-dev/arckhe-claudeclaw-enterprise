@@ -135,18 +135,33 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesAnonymousIpList',
-              // Exclude /health: the endpoint is intentionally public
-              // and is hit by the deploy workflow from GitHub Actions
-              // runners (Azure IPs, which this rule classifies as
-              // "anonymous"). Everything else still gets the rule.
+              // Exclude /health (deploy smoke from GitHub Actions
+              // runner IPs, which this rule classifies as "anonymous")
+              // and /status, /status/data.json (D5: public status page,
+              // intentionally reachable from anywhere including VPNs).
+              // Everything else still gets the rule.
               scopeDownStatement: {
                 notStatement: {
                   statement: {
-                    byteMatchStatement: {
-                      searchString: '/health',
-                      fieldToMatch: { uriPath: {} },
-                      positionalConstraint: 'EXACTLY',
-                      textTransformations: [{ priority: 0, type: 'NONE' }],
+                    orStatement: {
+                      statements: [
+                        {
+                          byteMatchStatement: {
+                            searchString: '/health',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'EXACTLY',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                        {
+                          byteMatchStatement: {
+                            searchString: '/status',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                      ],
                     },
                   },
                 },
@@ -284,17 +299,31 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesAnonymousIpList',
-              // Same /health exclusion as the regional WAF; without it,
-              // the GitHub Actions smoke step gets blocked at the edge
-              // because Azure runner IPs count as "anonymous".
+              // Same /health and /status exclusions as the regional WAF.
+              // /health: deploy smoke from GitHub Actions runner IPs.
+              // /status (and /status/data.json): D5 public status page.
               scopeDownStatement: {
                 notStatement: {
                   statement: {
-                    byteMatchStatement: {
-                      searchString: '/health',
-                      fieldToMatch: { uriPath: {} },
-                      positionalConstraint: 'EXACTLY',
-                      textTransformations: [{ priority: 0, type: 'NONE' }],
+                    orStatement: {
+                      statements: [
+                        {
+                          byteMatchStatement: {
+                            searchString: '/health',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'EXACTLY',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                        {
+                          byteMatchStatement: {
+                            searchString: '/status',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                      ],
                     },
                   },
                 },

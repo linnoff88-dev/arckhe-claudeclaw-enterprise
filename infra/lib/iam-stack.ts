@@ -443,6 +443,21 @@ export class IamStack extends Stack implements IamOutputs {
     // pattern. The grant matches any amazon.nova-canvas-* model in the
     // same regions as the Claude foundation models. (Explicit no-op.)
 
+    // D5: public status page reads CloudWatch alarms + CFN stack
+    // events to render the page. Read-only, account-scoped resources.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'StatusPageReads',
+        effect: Effect.ALLOW,
+        actions: [
+          'cloudwatch:DescribeAlarms',
+          'cloudformation:DescribeStackEvents',
+          'cloudformation:DescribeStacks',
+        ],
+        resources: ['*'],
+      }),
+    );
+
     // CloudWatch metric namespace expansion for X-Ray + custom metrics
     // (Phase C3 + dashboard). xray:PutTraceSegments lives at root.
     this.taskRole.addToPolicy(

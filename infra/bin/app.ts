@@ -11,6 +11,7 @@ import { ObservabilityStack } from '../lib/observability-stack.js';
 import { MessagingStack } from '../lib/messaging-stack.js';
 import { SecurityStack } from '../lib/security-stack.js';
 import { BackupStack } from '../lib/backup-stack.js';
+import { ChaosStack } from '../lib/chaos-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -121,6 +122,12 @@ backup.addDependency(dynamo);
 backup.addDependency(storage);
 backup.addDependency(observability);
 
+// F3: AWS FIS experiment templates (tier >= 2 only). The stack
+// resolves cleanly at lower tiers — it just emits no resources.
+const chaos = new ChaosStack(app, `${stackPrefix}-Chaos`, baseProps);
+chaos.addDependency(compute);
+chaos.addDependency(iam);
+
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 // VPC Flow Logs write to the storage stack's logs bucket; the bucket
 // policy in storage must exist before the flow log is created.
@@ -144,5 +151,6 @@ void observability;
 void messaging;
 void security;
 void backup;
+void chaos;
 
 app.synth();

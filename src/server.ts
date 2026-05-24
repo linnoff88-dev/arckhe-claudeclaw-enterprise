@@ -16,6 +16,7 @@ import { buildTelegramRouter } from './adapters/telegram/handler.js';
 import { buildSlackRouter } from './adapters/slack/handler.js';
 import { buildDashboardRouter } from './adapters/dashboard/handler.js';
 import { buildDashboardSpaRouter } from './adapters/dashboard/spa.js';
+import { buildStatusRouter } from './adapters/status/handler.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -45,6 +46,9 @@ export function buildApp(env: Env): Hono {
   app.route('/slack', buildSlackRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
+  // D5: public status page. Mounted before /health so the route order
+  // remains: webhooks → API → dashboard → status → health → ready.
+  app.route('/status', buildStatusRouter());
   // Hono only matches the sub-router's '' path at /dashboard exactly;
   // a trailing-slash request hits the parent. Redirect it back so both
   // shapes serve the SPA shell.
