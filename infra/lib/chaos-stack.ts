@@ -1,22 +1,24 @@
 /**
  * Chaos engineering experiments (F3).
  *
- * Three AWS FIS experiment templates that operators run on demand to
- * verify graceful degradation. The stack only defines the templates;
- * `aws fis start-experiment` is operator-initiated. See
+ * Ships one AWS FIS experiment template that operators run on demand
+ * to verify graceful degradation. The stack only defines the
+ * template; `aws fis start-experiment` is operator-initiated. See
  * docs/runbooks/chaos-testing.md for the invocation commands.
  *
- * Templates:
  *   - kill-fargate-task   stop one orchestrator task; ECS replaces it.
  *                         Validates that the surviving tasks absorb
  *                         traffic and the ALB target group recovers.
- *   - bedrock-throttle    inject throttling errors into Bedrock API
- *                         calls from this account for 2 minutes.
- *                         Validates retry + fallback chain in the
- *                         Bedrock client wrapper.
- *   - secrets-throttle    inject throttling errors into SecretsManager
- *                         GetSecretValue. Validates secret-fetch
- *                         retry + cached-value fallback.
+ *
+ * Two additional experiments (Bedrock InvokeModel throttling and
+ * SecretsManager GetSecretValue throttling) were originally drafted
+ * but the FIS `aws:fis:inject-api-throttle-error` action does not
+ * support `bedrock-runtime` or `secretsmanager` as target services
+ * (CFN returns "service parameter value is not supported for the
+ * action"). Simulating those failure modes therefore needs an
+ * application-level fault injector inside the Bedrock client wrapper
+ * and the secret-fetch helper. That work is tracked as a follow-up;
+ * it does not block the kill-task experiment from shipping today.
  *
  * Gated on `tier >= 2`; lower tiers stay out of FIS scope so they
  * don't pay for an idle service. FIS templates themselves are free;
@@ -45,8 +47,6 @@ export interface ChaosStackProps extends BaseStackProps {
 
 export class ChaosStack extends Stack {
   public readonly killTaskTemplateId?: string;
-  public readonly bedrockThrottleTemplateId?: string;
-  public readonly secretsThrottleTemplateId?: string;
 
   constructor(scope: Construct, id: string, props: ChaosStackProps) {
     super(scope, id, props);
@@ -135,79 +135,6 @@ export class ChaosStack extends Stack {
     });
     this.killTaskTemplateId = killTask.attrId;
 
-    // ── Experiment 2: throttle Bedrock InvokeModel ────────────────
-    // Inject ThrottlingException on every Bedrock invoke for 2
-    // minutes. Validates the Bedrock client wrapper's retry +
-    // fallback chain (Opus → Sonnet → Haiku). All caller surfaces
-    // (Telegram, Slack, dashboard) should degrade but stay up.
-    const bedrockThrottle = new CfnExperimentTemplate(this, 'BedrockThrottleTemplate', {
-      description: 'Inject Bedrock ThrottlingException for 2m; verify retry + fallback chain',
-      roleArn: fisRole.roleArn,
-      tags: { Name: `${APP}-chaos-bedrock-throttle` },
-      stopConditions: [{ source: 'none' }],
-      targets: {
-        // aws:fis:inject-api-* actions target IAM roles whose calls
-        // will be intercepted. We target the task role so only the
-        // orchestrator's Bedrock calls get throttled — other workloads
-        // in the account stay clean.
-        OrchestratorRole: {
-          resourceType: 'aws:iam:role',
-          selectionMode: 'ALL',
-          resourceArns: [props.taskRoleArn],
-        },
-      },
-      actions: {
-        Throttle: {
-          actionId: 'aws:fis:inject-api-throttle-error',
-          parameters: {
-            duration: 'PT2M',
-            service: 'bedrock-runtime',
-            operations: 'InvokeModel,InvokeModelWithResponseStream,Converse,ConverseStream',
-            percentage: '100',
-          },
-          targets: { Roles: 'OrchestratorRole' },
-        },
-      },
-    });
-    this.bedrockThrottleTemplateId = bedrockThrottle.attrId;
-
-    // ── Experiment 3: throttle SecretsManager GetSecretValue ──────
-    // Verifies that the orchestrator's secret-fetch path retries and
-    // falls back to its cached value during a SecretsManager hiccup.
-    // 1-minute window is enough to fire several reads.
-    const secretsThrottle = new CfnExperimentTemplate(this, 'SecretsThrottleTemplate', {
-      description: 'Inject SecretsManager GetSecretValue throttling for 1m; verify cache fallback',
-      roleArn: fisRole.roleArn,
-      tags: { Name: `${APP}-chaos-secrets-throttle` },
-      stopConditions: [{ source: 'none' }],
-      targets: {
-        OrchestratorRole: {
-          resourceType: 'aws:iam:role',
-          selectionMode: 'ALL',
-          resourceArns: [props.taskRoleArn],
-        },
-      },
-      actions: {
-        Throttle: {
-          actionId: 'aws:fis:inject-api-throttle-error',
-          parameters: {
-            duration: 'PT1M',
-            service: 'secretsmanager',
-            operations: 'GetSecretValue',
-            percentage: '100',
-          },
-          targets: { Roles: 'OrchestratorRole' },
-        },
-      },
-    });
-    this.secretsThrottleTemplateId = secretsThrottle.attrId;
-
     new CfnOutput(this, 'KillTaskTemplateId', { value: killTask.attrId });
-    new CfnOutput(this, 'BedrockThrottleTemplateId', {
-      value: bedrockThrottle.attrId,
-    });
-    new CfnOutput(this, 'SecretsThrottleTemplateId', {
-      value: secretsThrottle.attrId,
-    });
   }
 }

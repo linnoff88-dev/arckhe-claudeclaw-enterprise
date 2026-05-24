@@ -1,39 +1,32 @@
 # Chaos testing (F3)
 
-Three pre-defined AWS FIS experiments that validate ClaudeClaw degrades gracefully under specific failure modes. Each experiment is **operator-initiated** — the CDK stack ships the templates, the operator decides when to fire them.
+One pre-defined AWS FIS experiment that validates ClaudeClaw degrades gracefully under task loss. **Operator-initiated** — the CDK stack ships the template, the operator decides when to fire it.
 
-> Cost: ~$0.10 per action-minute. The kill-task experiment is sub-minute, the throttle experiments are 1-2 min each. Running the full suite costs less than $1.
+> Cost: ~$0.10 per action-minute. The kill-task experiment is sub-minute; one run costs pennies.
 
-> Blast radius: the throttle experiments scope by IAM role (the orchestrator's task role), so other workloads in the account are unaffected. The kill-task experiment scopes by ECS cluster + service tags to the orchestrator.
+> Blast radius: scoped by ECS cluster + service tags to the orchestrator. Other workloads on the account are unaffected.
+
+## Why only one experiment
+
+The original F3 plan included three experiments: kill Fargate task, throttle Bedrock, throttle SecretsManager. The latter two were dropped because the FIS `aws:fis:inject-api-throttle-error` action only supports a short allowlist of AWS services (EC2, S3, Lambda, DynamoDB, SQS, etc.). Neither `bedrock-runtime` nor `secretsmanager` is on it; CloudFormation returns `"The service parameter value is not supported for the action"` on stack create.
+
+To simulate Bedrock throttling or SecretsManager throttling, the right shape is an application-level fault injector inside the Bedrock client wrapper and the secret-fetch helper (e.g., a kill switch like `chaos_bedrock_throttle` that returns synthetic ThrottlingException for a configurable window). Tracked as a follow-up; not in scope for the initial F3 ship.
 
 ## Prerequisites
 
-- Tier 2 or 3 deploy (templates are not provisioned at T0/T1)
-- AWS CLI configured with `iam:GetRole`, `fis:StartExperiment`, `fis:GetExperiment` on the account
-- A second terminal open to `tail` orchestrator logs: `aws logs tail /claudeclaw/orchestrator --follow --region us-east-1`
+- Tier 2 or 3 deploy (the template is not provisioned at T0/T1)
+- AWS CLI with `fis:StartExperiment`, `fis:GetExperiment`, `ecs:Describe*` on the account
+- A second terminal `tail`ing orchestrator logs: `aws logs tail /claudeclaw/orchestrator --follow --region us-east-1`
 
-## Discover template IDs
-
-```bash
-aws cloudformation describe-stacks \
-  --stack-name CCE-Chaos \
-  --region us-east-1 \
-  --query 'Stacks[0].Outputs[?contains(OutputKey, `TemplateId`)].[OutputKey, OutputValue]' \
-  --output table
-```
-
-Save them as environment variables to keep the rest of this page tidy:
+## Discover the template ID
 
 ```bash
 KILL_TASK_ID=$(aws cloudformation describe-stacks --stack-name CCE-Chaos --region us-east-1 \
   --query "Stacks[0].Outputs[?OutputKey=='KillTaskTemplateId'].OutputValue" --output text)
-BEDROCK_THROTTLE_ID=$(aws cloudformation describe-stacks --stack-name CCE-Chaos --region us-east-1 \
-  --query "Stacks[0].Outputs[?OutputKey=='BedrockThrottleTemplateId'].OutputValue" --output text)
-SECRETS_THROTTLE_ID=$(aws cloudformation describe-stacks --stack-name CCE-Chaos --region us-east-1 \
-  --query "Stacks[0].Outputs[?OutputKey=='SecretsThrottleTemplateId'].OutputValue" --output text)
+echo "$KILL_TASK_ID"
 ```
 
-## Experiment 1: kill one Fargate task
+## Run: kill one Fargate task
 
 **Hypothesis**: surviving tasks absorb traffic, ECS replaces the stopped task within ~60s, ALB health stays green throughout.
 
@@ -51,70 +44,34 @@ aws fis start-experiment \
 
 **Pass criteria**: zero 5xx at the ALB during the experiment.
 
-## Experiment 2: throttle Bedrock
-
-**Hypothesis**: the Bedrock client wrapper retries with exponential backoff and falls back through the Opus → Sonnet → Haiku chain. Users may see slower replies but not failed turns.
-
-```bash
-aws fis start-experiment \
-  --experiment-template-id "$BEDROCK_THROTTLE_ID" \
-  --region us-east-1
-```
-
-**Watch**:
-
-- Orchestrator logs for `ThrottlingException` lines and the wrapper's retry/fallback messages
-- `/api/test-turn` from the dashboard during the 2-minute window: turn should complete (slower than usual) and `costUsd` should be non-zero
-- CloudWatch metric `ClaudeClaw/ToolLatency` p95 will spike but ToolInvocation count should keep flowing
-
-**Pass criteria**: zero "turn failed" errors in audit log; latency p95 < 30s.
-
-## Experiment 3: throttle SecretsManager
-
-**Hypothesis**: secret-fetch path retries on `ThrottlingException` and falls back to the in-memory cached value when retries exhaust.
-
-```bash
-aws fis start-experiment \
-  --experiment-template-id "$SECRETS_THROTTLE_ID" \
-  --region us-east-1
-```
-
-**Watch**:
-
-- Orchestrator logs for SecretsManager error lines + cache-hit fallback messages
-- Slack and Telegram webhook delivery during the 1-minute window — both should keep replying (signing-secret cache must hold)
-- `/ready` endpoint should still report ready
-
-**Pass criteria**: bot keeps replying on both surfaces; no fatal logs.
-
-## Aborting an experiment
+## Aborting
 
 ```bash
 EXPERIMENT_ID=<id returned by start-experiment>
 aws fis stop-experiment --id "$EXPERIMENT_ID" --region us-east-1
 ```
 
-The throttle experiments self-terminate after their declared duration; kill-task self-terminates as soon as ECS confirms task replacement.
+The kill-task experiment self-terminates as soon as ECS confirms task replacement; aborting only matters if you want to halt before the task is back.
 
-## What to do if a hypothesis fails
+## If the hypothesis fails
 
-| Experiment | What "fail" looks like | First place to look |
-|---|---|---|
-| kill-fargate-task | 5xx during the replacement window | `minHealthyPercent` on the ECS service (should be 100); ALB `deregistration_delay` (should be 20s) |
-| bedrock-throttle | turns return errors | Bedrock client retry/backoff config in `src/lib/bedrock/client.ts`; ensure fallback chain is enabled |
-| secrets-throttle | Slack/Telegram stop replying | SecretsManager cache TTL in the orchestrator's secret-fetch helper; consider increasing the cache lifetime |
+5xx during the replacement window usually means:
+
+- `minHealthyPercent` is below 100 on the ECS service (it should be 100; check `compute-stack.ts`)
+- ALB `deregistration_delay` is too long for ECS's grace period
+- The new task is failing its container health check immediately on boot
+
+First check ECS service events: `aws ecs describe-services --cluster claudeclaw-cluster --services claudeclaw-service --query 'services[0].events[:10]'`.
 
 ## Rollback
 
-These are read/inject experiments — nothing is permanently mutated. If something does go wrong:
+This experiment doesn't mutate anything permanently — it just stops a task. If something goes sideways:
 
-1. `aws fis stop-experiment --id <id>` — halts the action immediately
-2. For kill-fargate-task: `aws ecs update-service --cluster claudeclaw-cluster --service claudeclaw-service --force-new-deployment` — forces ECS to refresh the deployment if it gets stuck
-3. For throttle experiments: no rollback needed, errors clear when the experiment ends
+1. `aws fis stop-experiment --id <id>` halts immediately
+2. If ECS gets stuck replacing: `aws ecs update-service --cluster claudeclaw-cluster --service claudeclaw-service --force-new-deployment`
 
 ## When to run
 
-- After any change to `src/lib/bedrock/client.ts` (retry/fallback logic)
-- After any change to `infra/lib/compute-stack.ts` (ECS service shape)
+- After any change to `infra/lib/compute-stack.ts` (ECS service shape, deregistration timing, capacity provider)
 - Quarterly as part of SOC 2 prep
-- Never run all three concurrently — each one wants a clean baseline to measure against
+- Never run concurrently with a deploy — both rotate tasks
