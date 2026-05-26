@@ -22,7 +22,7 @@ import {
   getSession,
 } from '../lib/state/sessions-repo.js';
 import { listKnownAgents } from '../lib/config/agent-loader.js';
-import { pickDefaultModel } from '../lib/bedrock/models.js';
+import { pickDefaultModel, resolveModel, listAvailableModels } from '../lib/bedrock/models.js';
 
 export interface CommandResult {
   reply: string;
@@ -34,8 +34,9 @@ export interface CommandResult {
 
 const HELP_TEXT = [
   '/newchat — start a fresh conversation (wipes history for this chat)',
-  '/model <id> — set the Bedrock model for this chat (e.g., us.anthropic.claude-sonnet-4-6)',
-  '/model — show the current model',
+  '/model — show current model + available models with context windows',
+  '/model <label> — switch model (opus, opus-1m, sonnet, sonnet-1m, haiku)',
+  '/context — show context window usage (tokens used / remaining)',
   '/agents — list available agents',
   '/agent <id> [message] — talk to a specific agent',
   '/status — show env, model, history length',
@@ -70,16 +71,58 @@ export async function runCommand(
 
     case 'model': {
       const session = await getSession(agentId, chatId);
+      const available = listAvailableModels(process.env);
       if (!rest) {
         const current = session?.modelOverride ?? pickDefaultModel(process.env);
-        return { reply: `Current model: ${current}` };
+        const currentSpec = resolveModel(current);
+        const lines = [
+          `Current: ${current}`,
+          `Context: ${formatTokenCount(currentSpec.contextWindow)}`,
+          '',
+          'Available models:',
+          ...available.map(m => {
+            const active = m.id === current ? ' (active)' : '';
+            return `  ${m.label} — ${formatTokenCount(m.contextWindow)}${active}`;
+          }),
+          '',
+          'Switch: /model <label>  (e.g., /model sonnet-1m)',
+        ];
+        return { reply: lines.join('\n') };
       }
       if (rest === 'reset' || rest === 'default') {
         await setModelOverride(agentId, chatId, null);
         return { reply: `Model override cleared. Using default: ${pickDefaultModel(process.env)}` };
       }
+      const match = available.find(m => m.label === rest.toLowerCase() || m.id === rest);
+      if (match) {
+        await setModelOverride(agentId, chatId, match.id);
+        return { reply: `Model set to: ${match.label} (${formatTokenCount(match.contextWindow)} context)\n${match.id}` };
+      }
       await setModelOverride(agentId, chatId, rest);
-      return { reply: `Model set to: ${rest}. Next message will use it.` };
+      return { reply: `Model set to: ${rest}` };
+    }
+
+    case 'context': {
+      const session = await getSession(agentId, chatId);
+      if (!session?.lastInputTokens || !session?.contextWindow) {
+        return { reply: 'No context data yet. Send a message first, then try /context again.' };
+      }
+      const used = session.lastInputTokens;
+      const total = session.contextWindow;
+      const remaining = total - used;
+      const pct = Math.round((used / total) * 100);
+      const barLen = 20;
+      const filled = Math.round((pct / 100) * barLen);
+      const bar = '█'.repeat(filled) + '░'.repeat(barLen - filled);
+      const model = session.lastModelId ?? 'unknown';
+      const lines = [
+        `Context usage: ${formatTokenCount(used)} / ${formatTokenCount(total)} (${pct}%)`,
+        `[${bar}]`,
+        `Remaining: ~${formatTokenCount(remaining)}`,
+        `Model: ${model}`,
+        `History: ${session.turns.length} turns`,
+      ];
+      return { reply: lines.join('\n') };
     }
 
     case 'status': {
@@ -133,4 +176,10 @@ export async function runCommand(
     };
   }
   return null; // let the agent see it; some users send /vibes etc as part of normal chat
+}
+
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
 }

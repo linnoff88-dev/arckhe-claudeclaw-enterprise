@@ -30,6 +30,14 @@ export const KNOWN_PRICING: Record<string, Omit<ModelSpec, 'id'>> = {
     cacheReadPricePer1M: 1.5,
     contextWindow: 200_000,
   },
+  'opus-1m': {
+    family: 'opus',
+    inputPricePer1M: 15,
+    outputPricePer1M: 75,
+    cacheWritePricePer1M: 18.75,
+    cacheReadPricePer1M: 1.5,
+    contextWindow: 1_000_000,
+  },
   sonnet: {
     family: 'sonnet',
     inputPricePer1M: 3,
@@ -37,6 +45,14 @@ export const KNOWN_PRICING: Record<string, Omit<ModelSpec, 'id'>> = {
     cacheWritePricePer1M: 3.75,
     cacheReadPricePer1M: 0.3,
     contextWindow: 200_000,
+  },
+  'sonnet-1m': {
+    family: 'sonnet',
+    inputPricePer1M: 3,
+    outputPricePer1M: 15,
+    cacheWritePricePer1M: 3.75,
+    cacheReadPricePer1M: 0.3,
+    contextWindow: 1_000_000,
   },
   haiku: {
     family: 'haiku',
@@ -48,15 +64,31 @@ export const KNOWN_PRICING: Record<string, Omit<ModelSpec, 'id'>> = {
   },
 };
 
-function familyFromId(modelId: string): 'opus' | 'sonnet' | 'haiku' {
-  if (/opus/i.test(modelId)) return 'opus';
-  if (/sonnet/i.test(modelId)) return 'sonnet';
+function pricingKeyFromId(modelId: string): string {
+  const is1m = /1m/i.test(modelId) || /1000k/i.test(modelId);
+  if (/opus/i.test(modelId)) return is1m ? 'opus-1m' : 'opus';
+  if (/sonnet/i.test(modelId)) return is1m ? 'sonnet-1m' : 'sonnet';
   return 'haiku';
 }
 
 export function resolveModel(modelId: string): ModelSpec {
-  const family = familyFromId(modelId);
-  return { id: modelId, ...KNOWN_PRICING[family] };
+  const key = pricingKeyFromId(modelId);
+  return { id: modelId, ...KNOWN_PRICING[key] };
+}
+
+/** All model IDs available from env, keyed by a human-friendly label. */
+export function listAvailableModels(env: NodeJS.ProcessEnv): Array<{ label: string; id: string; contextWindow: number }> {
+  const models: Array<{ label: string; id: string; contextWindow: number }> = [];
+  if (env.BEDROCK_OPUS_MODEL) models.push({ label: 'opus', id: env.BEDROCK_OPUS_MODEL, contextWindow: 200_000 });
+  if (env.BEDROCK_OPUS_1M_MODEL) models.push({ label: 'opus-1m', id: env.BEDROCK_OPUS_1M_MODEL, contextWindow: 1_000_000 });
+  if (env.BEDROCK_SONNET_MODEL) models.push({ label: 'sonnet', id: env.BEDROCK_SONNET_MODEL, contextWindow: 200_000 });
+  if (env.BEDROCK_SONNET_1M_MODEL) models.push({ label: 'sonnet-1m', id: env.BEDROCK_SONNET_1M_MODEL, contextWindow: 1_000_000 });
+  if (env.BEDROCK_HAIKU_MODEL) models.push({ label: 'haiku', id: env.BEDROCK_HAIKU_MODEL, contextWindow: 200_000 });
+  if (env.BEDROCK_DEFAULT_MODEL && !models.find(m => m.id === env.BEDROCK_DEFAULT_MODEL)) {
+    const spec = resolveModel(env.BEDROCK_DEFAULT_MODEL);
+    models.unshift({ label: 'default', id: env.BEDROCK_DEFAULT_MODEL, contextWindow: spec.contextWindow });
+  }
+  return models;
 }
 
 export function pickDefaultModel(env: NodeJS.ProcessEnv): string {

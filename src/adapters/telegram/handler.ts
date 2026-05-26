@@ -32,10 +32,12 @@ import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
+import { resolveModel } from '../../lib/bedrock/models.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
+const SHOW_CONTEXT = process.env.CCE_SHOW_CONTEXT_USAGE === '1';
 
 export function buildTelegramRouter(): Hono {
   const router = new Hono();
@@ -238,9 +240,16 @@ async function handleMessage(
     });
 
     // Final edit (full text + optional footer + persona)
-    const footer = SHOW_FOOTER
-      ? `\n\n_${result.modelId.split('.').pop()} · ${Math.round(result.latencyMs)}ms · $${result.costUsd.toFixed(4)}${result.toolCallCount > 0 ? ` · ${result.toolCallCount} tool` : ''}_`
+    const modelSpec = resolveModel(result.modelId);
+    const contextPct = Math.round((result.inputTokens / modelSpec.contextWindow) * 100);
+    const contextInfo = SHOW_CONTEXT
+      ? ` · ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} ctx (${contextPct}%)`
       : '';
+    const footer = SHOW_FOOTER
+      ? `\n\n_${result.modelId.split('.').pop()} · ${Math.round(result.latencyMs)}ms · $${result.costUsd.toFixed(4)}${result.toolCallCount > 0 ? ` · ${result.toolCallCount} tool` : ''}${contextInfo}_`
+      : SHOW_CONTEXT
+        ? `\n\n_ctx: ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} (${contextPct}%)_`
+        : '';
     const finalText = decorateForStream(result.text, agent.personaPrefix) + footer;
     await editMessage(botAgentId, replyChatId, placeholderId, finalText);
 
@@ -274,12 +283,18 @@ async function handleMessage(
       }
     }
 
-    // Persist turns
+    // Persist turns + context usage
     const now = Math.floor(Date.now() / 1000);
+    const spec = resolveModel(result.modelId);
     await appendTurns(targetAgentId, chatId, [
       { role: 'user', text: userText, ts: now },
       { role: 'assistant', text: result.text, ts: now },
-    ]);
+    ], {
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      contextWindow: spec.contextWindow,
+      modelId: result.modelId,
+    });
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
     logger.error({ chatId, agentId: targetAgentId, errMessage }, 'agent turn failed');
@@ -295,4 +310,10 @@ async function handleMessage(
 function decorateForStream(text: string, personaPrefix?: string): string {
   if (!text) return '…';
   return personaPrefix ? `${personaPrefix}\n${text}` : text;
+}
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
 }

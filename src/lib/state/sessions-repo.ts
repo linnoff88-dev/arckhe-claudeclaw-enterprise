@@ -38,6 +38,10 @@ export interface Session {
   turns: Turn[];
   modelOverride?: string;
   updatedAt: number;
+  lastInputTokens?: number;
+  lastOutputTokens?: number;
+  contextWindow?: number;
+  lastModelId?: string;
 }
 
 function pk(agentId: string): string {
@@ -64,7 +68,18 @@ export async function getSession(
     turns: (out.Item.turns as Turn[] | undefined) ?? [],
     modelOverride: out.Item.modelOverride as string | undefined,
     updatedAt: (out.Item.updatedAt as number | undefined) ?? 0,
+    lastInputTokens: out.Item.lastInputTokens as number | undefined,
+    lastOutputTokens: out.Item.lastOutputTokens as number | undefined,
+    contextWindow: out.Item.contextWindow as number | undefined,
+    lastModelId: out.Item.lastModelId as string | undefined,
   };
+}
+
+export interface ContextUsage {
+  inputTokens: number;
+  outputTokens: number;
+  contextWindow: number;
+  modelId: string;
 }
 
 /**
@@ -75,6 +90,7 @@ export async function appendTurns(
   agentId: string,
   chatId: string,
   newTurns: Turn[],
+  usage?: ContextUsage,
 ): Promise<void> {
   const existing = await getSession(agentId, chatId);
   const combined = [...(existing?.turns ?? []), ...newTurns];
@@ -93,6 +109,12 @@ export async function appendTurns(
         SK: sk(chatId),
         turns: merged,
         ...(existing?.modelOverride ? { modelOverride: existing.modelOverride } : {}),
+        ...(usage ? {
+          lastInputTokens: usage.inputTokens,
+          lastOutputTokens: usage.outputTokens,
+          contextWindow: usage.contextWindow,
+          lastModelId: usage.modelId,
+        } : {}),
         updatedAt: now,
         ttl: now + TTL_SECONDS,
       },

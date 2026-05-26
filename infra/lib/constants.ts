@@ -162,7 +162,9 @@ export const RESOURCE_NAMES = buildResourceNames();
  */
 export const BEDROCK_MODELS = {
   opus: 'us.anthropic.claude-opus-4-7',
+  opus1m: 'us.anthropic.claude-opus-4-7-1m',
   sonnet: 'us.anthropic.claude-sonnet-4-6',
+  sonnet1m: 'us.anthropic.claude-sonnet-4-6-1m',
   haiku: 'us.anthropic.claude-haiku-4-5',
   embedTitanV2: 'amazon.titan-embed-text-v2:0',
 } as const;
