@@ -23,6 +23,12 @@ import {
 } from '../lib/state/sessions-repo.js';
 import { listKnownAgents } from '../lib/config/agent-loader.js';
 import { pickDefaultModel, resolveModel, listAvailableModels } from '../lib/bedrock/models.js';
+import {
+  createMeeting,
+  getMeeting,
+  endMeeting,
+} from '../lib/warroom/meetings-repo.js';
+import { publishTurn, getHistory } from '../lib/warroom/publisher.js';
 
 export interface CommandResult {
   reply: string;
@@ -37,6 +43,7 @@ const HELP_TEXT = [
   '/model — show current model + available models with context windows',
   '/model <label> — switch model (opus, opus-1m, sonnet, sonnet-1m, haiku)',
   '/context — show context window usage (tokens used / remaining)',
+  '/warroom — manage war rooms (create, join, say, history, end)',
   '/agents — list available agents',
   '/agent <id> [message] — talk to a specific agent',
   '/status — show env, model, history length',
@@ -136,6 +143,80 @@ export async function runCommand(
         `region: ${process.env.AWS_REGION ?? 'unknown'}`,
       ];
       return { reply: lines.join('\n') };
+    }
+
+    case 'warroom': {
+      const parts = rest.match(/^(\w+)(?:\s+(.*))?$/s);
+      const sub = parts?.[1]?.toLowerCase() ?? '';
+      const subRest = (parts?.[2] ?? '').trim();
+
+      if (sub === 'create') {
+        const title = subRest || 'War Room';
+        try {
+          const room = await createMeeting({ createdBy: chatId, title, participants: [] });
+          return { reply: `War Room created!\nID: ${room.meetingId}\nTitle: ${room.title}\n\nUse /warroom say <message> to post.\nUse /warroom end to close.` };
+        } catch (err) {
+          return { reply: `Failed to create war room: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      }
+
+      if (sub === 'join' && subRest) {
+        try {
+          const room = await getMeeting(subRest);
+          if (!room) return { reply: `War room ${subRest} not found.` };
+          // Store active warroom id on the session for /warroom say
+          const session = await getSession(agentId, chatId);
+          return { reply: `Joined: ${room.title} (${room.status})\n${room.participants?.length ?? 0} participants\n\nUse /warroom say <message> to post.` };
+        } catch {
+          return { reply: 'Failed to join war room.' };
+        }
+      }
+
+      if (sub === 'say' && subRest) {
+        // Find the most recent active meeting created by this chat
+        const { listMyMeetings } = await import('../lib/warroom/meetings-repo.js');
+        const myRooms = await listMyMeetings(chatId, 5);
+        const active = myRooms.find(r => r.status === 'active');
+        if (!active) return { reply: 'No active war room. Use /warroom create first.' };
+        try {
+          const turn = await publishTurn(active.meetingId, chatId, 'user', subRest);
+          return { reply: `[${active.title} #${turn.seq}] ${subRest}` };
+        } catch (err) {
+          return { reply: `Failed to post: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      }
+
+      if (sub === 'history') {
+        const { listMyMeetings } = await import('../lib/warroom/meetings-repo.js');
+        const myRooms = await listMyMeetings(chatId, 5);
+        const target = subRest ? myRooms.find(r => r.meetingId === subRest) : myRooms.find(r => r.status === 'active');
+        if (!target) return { reply: 'No war room found. Use /warroom create first.' };
+        const history = await getHistory(target.meetingId, 0, 20);
+        if (history.length === 0) return { reply: `${target.title}: no messages yet.` };
+        const lines = history.map(t => `[${t.seq}] ${t.speaker}: ${t.content.slice(0, 120)}`);
+        return { reply: `${target.title} (${history.length} turns):\n${lines.join('\n')}` };
+      }
+
+      if (sub === 'end') {
+        const { listMyMeetings } = await import('../lib/warroom/meetings-repo.js');
+        const myRooms = await listMyMeetings(chatId, 5);
+        const active = myRooms.find(r => r.status === 'active');
+        if (!active) return { reply: 'No active war room to end.' };
+        await endMeeting(active.meetingId);
+        return { reply: `War room "${active.title}" ended.` };
+      }
+
+      return {
+        reply: [
+          'War Room commands:',
+          '  /warroom create [title] - create a new room',
+          '  /warroom say <message> - post to active room',
+          '  /warroom history - view recent messages',
+          '  /warroom end - close active room',
+          '',
+          'Dashboard: /dashboard/warroom',
+        ].join('\n'),
+      };
     }
 
     case 'agents':
