@@ -402,6 +402,8 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
         BEDROCK_DEFAULT_MODEL:
           env.BEDROCK_DEFAULT_MODEL ?? env.BEDROCK_SONNET_MODEL ?? env.BEDROCK_HAIKU_MODEL ?? '',
         BEDROCK_HAIKU_MODEL: env.BEDROCK_HAIKU_MODEL ?? '',
+        BEDROCK_OPUS_1M_MODEL: env.BEDROCK_OPUS_1M_MODEL ?? '',
+        BEDROCK_SONNET_1M_MODEL: env.BEDROCK_SONNET_1M_MODEL ?? '',
         BEDROCK_EMBED_MODEL: env.BEDROCK_EMBED_MODEL ?? 'amazon.titan-embed-text-v2:0',
         // Optional ACM cert for HTTPS listener (Block 2 C7)
         ACM_CERT_ARN: env.ACM_CERT_ARN ?? '',

@@ -250,6 +250,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
           process.env.BEDROCK_SONNET_MODEL ||
           BEDROCK_MODELS.sonnet,
         BEDROCK_HAIKU_MODEL: process.env.BEDROCK_HAIKU_MODEL || BEDROCK_MODELS.haiku,
+        BEDROCK_OPUS_1M_MODEL: process.env.BEDROCK_OPUS_1M_MODEL || BEDROCK_MODELS.opus1m,
+        BEDROCK_SONNET_1M_MODEL: process.env.BEDROCK_SONNET_1M_MODEL || BEDROCK_MODELS.sonnet1m,
         BEDROCK_EMBED_MODEL:
           process.env.BEDROCK_EMBED_MODEL || BEDROCK_MODELS.embedTitanV2,
         CONFIG_BUCKET: bucketName(RESOURCE_NAMES.configBucket, account, region),
