@@ -441,6 +441,18 @@ export class ComputeStack extends Stack implements ComputeOutputs {
           ],
           action: ListenerAction.forward([targetGroup]),
         });
+        // Allow Cloudflare-proxied traffic via host header match.
+        // Cloudflare doesn't send X-CloudFront-Origin, so we match on
+        // the Host header instead. Only the configured domain passes.
+        if (domainName) {
+          httpsListener.addAction('CloudflareHost', {
+            priority: 2,
+            conditions: [
+              ListenerCondition.hostHeaders([domainName]),
+            ],
+            action: ListenerAction.forward([targetGroup]),
+          });
+        }
       }
       this.loadBalancer.addListener('HttpRedirect', {
         port: 80,
