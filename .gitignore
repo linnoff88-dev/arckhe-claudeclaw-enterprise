@@ -10,6 +10,9 @@ build/
 
 # CDK
 cdk.out/
+# Stale JS emitted next to infra TS sources shadows tsx resolution
+infra/**/*.js
+infra/**/*.js.map
 cdk-outputs.json
 cdk-outputs.*.json
 .cdk.staging/
