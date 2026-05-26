@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { GetCommand, PutCommand, UpdateCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, UpdateCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../state/ddb.js';
 import type { Meeting } from './types.js';
 
@@ -86,17 +86,12 @@ export async function removeParticipant(meetingId: string, userId: string): Prom
 
 export async function listMyMeetings(userId: string, limit = 20): Promise<Meeting[]> {
   const out = await ddb().send(
-    new QueryCommand({
+    new ScanCommand({
       TableName: TABLE,
-      KeyConditionExpression: 'begins_with(PK, :prefix)',
-      ExpressionAttributeValues: { ':prefix': 'MEETING#' },
-      Limit: limit * 5,
+      FilterExpression: 'SK = :sk AND (createdBy = :uid OR contains(participants, :uid))',
+      ExpressionAttributeValues: { ':sk': 'META', ':uid': userId },
+      Limit: limit * 10,
     }),
   );
-  return (out.Items ?? [])
-    .filter((i) => {
-      const m = i as Meeting;
-      return m.createdBy === userId || m.participants?.includes(userId);
-    })
-    .slice(0, limit) as Meeting[];
+  return ((out.Items ?? []) as Meeting[]).slice(0, limit);
 }
