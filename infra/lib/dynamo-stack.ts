@@ -44,6 +44,15 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly queueLeaseTable: Table;
   /** C4: cross-surface identity mapping. */
   public readonly identitiesTable: Table;
+  // v5.6 tables
+  public readonly hookIdempotencyTable: Table;
+  public readonly spawnLedgerTable: Table;
+  public readonly extensionSubnetPoolTable: Table;
+  public readonly extensionsRegistryTable: Table;
+  public readonly warroomMeetingsTable: Table;
+  public readonly warroomTurnsTable: Table;
+  public readonly warroomConnectionsTable: Table;
+  public readonly rateLimitsTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -263,6 +272,79 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       timeToLiveAttribute: 'ttl',
     });
 
+    // ── v5.6: hook idempotency ────────────────────────────────────
+    this.hookIdempotencyTable = new Table(this, 'HookIdempotencyTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.hookIdempotency,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'ttl',
+    });
+
+    // ── v5.6: spawn ledger ─────────────────────────────────────────
+    this.spawnLedgerTable = new Table(this, 'SpawnLedgerTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.spawnLedger,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'ttl',
+    });
+
+    // ── v5.6: extension subnet pool ────────────────────────────────
+    this.extensionSubnetPoolTable = new Table(this, 'ExtensionSubnetPoolTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.extensionSubnetPool,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
+    // ── v5.6: extensions registry ──────────────────────────────────
+    this.extensionsRegistryTable = new Table(this, 'ExtensionsRegistryTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.extensionsRegistry,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
+    // ── v5.6: warroom meetings ─────────────────────────────────────
+    this.warroomMeetingsTable = new Table(this, 'WarroomMeetingsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.warroomMeetings,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
+    // ── v5.6: warroom turns ────────────────────────────────────────
+    this.warroomTurnsTable = new Table(this, 'WarroomTurnsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.warroomTurns,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
+    // ── v5.6: warroom connections ──────────────────────────────────
+    this.warroomConnectionsTable = new Table(this, 'WarroomConnectionsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.warroomConnections,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+    this.warroomConnectionsTable.addGlobalSecondaryIndex({
+      indexName: 'gsi1-by-connection',
+      partitionKey: { name: 'GSI1PK', type: AttributeType.STRING },
+      sortKey: { name: 'GSI1SK', type: AttributeType.STRING },
+      projectionType: ProjectionType.ALL,
+    });
+
+    // ── v5.6: rate limits ──────────────────────────────────────────
+    this.rateLimitsTable = new Table(this, 'RateLimitsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.rateLimits,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'ttl',
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -280,6 +362,14 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       CompactionEvents: this.compactionEventsTable,
       QueueLease: this.queueLeaseTable,
       Identities: this.identitiesTable,
+      HookIdempotency: this.hookIdempotencyTable,
+      SpawnLedger: this.spawnLedgerTable,
+      ExtensionSubnetPool: this.extensionSubnetPoolTable,
+      ExtensionsRegistry: this.extensionsRegistryTable,
+      WarroomMeetings: this.warroomMeetingsTable,
+      WarroomTurns: this.warroomTurnsTable,
+      WarroomConnections: this.warroomConnectionsTable,
+      RateLimits: this.rateLimitsTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });

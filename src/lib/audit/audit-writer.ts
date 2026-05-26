@@ -38,7 +38,54 @@ export interface AuditEvent {
     | 'media_upload'
     | 'data_purged'
     | 'canary_fired'
-    | 'agent_file_edited';
+    | 'agent_file_edited'
+    // v5.6: memory consolidation
+    | 'memory_consolidate'
+    | 'consolidation_partial_mark'
+    | 'consolidation_collision'
+    | 'consolidation_spawn_dedupe'
+    | 'consolidation_task_failed_to_start'
+    | 'consolidation_task_failed_after_running'
+    | 'consolidation_daily_cap_hit'
+    // v5.6: exfil guard
+    | 'exfil_blocked'
+    | 'exfil_payload_too_large'
+    | 'exfil_budget_exceeded'
+    | 'exfil_pattern_auto_disabled'
+    | 'exfil_pattern_reload_rejected'
+    // v5.6: panic state machine
+    | 'panic_triggered'
+    | 'panic_restored'
+    | 'panic_repaired'
+    | 'panic_force_released'
+    // v5.6: war room
+    | 'warroom_turn'
+    | 'warroom_unauthorized_inbound_rejected'
+    | 'warroom_unauthorized_abort_rejected'
+    | 'warroom_unknown_inbound_type'
+    | 'warroom_participant_revoked'
+    | 'warroom_connection_revoked_lazy'
+    | 'warroom_fanout_revalidated_newer_acl'
+    | 'warroom_memory_import_authorized'
+    // v5.6: extensions
+    | 'extension_deployed'
+    | 'extension_rejected'
+    | 'extension_sha_mismatch'
+    | 'extension_missing_runtime_layer'
+    | 'extension_concurrency_cap_exceeded'
+    // v5.6: hooks
+    | 'hook_invoke_enqueued'
+    | 'hook_dispatch_deduped'
+    | 'hook_invoke_failed_retryable'
+    | 'hook_terminal_failure'
+    | 'tool_blocked_in_warroom'
+    // v5.6: chaos + safety
+    | 'chaos_injected'
+    | 'kill_switch_blocked_v5'
+    | 'cost_cap_blocked'
+    // v5.6: track progress
+    | 'v5_track_item_started'
+    | 'v5_track_item_completed';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */

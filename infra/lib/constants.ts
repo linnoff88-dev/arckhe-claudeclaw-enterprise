@@ -79,6 +79,17 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       queueLease: `${app}-queue-lease`,
       // C4: cross-surface identity mapping.
       identities: `${app}-identities`,
+      // v5.6: hook idempotency + consolidation spawn ledger + extensions
+      hookIdempotency: `${app}-hook-idempotency`,
+      spawnLedger: `${app}-spawn-ledger`,
+      extensionSubnetPool: `${app}-extension-subnet-pool`,
+      extensionsRegistry: `${app}-extensions-registry`,
+      // v5.6: war room
+      warroomMeetings: `${app}-warroom-meetings`,
+      warroomTurns: `${app}-warroom-turns`,
+      warroomConnections: `${app}-warroom-connections`,
+      // v5.6: rate limits
+      rateLimits: `${app}-rate-limits`,
     },
 
     // ECS / compute
@@ -119,6 +130,18 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
     scheduledFireQueue: `${app}-scheduled-fire`,
     schedulerExecutionRole: `${app}-scheduler-exec`,
     schedulerGroupName: app,
+
+    // v5.6: extensions
+    extensionsBucket: `${app}-extensions`,
+    extensionsSignerProfile: `${app}-ext-signer`,
+
+    // v5.6: SQS DLQs + work queues
+    hookDlq: `${app}-hook-dlq`,
+    consolidationDlq: `${app}-consolidation-dlq`,
+    consolidationWorkQueue: `${app}-consolidation-work`,
+
+    // v5.6: war room
+    warroomFanoutTopic: `${app}-warroom-fanout`,
   } as const;
 }
 

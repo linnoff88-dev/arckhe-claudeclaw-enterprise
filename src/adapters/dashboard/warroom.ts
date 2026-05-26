@@ -1,0 +1,113 @@
+import { Hono } from 'hono';
+import {
+  createMeeting,
+  getMeeting,
+  endMeeting,
+  addParticipant,
+  removeParticipant,
+  listMyMeetings,
+} from '../../lib/warroom/meetings-repo.js';
+import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
+
+export function buildWarroomRouter(): Hono {
+  const router = new Hono();
+
+  router.use('*', async (c, next) => {
+    const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
+    if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
+    await next();
+  });
+
+  router.post('/', async (c) => {
+    const body = await c.req.json<{
+      title?: string;
+      createdBy?: string;
+      participants?: string[];
+      toolPolicyOverride?: Record<string, boolean>;
+      importMemoriesFrom?: string[];
+    }>();
+    const meeting = await createMeeting({
+      createdBy: body.createdBy ?? 'dashboard',
+      title: body.title ?? 'War Room',
+      participants: body.participants ?? [],
+      toolPolicyOverride: body.toolPolicyOverride,
+      importMemoriesFrom: body.importMemoriesFrom,
+    });
+    return c.json(meeting, 201);
+  });
+
+  router.get('/', async (c) => {
+    const userId = c.req.query('mine') ?? 'dashboard';
+    const meetings = await listMyMeetings(userId);
+    return c.json({ meetings });
+  });
+
+  router.get('/:id', async (c) => {
+    const meeting = await getMeeting(c.req.param('id'));
+    if (!meeting) return c.json({ error: 'not found' }, 404);
+    return c.json(meeting);
+  });
+
+  router.get('/:id/history', async (c) => {
+    const meetingId = c.req.param('id');
+    const meeting = await getMeeting(meetingId);
+    if (!meeting) return c.json({ error: 'not found' }, 404);
+    const sinceSeq = Number(c.req.query('sinceSeq') ?? '0');
+    const turns = await getHistory(meetingId, sinceSeq);
+    return c.json({ turns });
+  });
+
+  router.post('/:id/turn', async (c) => {
+    const meetingId = c.req.param('id');
+    const meeting = await getMeeting(meetingId);
+    if (!meeting) return c.json({ error: 'not found' }, 404);
+    if (meeting.status !== 'active') return c.json({ error: 'meeting ended' }, 409);
+
+    const body = await c.req.json<{ speaker?: string; content?: string }>();
+    if (!body.content) return c.json({ error: 'content required' }, 400);
+
+    const turn = await publishTurn(
+      meetingId,
+      body.speaker ?? 'dashboard',
+      'user',
+      body.content,
+    );
+
+    void writeAudit({
+      action: 'warroom_turn',
+      detail: { meetingId, seq: turn.seq, speaker: turn.speaker },
+      result: 'ok',
+    });
+
+    return c.json(turn);
+  });
+
+  router.post('/:id/participants', async (c) => {
+    const meetingId = c.req.param('id');
+    const body = await c.req.json<{ action?: 'add' | 'remove'; userId?: string }>();
+    if (!body.userId) return c.json({ error: 'userId required' }, 400);
+
+    if (body.action === 'remove') {
+      const version = await removeParticipant(meetingId, body.userId);
+      void writeAudit({
+        action: 'warroom_participant_revoked',
+        detail: { meetingId, userId: body.userId, version },
+        result: 'ok',
+      });
+      return c.json({ membershipVersion: version });
+    }
+
+    const version = await addParticipant(meetingId, body.userId);
+    return c.json({ membershipVersion: version });
+  });
+
+  router.post('/:id/end', async (c) => {
+    const meetingId = c.req.param('id');
+    await endMeeting(meetingId);
+    return c.json({ status: 'ended' });
+  });
+
+  return router;
+}

@@ -16,7 +16,9 @@ import {
   addMemory,
   listMemoriesForChat,
   forgetMemory,
+  topMemoriesByImportance,
 } from '../state/memories-repo.js';
+import { listConsolidations } from '../state/consolidations-repo.js';
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 
@@ -159,5 +161,69 @@ tools.register('forget_memory', {
       result: 'ok',
     });
     return { text: `Forgot memory ${target.id}.` };
+  },
+});
+
+tools.register('search_memories', {
+  spec: spec(
+    'search_memories',
+    'Search your memories by keyword or concept. Returns the most relevant ' +
+      'memories and any consolidation insights. Use when you need to recall ' +
+      'something specific from past conversations.',
+    {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'What to search for.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum results. Default 5.',
+        },
+      },
+    },
+  ),
+  async invoke(args, ctx) {
+    const query = String(args.query ?? '').trim().toLowerCase();
+    if (!query) return { text: 'query is required', isError: true };
+    const limit = Number.isFinite(args.limit) ? Number(args.limit) : 5;
+
+    const [memories, consolidations] = await Promise.all([
+      topMemoriesByImportance(ctx.agentId, ctx.chatId, 50).catch(() => []),
+      listConsolidations(ctx.agentId, ctx.chatId, 10).catch(() => []),
+    ]);
+
+    const scored = memories
+      .map((m) => ({
+        m,
+        score: (m.content.toLowerCase().includes(query) ? 2 : 0)
+          + (m.tags.some((t) => t.toLowerCase().includes(query)) ? 1 : 0),
+      }))
+      .filter((s) => s.score > 0)
+      .sort((a, b) => b.score - a.score || b.m.importance - a.m.importance)
+      .slice(0, limit);
+
+    const consolidationHits = consolidations
+      .filter((c) => c.summary.toLowerCase().includes(query))
+      .slice(0, 3);
+
+    const lines: string[] = [];
+    if (scored.length > 0) {
+      lines.push(`${scored.length} matching memories:`);
+      for (const s of scored) {
+        lines.push(`- [${s.m.id.slice(0, 8)}] (imp ${s.m.importance}) ${s.m.content}`);
+      }
+    }
+    if (consolidationHits.length > 0) {
+      lines.push(`\n${consolidationHits.length} consolidation insights:`);
+      for (const c of consolidationHits) {
+        lines.push(`- ${c.summary.slice(0, 200)}`);
+      }
+    }
+    if (lines.length === 0) {
+      return { text: `No memories matching "${query}".` };
+    }
+    return { text: lines.join('\n') };
   },
 });

@@ -19,6 +19,7 @@ import {
   DeleteCommand,
   PutCommand,
   QueryCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
 import { logger } from '../../observability/logger.js';
@@ -43,6 +44,8 @@ interface MemoryItem {
   SK: string;
   GSI1PK: string;
   GSI1SK: string;
+  GSI2PK?: string;
+  GSI2SK?: string;
   id: string;
   chatId: string;
   content: string;
@@ -51,6 +54,9 @@ interface MemoryItem {
   source: 'user' | 'agent' | 'ingest';
   createdAt: string;
   userId?: string;
+  consolidated?: number;
+  claimedBy?: string;
+  claimedAt?: string;
 }
 
 function pad(n: number): string {
@@ -74,6 +80,8 @@ export async function addMemory(args: {
     SK: `MEM#${args.chatId}#${createdAt}#${id}`,
     GSI1PK: `AGENT#${args.agentId}`,
     GSI1SK: `IMP#${pad(importance)}#${createdAt}`,
+    GSI2PK: `AGENT#${args.agentId}`,
+    GSI2SK: `UNCON#${args.chatId}#${createdAt}#${id}`,
     id,
     chatId: args.chatId,
     content: args.content,
@@ -81,6 +89,7 @@ export async function addMemory(args: {
     importance,
     source: args.source ?? 'user',
     createdAt,
+    consolidated: 0,
     ...(args.userId ? { userId: args.userId } : {}),
   };
   await ddb().send(new PutCommand({ TableName: TABLE, Item: item }));
@@ -123,11 +132,31 @@ export async function topMemoriesByImportance(
   chatId: string,
   limit = 10,
 ): Promise<Memory[]> {
-  // Fast path: take recent for this chat, then sort by importance client-side.
-  // For larger memory sets (>50 per chat) swap to the GSI1 query.
   const recent = await listMemoriesForChat(agentId, chatId, 50);
-  return recent
-    .sort((a, b) => b.importance - a.importance || b.createdAt.localeCompare(a.createdAt))
+  if (recent.length < 50) {
+    return recent
+      .sort((a, b) => b.importance - a.importance || b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit);
+  }
+  // Memory count >= 50: use GSI1 (sorted by importance desc) so we don't
+  // silently drop high-importance older memories beyond the recent-50 window.
+  const out = await ddb().send(
+    new QueryCommand({
+      TableName: TABLE,
+      IndexName: 'gsi1',
+      KeyConditionExpression: 'GSI1PK = :pk',
+      ExpressionAttributeValues: {
+        ':pk': `AGENT#${agentId}`,
+        ':chat': chatId,
+      },
+      FilterExpression: 'chatId = :chat',
+      ScanIndexForward: false,
+      Limit: limit * 3,
+    }),
+  );
+  const items = (out.Items ?? []) as MemoryItem[];
+  return items
+    .map((i) => toMemory(agentId, i))
     .slice(0, limit);
 }
 
@@ -150,6 +179,88 @@ export async function forgetMemory(
   );
   logger.info({ agentId, chatId, memoryId }, 'memory forgotten');
   return true;
+}
+
+export async function fetchUnconsolidated(
+  agentId: string,
+  chatId: string,
+  limit = 100,
+): Promise<Memory[]> {
+  const out = await ddb().send(
+    new QueryCommand({
+      TableName: TABLE,
+      IndexName: 'gsi2-unconsolidated',
+      KeyConditionExpression: 'GSI2PK = :pk AND begins_with(GSI2SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': `AGENT#${agentId}`,
+        ':sk': `UNCON#${chatId}#`,
+      },
+      Limit: limit,
+    }),
+  );
+  return (out.Items ?? []).map((i) => toMemory(agentId, i as MemoryItem));
+}
+
+export async function markConsolidated(
+  agentId: string,
+  chatId: string,
+  memoryId: string,
+  createdAt: string,
+): Promise<void> {
+  const sk = `MEM#${chatId}#${createdAt}#${memoryId}`;
+  await ddb().send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: `AGENT#${agentId}`, SK: sk },
+      UpdateExpression: 'SET consolidated = :c REMOVE GSI2PK, GSI2SK',
+      ExpressionAttributeValues: { ':c': 1 },
+    }),
+  );
+}
+
+export async function claimForConsolidation(
+  agentId: string,
+  chatId: string,
+  memoryId: string,
+  createdAt: string,
+  workerId: string,
+): Promise<boolean> {
+  const sk = `MEM#${chatId}#${createdAt}#${memoryId}`;
+  try {
+    await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: `AGENT#${agentId}`, SK: sk },
+        UpdateExpression: 'SET claimedBy = :w, claimedAt = :t',
+        ConditionExpression: 'attribute_not_exists(claimedBy)',
+        ExpressionAttributeValues: {
+          ':w': workerId,
+          ':t': new Date().toISOString(),
+        },
+      }),
+    );
+    return true;
+  } catch (err) {
+    const name = (err as { name?: string }).name ?? '';
+    if (name === 'ConditionalCheckFailedException') return false;
+    throw err;
+  }
+}
+
+export async function releaseClaim(
+  agentId: string,
+  chatId: string,
+  memoryId: string,
+  createdAt: string,
+): Promise<void> {
+  const sk = `MEM#${chatId}#${createdAt}#${memoryId}`;
+  await ddb().send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: `AGENT#${agentId}`, SK: sk },
+      UpdateExpression: 'REMOVE claimedBy, claimedAt',
+    }),
+  );
 }
 
 function toMemory(agentId: string, i: MemoryItem): Memory {

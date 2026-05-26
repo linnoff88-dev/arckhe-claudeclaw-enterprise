@@ -23,13 +23,14 @@ import {
   type Tool as BedrockTool,
 } from '@aws-sdk/client-bedrock-runtime';
 import { logger } from '../../observability/logger.js';
-import { turnCost } from './models.js';
+import { turnCost, resolveModel } from './models.js';
 import { captureAwsClient } from '../observability/xray.js';
+import { maybeThrowSyntheticBedrock } from '../safety/fault-injector.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 
 let _client: BedrockRuntimeClient | null = null;
-function client(): BedrockRuntimeClient {
+export function bedrockClient(): BedrockRuntimeClient {
   if (!_client) _client = captureAwsClient(new BedrockRuntimeClient({ region }));
   return _client;
 }
@@ -79,6 +80,43 @@ export interface ConverseStreamCallbacks {
 // Sonnet/Opus and 2048 for Haiku, otherwise the cache point is silently
 // ignored (and you just pay regular input pricing — no harm done).
 const CACHE_ENABLED = process.env.CCE_PROMPT_CACHE !== '0';
+
+// ── Fallback chain ─────────────────────────────────────────────────
+// When a model is throttled or unavailable, try the next model in the
+// chain: Opus -> Sonnet -> Haiku. Per-agent session affinity means
+// that once a session falls back, it stays on the fallback model for
+// the rest of that session (avoids oscillation).
+
+export function isFallbackTrigger(err: unknown): boolean {
+  const name = (err as { name?: string }).name ?? '';
+  return name === 'ThrottlingException' || name === 'ServiceUnavailableException';
+}
+
+export function buildFallbackChain(primaryModelId: string): string[] {
+  const env = process.env;
+  const opus = env.BEDROCK_OPUS_MODEL ?? '';
+  const sonnet = env.BEDROCK_SONNET_MODEL ?? env.BEDROCK_DEFAULT_MODEL ?? '';
+  const haiku = env.BEDROCK_HAIKU_MODEL ?? '';
+  const all = [opus, sonnet, haiku].filter(Boolean);
+  const idx = all.indexOf(primaryModelId);
+  if (idx < 0) return [primaryModelId, ...all.filter((m) => m !== primaryModelId)];
+  return all.slice(idx);
+}
+
+const sessionAffinity = new Map<string, string>();
+
+export function getAffinityModel(agentId: string, chatId: string, primaryModelId: string): string {
+  const key = `${agentId}:${chatId}`;
+  return sessionAffinity.get(key) ?? primaryModelId;
+}
+
+export function setAffinityModel(agentId: string, chatId: string, modelId: string): void {
+  sessionAffinity.set(`${agentId}:${chatId}`, modelId);
+}
+
+export function clearAffinityModel(agentId: string, chatId: string): void {
+  sessionAffinity.delete(`${agentId}:${chatId}`);
+}
 
 function buildParams(input: ConverseTurnInput): ConverseCommandInput {
   const userContent =
@@ -146,6 +184,7 @@ async function withRetry<T>(
   maxRetries: number,
   op: () => Promise<T>,
 ): Promise<T> {
+  await maybeThrowSyntheticBedrock(modelId);
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
@@ -181,7 +220,7 @@ export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTu
   const out = await withRetry<ConverseCommandOutput>(
     input.modelId,
     maxRetries,
-    () => client().send(new ConverseCommand(params)),
+    () => bedrockClient().send(new ConverseCommand(params)),
   );
   const blocks = out.output?.message?.content ?? [];
   const text = blocks
@@ -220,7 +259,7 @@ export async function converseStreamTurn(
   const t0 = Date.now();
 
   const stream = await withRetry(input.modelId, maxRetries, () =>
-    client().send(new ConverseStreamCommand(params)),
+    bedrockClient().send(new ConverseStreamCommand(params)),
   );
 
   let text = '';

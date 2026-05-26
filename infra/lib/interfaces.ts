@@ -57,7 +57,7 @@ export interface SecretsOutputs {
 }
 
 /**
- * DynamoStack exports. All 15 tables (C4 added identities).
+ * DynamoStack exports. 23 tables (15 pre-v5.6 + 8 v5.6).
  */
 export interface DynamoOutputs {
   sessionsTable: ITable;
@@ -76,6 +76,15 @@ export interface DynamoOutputs {
   queueLeaseTable: ITable;
   /** C4: cross-surface identity mapping. */
   identitiesTable: ITable;
+  // v5.6 tables
+  hookIdempotencyTable: ITable;
+  spawnLedgerTable: ITable;
+  extensionSubnetPoolTable: ITable;
+  extensionsRegistryTable: ITable;
+  warroomMeetingsTable: ITable;
+  warroomTurnsTable: ITable;
+  warroomConnectionsTable: ITable;
+  rateLimitsTable: ITable;
 }
 
 /**

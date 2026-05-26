@@ -1,11 +1,13 @@
 /**
  * Hono HTTP server. Mounts:
- *   - GET  /health    liveness, always 200 if the process is up
- *   - GET  /ready     readiness, 200 only when configured to serve traffic
- *   - GET  /          minimal banner for sanity checks during deploy
- *
- * Surface routes (/slack/*, /tg/*, /api/*) are added in later sessions
- * when the adapters and dashboard handlers land.
+ *   - POST /tg/*      Telegram webhook adapter
+ *   - POST /slack/*   Slack events + interactive adapter
+ *   - GET  /api/*     Dashboard JSON API
+ *   - GET  /dashboard SPA shell
+ *   - GET  /status    Public status page
+ *   - GET  /health    Liveness, always 200 if the process is up
+ *   - GET  /ready     Readiness, 200 only when configured to serve traffic
+ *   - GET  /          Minimal banner for sanity checks during deploy
  */
 
 import { Hono } from 'hono';
@@ -17,6 +19,9 @@ import { buildSlackRouter } from './adapters/slack/handler.js';
 import { buildDashboardRouter } from './adapters/dashboard/handler.js';
 import { buildDashboardSpaRouter } from './adapters/dashboard/spa.js';
 import { buildStatusRouter } from './adapters/status/handler.js';
+import { buildPanicRouter } from './adapters/dashboard/panic.js';
+import { buildDlpRouter } from './adapters/dashboard/dlp.js';
+import { buildWarroomRouter } from './adapters/dashboard/warroom.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -86,10 +91,10 @@ export function buildApp(env: Env): Hono {
     ),
   );
 
-  // Surface routes (added in later sessions):
-  //   app.route('/slack', slackAdapter);
-  //   app.route('/tg', telegramAdapter);
-  //   app.route('/api', dashboardApi);
+  // v5.6 routes
+  app.route('/api/panic', buildPanicRouter());
+  app.route('/api/dlp', buildDlpRouter());
+  app.route('/api/warroom', buildWarroomRouter());
 
   app.onError((err, c) => {
     logger.error({ err: err instanceof Error ? err.message : String(err) }, 'unhandled error');

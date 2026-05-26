@@ -65,6 +65,15 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.compactionEventsTable.tableArn,
       props.dynamo.queueLeaseTable.tableArn,
       props.dynamo.identitiesTable.tableArn,
+      // v5.6 tables
+      props.dynamo.hookIdempotencyTable.tableArn,
+      props.dynamo.spawnLedgerTable.tableArn,
+      props.dynamo.extensionSubnetPoolTable.tableArn,
+      props.dynamo.extensionsRegistryTable.tableArn,
+      props.dynamo.warroomMeetingsTable.tableArn,
+      props.dynamo.warroomTurnsTable.tableArn,
+      props.dynamo.warroomConnectionsTable.tableArn,
+      props.dynamo.rateLimitsTable.tableArn,
     ];
     const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
     const bucketArns = [
@@ -624,6 +633,56 @@ export class IamStack extends Stack implements IamOutputs {
         }),
       );
     }
+
+    // v5.6: ECS RunTask for consolidation worker (Fargate one-shots)
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcsConsolidationWorker',
+        effect: Effect.ALLOW,
+        actions: ['ecs:RunTask', 'ecs:DescribeTasks', 'ecs:StopTask'],
+        resources: [
+          `arn:aws:ecs:${this.region}:${this.account}:task-definition/claudeclaw-*`,
+          `arn:aws:ecs:${this.region}:${this.account}:task/claudeclaw-*`,
+        ],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcsConsolidationPassRole',
+        effect: Effect.ALLOW,
+        actions: ['iam:PassRole'],
+        resources: [`arn:aws:iam::${this.account}:role/claudeclaw-*`],
+        conditions: {
+          StringEquals: {
+            'iam:PassedToService': 'ecs-tasks.amazonaws.com',
+          },
+        },
+      }),
+    );
+
+    // v5.6: Lambda invoke for extensions (hooks + skills)
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'LambdaInvokeExtensions',
+        effect: Effect.ALLOW,
+        actions: ['lambda:InvokeFunction'],
+        resources: [
+          `arn:aws:lambda:${this.region}:${this.account}:function:claudeclaw-extension-*`,
+        ],
+      }),
+    );
+
+    // v5.6: API Gateway ManageConnections for war room WebSocket pushes
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'ApiGwWarroomConnections',
+        effect: Effect.ALLOW,
+        actions: ['execute-api:ManageConnections'],
+        resources: [
+          `arn:aws:execute-api:${this.region}:${this.account}:*/@connections/*`,
+        ],
+      }),
+    );
 
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {

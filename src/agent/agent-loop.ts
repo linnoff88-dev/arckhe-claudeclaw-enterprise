@@ -18,8 +18,8 @@ import {
   type Tool as BedrockTool,
   type ToolUseBlock,
 } from '@aws-sdk/client-bedrock-runtime';
-import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import {
+  bedrockClient,
   converseStreamTurn,
   type ConverseStreamCallbacks,
 } from '../lib/bedrock/client.js';
@@ -29,22 +29,13 @@ import { tools } from '../lib/tools/registry.js';
 import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
 import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
-import { topMemoriesByImportance } from '../lib/state/memories-repo.js';
+import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
-import { captureAwsClient } from '../lib/observability/xray.js';
+
 
 const TOOL_TURN_LIMIT = 5;
-const region = process.env.AWS_REGION ?? 'us-east-1';
-
-let _client: BedrockRuntimeClient | null = null;
-function client(): BedrockRuntimeClient {
-  if (!_client) {
-    _client = captureAwsClient(new BedrockRuntimeClient({ region }));
-  }
-  return _client;
-}
 
 export interface AttachmentBlock {
   /** image or document */
@@ -90,15 +81,14 @@ async function buildSystemPrompt(
   chatId: string,
   basePrompt: string,
 ): Promise<string> {
-  const [memories, inbox] = await Promise.all([
-    topMemoriesByImportance(agentId, chatId, 10).catch(() => []),
+  const [memoryCtx, inbox] = await Promise.all([
+    buildMemoryContext(agentId, chatId).catch(() => ({ text: '', layerCounts: { memories: 0, consolidations: 0, semantic: 0 } })),
     listInbox(agentId, 5, ['queued']).catch(() => []),
   ]);
   const sections: string[] = [basePrompt];
-  if (memories.length > 0) {
-    const block = memories.map((m) => `- ${m.content}`).join('\n');
+  if (memoryCtx.text) {
     sections.push(
-      `<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${block}\n</long_term_memory>`,
+      `<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${memoryCtx.text}\n</long_term_memory>`,
     );
   }
   if (inbox.length > 0) {
@@ -359,7 +349,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       : {};
 
   for (let turn = 0; turn < TOOL_TURN_LIMIT; turn++) {
-    const resp = await client().send(
+    const resp = await bedrockClient().send(
       new ConverseCommand({
         modelId,
         system: cachedSystem,

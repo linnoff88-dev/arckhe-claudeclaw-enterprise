@@ -20,6 +20,22 @@
  *   guardrail_disabled          — bypass Bedrock guardrail attach
  *   dashboard_read_disabled     — return 503 from /api/* GET endpoints
  *   media_upload_disabled       — refuse Telegram media downloads
+ *
+ * v5.6 switches:
+ *   memory_consolidation_disabled  — skip nightly memory consolidation
+ *   memory_context_v2_disabled     — fall back to v4 memory context path
+ *   exfil_guard_disabled           — bypass DLP exfil scanning
+ *   exfil_custom_patterns_disabled — ignore customer-supplied DLP patterns
+ *   warroom_disabled               — reject all war room API calls
+ *   warroom_router_disabled        — skip Haiku intent routing in war room
+ *   warroom_intervention_disabled  — disable intervention gate in war room
+ *   hooks_disabled                 — skip all hook dispatch
+ *   skills_disabled                — skip all skill invocations
+ *   extension_deployer_disabled    — reject extension deployments
+ *   chaos_bedrock_throttle_opus    — inject synthetic throttle on Opus
+ *   chaos_bedrock_throttle_sonnet  — inject synthetic throttle on Sonnet
+ *   chaos_bedrock_throttle_haiku   — inject synthetic throttle on Haiku
+ *   chaos_secrets_throttle         — inject synthetic throttle on SecretsManager
  */
 
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
@@ -49,7 +65,26 @@ export type KillSwitchName =
   | 'email_send_disabled'
   | 'web_search_disabled'
   | 'document_gen_disabled'
-  | 'pii_redaction_enabled';
+  | 'pii_redaction_enabled'
+  // v5.6: memory consolidation + context
+  | 'memory_consolidation_disabled'
+  | 'memory_context_v2_disabled'
+  // v5.6: exfil guard
+  | 'exfil_guard_disabled'
+  | 'exfil_custom_patterns_disabled'
+  // v5.6: war room
+  | 'warroom_disabled'
+  | 'warroom_router_disabled'
+  | 'warroom_intervention_disabled'
+  // v5.6: hooks + skills + extensions
+  | 'hooks_disabled'
+  | 'skills_disabled'
+  | 'extension_deployer_disabled'
+  // v5.6: chaos injection
+  | 'chaos_bedrock_throttle_opus'
+  | 'chaos_bedrock_throttle_sonnet'
+  | 'chaos_bedrock_throttle_haiku'
+  | 'chaos_secrets_throttle';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -71,6 +106,20 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'web_search_disabled',
   'document_gen_disabled',
   'pii_redaction_enabled',
+  'memory_consolidation_disabled',
+  'memory_context_v2_disabled',
+  'exfil_guard_disabled',
+  'exfil_custom_patterns_disabled',
+  'warroom_disabled',
+  'warroom_router_disabled',
+  'warroom_intervention_disabled',
+  'hooks_disabled',
+  'skills_disabled',
+  'extension_deployer_disabled',
+  'chaos_bedrock_throttle_opus',
+  'chaos_bedrock_throttle_sonnet',
+  'chaos_bedrock_throttle_haiku',
+  'chaos_secrets_throttle',
 ];
 
 interface CacheEntry {

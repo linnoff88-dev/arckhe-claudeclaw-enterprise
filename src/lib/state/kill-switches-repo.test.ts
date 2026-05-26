@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { ALL_KILL_SWITCHES, type KillSwitchName } from './kill-switches-repo.js';
 
 describe('kill switches inventory', () => {
-  it('exports all 19 named switches (13 core + 5 v3 add-ons + document_gen_disabled)', () => {
-    expect(ALL_KILL_SWITCHES.length).toBe(19);
+  it('exports all 33 named switches (19 pre-v5.6 + 14 v5.6)', () => {
+    expect(ALL_KILL_SWITCHES.length).toBe(33);
   });
 
   it('includes document_gen_disabled (C1)', () => {
@@ -32,6 +32,28 @@ describe('kill switches inventory', () => {
       'slack_posting',
     ];
     for (const s of core) {
+      expect(ALL_KILL_SWITCHES).toContain(s);
+    }
+  });
+
+  it('includes all v5.6 switches', () => {
+    const v56: KillSwitchName[] = [
+      'memory_consolidation_disabled',
+      'memory_context_v2_disabled',
+      'exfil_guard_disabled',
+      'exfil_custom_patterns_disabled',
+      'warroom_disabled',
+      'warroom_router_disabled',
+      'warroom_intervention_disabled',
+      'hooks_disabled',
+      'skills_disabled',
+      'extension_deployer_disabled',
+      'chaos_bedrock_throttle_opus',
+      'chaos_bedrock_throttle_sonnet',
+      'chaos_bedrock_throttle_haiku',
+      'chaos_secrets_throttle',
+    ];
+    for (const s of v56) {
       expect(ALL_KILL_SWITCHES).toContain(s);
     }
   });

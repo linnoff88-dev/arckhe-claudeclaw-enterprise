@@ -12,6 +12,7 @@ import { MessagingStack } from '../lib/messaging-stack.js';
 import { SecurityStack } from '../lib/security-stack.js';
 import { BackupStack } from '../lib/backup-stack.js';
 import { ChaosStack } from '../lib/chaos-stack.js';
+import { ExtensionsStack } from '../lib/extensions-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -116,6 +117,14 @@ const backup = new BackupStack(app, `${stackPrefix}-Backup`, {
     dynamo.compactionEventsTable.tableArn,
     dynamo.queueLeaseTable.tableArn,
     dynamo.identitiesTable.tableArn,
+    dynamo.hookIdempotencyTable.tableArn,
+    dynamo.spawnLedgerTable.tableArn,
+    dynamo.extensionSubnetPoolTable.tableArn,
+    dynamo.extensionsRegistryTable.tableArn,
+    dynamo.warroomMeetingsTable.tableArn,
+    dynamo.warroomTurnsTable.tableArn,
+    dynamo.warroomConnectionsTable.tableArn,
+    dynamo.rateLimitsTable.tableArn,
   ],
 });
 backup.addDependency(dynamo);
@@ -130,6 +139,15 @@ const chaos = new ChaosStack(app, `${stackPrefix}-Chaos`, {
 });
 chaos.addDependency(compute);
 chaos.addDependency(iam);
+
+// v5.6: Extensions infrastructure (bucket, DLQs, alarms)
+const extensions = new ExtensionsStack(app, `${stackPrefix}-Extensions`, {
+  ...baseProps,
+  dataKey: storage.dataKey,
+  alertTopic: observability.alertTopic,
+});
+extensions.addDependency(storage);
+extensions.addDependency(observability);
 
 // Mark stack-level dependencies so cdk deploy resolves order automatically
 // VPC Flow Logs write to the storage stack's logs bucket; the bucket
@@ -155,5 +173,6 @@ void messaging;
 void security;
 void backup;
 void chaos;
+void extensions;
 
 app.synth();
