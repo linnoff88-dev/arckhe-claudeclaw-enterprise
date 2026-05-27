@@ -831,3 +831,4 @@ function maybeShowWelcome() {
 
 maybeShowWelcome();
 render();
+// v2
