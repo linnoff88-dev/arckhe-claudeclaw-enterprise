@@ -445,10 +445,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // Cloudflare doesn't send X-CloudFront-Origin, so we match on
         // the Host header instead. Only the configured domain passes.
         if (domainName) {
-          httpsListener.addAction('CloudflareHost', {
+          const originHost = `origin.${parts.slice(-2).join('.')}`;
+          httpsListener.addAction('DirectHost', {
             priority: 2,
             conditions: [
-              ListenerCondition.hostHeaders([domainName]),
+              ListenerCondition.hostHeaders([domainName, originHost]),
             ],
             action: ListenerAction.forward([targetGroup]),
           });
