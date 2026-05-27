@@ -77,11 +77,21 @@ export class CodeBuildStack extends Stack {
           'ecs:DescribeServices',
           'ecs:DescribeTasks',
           'ecs:ListTasks',
+          'ecs:DescribeTaskDefinition',
+          'ecs:RegisterTaskDefinition',
         ],
-        resources: [
-          `arn:aws:ecs:${this.region}:${this.account}:service/${RESOURCE_NAMES.ecsCluster}/${RESOURCE_NAMES.fargateService}`,
-          `arn:aws:ecs:${this.region}:${this.account}:task/${RESOURCE_NAMES.ecsCluster}/*`,
-        ],
+        resources: ['*'],
+      }),
+    );
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'PassRoleForTaskDef',
+        effect: Effect.ALLOW,
+        actions: ['iam:PassRole'],
+        resources: [`arn:aws:iam::${this.account}:role/*`],
+        conditions: {
+          StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
+        },
       }),
     );
     buildRole.addToPolicy(
