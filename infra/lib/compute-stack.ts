@@ -235,6 +235,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         PORT: '3000',
         LOG_LEVEL: 'info',
         AWS_REGION: region,
+        DEPLOY_SHA: process.env.DEPLOY_SHA ?? new Date().toISOString(),
         AWS_ACCOUNT_ID: account,
         // Bedrock model IDs. The deploy environment can override via
         // BEDROCK_*_MODEL env vars (local `npm run deploy` reads them
