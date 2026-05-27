@@ -135,11 +135,9 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesAnonymousIpList',
-              // Exclude /health (deploy smoke from GitHub Actions
-              // runner IPs, which this rule classifies as "anonymous")
-              // and /status, /status/data.json (D5: public status page,
-              // intentionally reachable from anywhere including VPNs).
-              // Everything else still gets the rule.
+              // Exclude paths that receive traffic from data-center IPs:
+              // /health (GitHub Actions), /status (public), /tg/ and
+              // /slack/ (Telegram + Slack webhook servers).
               scopeDownStatement: {
                 notStatement: {
                   statement: {
@@ -156,6 +154,22 @@ export class SecurityStack extends Stack {
                         {
                           byteMatchStatement: {
                             searchString: '/status',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                        {
+                          byteMatchStatement: {
+                            searchString: '/tg/',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                        {
+                          byteMatchStatement: {
+                            searchString: '/slack/',
                             fieldToMatch: { uriPath: {} },
                             positionalConstraint: 'STARTS_WITH',
                             textTransformations: [{ priority: 0, type: 'NONE' }],
