@@ -13,7 +13,8 @@ coverage
 BUILD_LOG.md
 BUILD_PLAN.html
 README.md
-web
+web/node_modules
+web/dist
 infra
 scripts
 **/*.test.ts
