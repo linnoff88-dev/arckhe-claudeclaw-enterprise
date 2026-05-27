@@ -1,34 +1,36 @@
-const TOKEN_KEY = 'cce_dashboard_token';
-
-// Auto-login from ?token= URL param (strips it from the URL after saving)
-(function autoLogin() {
-  const params = new URLSearchParams(window.location.search);
-  const urlToken = params.get('token');
-  if (urlToken) {
-    localStorage.setItem(TOKEN_KEY, urlToken);
-    params.delete('token');
-    const clean = params.toString();
-    const newUrl = window.location.pathname + (clean ? `?${clean}` : '') + window.location.hash;
-    window.history.replaceState({}, '', newUrl);
-  }
-})();
+const TOKEN_KEY = 'cce_token';
 
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) ?? '';
+  return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY) ?? '';
 }
 
-export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
+export function setToken(token: string, remember = false): void {
+  if (remember) {
+    localStorage.setItem(TOKEN_KEY, token);
+    sessionStorage.removeItem(TOKEN_KEY);
+  } else {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    localStorage.removeItem(TOKEN_KEY);
+  }
 }
 
 export function clearToken(): void {
+  sessionStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  // Clean up legacy keys from old UIs
+  localStorage.removeItem('cce_dashboard_token');
+  sessionStorage.removeItem('claudeclaw_token');
 }
 
-async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
+export function isRemembered(): boolean {
+  return localStorage.getItem(TOKEN_KEY) !== null;
+}
+
+async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   const token = getToken();
   const res = await fetch(`/api${path}`, {
     ...opts,
+    signal,
     headers: {
       ...opts.headers,
       Authorization: `Bearer ${token}`,
@@ -48,10 +50,12 @@ async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
-  patch: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
-  del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
+  post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+    request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }, signal),
+  patch: <T>(path: string, body: unknown, signal?: AbortSignal) =>
+    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }, signal),
+  put: <T>(path: string, body: unknown, signal?: AbortSignal) =>
+    request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, signal),
+  del: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'DELETE' }, signal),
 };

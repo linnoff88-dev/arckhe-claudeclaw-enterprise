@@ -8,9 +8,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@preact/signals": "^2.9.1",
+    "lucide-preact": "^0.468.0",
     "preact": "^10.25.0",
-    "wouter-preact": "^3.3.0",
-    "lucide-preact": "^0.468.0"
+    "wouter-preact": "^3.3.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.0",

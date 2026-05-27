@@ -1,92 +1,85 @@
 import { useState } from 'preact/hooks';
-import { Route, Switch, Link, useLocation, Router } from 'wouter-preact';
-import { getToken, setToken } from './lib/api';
+import { Route, Switch, Router } from 'wouter-preact';
+import { getToken, setToken, isRemembered } from './lib/api';
+import './lib/theme';
+import { Sidebar, sidebarCollapsed } from './components/Sidebar';
+import { Header } from './components/Header';
+import { ToastContainer } from './components/Toast';
+
+import { Overview } from './pages/Overview';
 import { Agents } from './pages/Agents';
 import { AgentDetail } from './pages/AgentDetail';
+import { Chat } from './pages/Chat';
+import { Sessions } from './pages/Sessions';
+import { Usage } from './pages/Usage';
+import { AuditLog } from './pages/AuditLog';
+import { KillSwitches } from './pages/KillSwitches';
+import { Vectors } from './pages/Vectors';
+import { Missions } from './pages/Missions';
+import { Memories } from './pages/Memories';
+import { HiveMind } from './pages/HiveMind';
+import { ScheduledTasks } from './pages/ScheduledTasks';
+import { WarRoom } from './pages/WarRoom';
+import { Login } from './pages/Login';
+import { NotFound } from './pages/NotFound';
 
-function LoginGate({ children }: { children: preact.ComponentChildren }) {
+function AuthGate({ children }: { children: preact.ComponentChildren }) {
   const [token, setTokenState] = useState(getToken());
-  if (token) return <>{children}</>;
-  return (
-    <div class="min-h-screen flex items-center justify-center bg-gray-50">
-      <div class="bg-white rounded-xl shadow-lg p-8 w-full max-w-sm">
-        <h1 class="text-xl font-bold mb-1">ClaudeClaw</h1>
-        <p class="text-sm text-gray-500 mb-6">Enter your dashboard token</p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const input = (e.target as HTMLFormElement).elements.namedItem('token') as HTMLInputElement;
-            setToken(input.value.trim());
-            setTokenState(input.value.trim());
-          }}
-        >
-          <input
-            name="token"
-            type="password"
-            placeholder="Bearer token"
-            class="w-full px-3 py-2 border rounded-lg mb-4 text-sm focus:ring-2 focus:ring-claw-500 focus:border-claw-500 outline-none"
-            autoFocus
-          />
-          <button
-            type="submit"
-            class="w-full bg-claw-600 text-white py-2 rounded-lg font-medium hover:bg-claw-700 transition-colors"
-          >
-            Sign in
-          </button>
-        </form>
-      </div>
-    </div>
-  );
+
+  if (!token) {
+    return (
+      <Login onLogin={(t, remember) => {
+        setToken(t, remember);
+        setTokenState(t);
+      }} />
+    );
+  }
+
+  return <>{children}</>;
 }
 
-function Sidebar() {
-  const [location] = useLocation();
-  const links = [
-    { href: '/', label: 'Agents', icon: '\u{1F916}' },
-  ];
+function AppShell() {
+  const collapsed = sidebarCollapsed.value;
   return (
-    <aside class="w-56 bg-white border-r border-gray-200 min-h-screen p-4 flex flex-col">
-      <div class="mb-8">
-        <h1 class="text-lg font-bold text-claw-700">ClaudeClaw</h1>
-        <p class="text-xs text-gray-400">Enterprise Dashboard</p>
+    <div class="min-h-screen bg-page">
+      <a href="#main-content" class="skip-to-content">Skip to content</a>
+      <Sidebar />
+      <div
+        class={`transition-all duration-normal ${collapsed ? 'lg:ml-[var(--sidebar-width-collapsed)]' : 'lg:ml-[var(--sidebar-width)]'}`}
+      >
+        <Header />
+        <main id="main-content" class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
+          <Switch>
+            <Route path="/" component={Overview} />
+            <Route path="/agents" component={Agents} />
+            <Route path="/agents/:id" component={AgentDetail} />
+            <Route path="/chat" component={Chat} />
+            <Route path="/chat/:agentId" component={Chat} />
+            <Route path="/sessions" component={Sessions} />
+            <Route path="/usage" component={Usage} />
+            <Route path="/audit" component={AuditLog} />
+            <Route path="/kill-switches" component={KillSwitches} />
+            <Route path="/vectors" component={Vectors} />
+            <Route path="/missions" component={Missions} />
+            <Route path="/memories" component={Memories} />
+            <Route path="/hive" component={HiveMind} />
+            <Route path="/scheduled" component={ScheduledTasks} />
+            <Route path="/warroom" component={WarRoom} />
+            <Route component={NotFound} />
+          </Switch>
+        </main>
       </div>
-      <nav class="flex-1 space-y-1">
-        {links.map((l) => (
-          <Link
-            key={l.href}
-            href={l.href}
-            class={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
-              location === l.href
-                ? 'bg-claw-50 text-claw-700 font-medium'
-                : 'text-gray-600 hover:bg-gray-50'
-            }`}
-          >
-            <span>{l.icon}</span>
-            {l.label}
-          </Link>
-        ))}
-      </nav>
-    </aside>
+      <ToastContainer />
+    </div>
   );
 }
 
 export function App() {
   return (
     <Router base="/dashboard">
-      <LoginGate>
-        <div class="flex min-h-screen bg-gray-50">
-          <Sidebar />
-          <main class="flex-1 p-8">
-            <Switch>
-              <Route path="/" component={Agents} />
-              <Route path="/agents/:id" component={AgentDetail} />
-              <Route>
-                <div class="text-gray-400 text-sm">Page not found</div>
-              </Route>
-            </Switch>
-          </main>
-        </div>
-      </LoginGate>
+      <AuthGate>
+        <AppShell />
+      </AuthGate>
     </Router>
   );
 }

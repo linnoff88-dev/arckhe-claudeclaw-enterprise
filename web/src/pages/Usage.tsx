@@ -1,0 +1,172 @@
+import { useState, useEffect } from 'preact/hooks';
+import { api } from '../lib/api';
+import { Skeleton } from '../components/Skeleton';
+
+interface UsageRow {
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  model?: string;
+  SK?: string;
+}
+
+interface UsageData {
+  days: number;
+  agentId: string;
+  totals: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens: number;
+    cacheWriteInputTokens: number;
+    costUsd: number;
+    calls: number;
+  };
+  rows: UsageRow[];
+}
+
+interface AgentSummary { id: string; displayName: string }
+
+export function Usage() {
+  const [data, setData] = useState<UsageData | null>(null);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [agentId, setAgentId] = useState('main');
+  const [days, setDays] = useState(7);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    const ac = new AbortController();
+    api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal)
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+    return () => ac.abort();
+  }, [agentId, days]);
+
+  const t = data?.totals;
+  const avgCostPerSession = t && t.calls > 0 ? t.costUsd / t.calls : 0;
+  const projectedMonthly = t ? (t.costUsd / days) * 30 : 0;
+
+  const stats = [
+    { label: 'Total Spend', value: t ? `$${t.costUsd.toFixed(2)}` : '--' },
+    { label: 'Input Tokens', value: t ? t.inputTokens.toLocaleString() : '--' },
+    { label: 'Output Tokens', value: t ? t.outputTokens.toLocaleString() : '--' },
+    { label: 'Avg Cost/Call', value: t ? `$${avgCostPerSession.toFixed(4)}` : '--' },
+  ];
+
+  return (
+    <div>
+      <div class="flex items-center justify-between mb-6">
+        <div>
+          <h1 class="text-display-sm text-primary font-bold">Usage & Billing</h1>
+          <p class="text-body-sm text-secondary mt-1">Token usage and cost tracking</p>
+        </div>
+        <div class="flex gap-3">
+          <select
+            value={agentId}
+            onChange={(e) => setAgentId((e.target as HTMLSelectElement).value)}
+            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
+          >
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+          </select>
+          <select
+            value={days}
+            onChange={(e) => setDays(Number((e.target as HTMLSelectElement).value))}
+            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
+          >
+            <option value={1}>Today</option>
+            <option value={7}>Last 7 days</option>
+            <option value={14}>Last 14 days</option>
+            <option value={30}>Last 30 days</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        {loading
+          ? Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} class="bg-surface border border-border rounded-xl p-5">
+                <Skeleton height="12px" width="60%" class="mb-3" />
+                <Skeleton height="28px" width="40%" />
+              </div>
+            ))
+          : stats.map((s) => (
+              <div key={s.label} class="bg-surface border border-border rounded-xl p-5">
+                <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
+                <p class="text-heading-lg font-bold text-primary">{s.value}</p>
+              </div>
+            ))}
+      </div>
+
+      {t && (
+        <div class="bg-primary/5 border border-primary/20 rounded-xl p-5 mb-8">
+          <p class="text-body-sm text-secondary">
+            <span class="font-semibold text-primary">Cost Projection:</span>{' '}
+            At this rate, your monthly spend will be approximately{' '}
+            <span class="font-bold text-primary">${projectedMonthly.toFixed(2)}</span>
+          </p>
+        </div>
+      )}
+
+      {t && (
+        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+          <h2 class="text-heading-sm font-semibold mb-4">Token Breakdown</h2>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <p class="text-caption text-muted">Cache Read</p>
+              <p class="text-body font-mono text-primary">{t.cacheReadInputTokens.toLocaleString()}</p>
+            </div>
+            <div>
+              <p class="text-caption text-muted">Cache Write</p>
+              <p class="text-body font-mono text-primary">{t.cacheWriteInputTokens.toLocaleString()}</p>
+            </div>
+            <div>
+              <p class="text-caption text-muted">API Calls</p>
+              <p class="text-body font-mono text-primary">{t.calls.toLocaleString()}</p>
+            </div>
+            <div>
+              <p class="text-caption text-muted">Total Tokens</p>
+              <p class="text-body font-mono text-primary">{(t.inputTokens + t.outputTokens).toLocaleString()}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {data && data.rows.length > 0 && (
+        <div class="bg-surface border border-border rounded-xl overflow-hidden">
+          <div class="px-5 py-4 border-b border-border">
+            <h2 class="text-heading-sm font-semibold">Usage Log ({data.rows.length} entries)</h2>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left">
+              <thead>
+                <tr class="border-b border-border bg-surface-elevated">
+                  <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Time</th>
+                  <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Model</th>
+                  <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold text-right">Input</th>
+                  <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold text-right">Output</th>
+                  <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold text-right">Cost</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border">
+                {data.rows.slice(0, 50).map((r, i) => (
+                  <tr key={i} class="hover:bg-surface-hover transition-colors">
+                    <td class="px-4 py-2.5 text-body-sm text-secondary font-mono">{String(r.SK ?? '').slice(0, 19)}</td>
+                    <td class="px-4 py-2.5 text-body-sm text-secondary">{r.model?.split('.').pop() ?? '--'}</td>
+                    <td class="px-4 py-2.5 text-body-sm text-secondary text-right font-mono">{(r.inputTokens ?? 0).toLocaleString()}</td>
+                    <td class="px-4 py-2.5 text-body-sm text-secondary text-right font-mono">{(r.outputTokens ?? 0).toLocaleString()}</td>
+                    <td class="px-4 py-2.5 text-body-sm text-primary text-right font-mono font-medium">${(r.costUsd ?? 0).toFixed(4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
