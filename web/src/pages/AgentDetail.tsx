@@ -21,7 +21,7 @@ export function AgentDetail() {
   const [, params] = useRoute('/agents/:id');
   const agentId = params?.id ?? '';
   const [agent, setAgent] = useState<AgentInfo | null>(null);
-  const [tab, setTab] = useState<'overview' | 'telegram' | 'slack'>('overview');
+  const [tab, setTab] = useState<'overview' | 'prompt' | 'telegram' | 'slack'>('overview');
   const [error, setError] = useState('');
 
   async function refresh() {
@@ -48,6 +48,7 @@ export function AgentDetail() {
 
   const tabs = [
     { key: 'overview' as const, label: 'Overview' },
+    { key: 'prompt' as const, label: 'System Prompt' },
     { key: 'telegram' as const, label: 'Telegram', badge: agent.telegramConnected ? '✓' : '' },
     { key: 'slack' as const, label: 'Slack', badge: agent.slackConnected ? '✓' : '' },
   ];
@@ -77,6 +78,7 @@ export function AgentDetail() {
       </div>
 
       {tab === 'overview' && <OverviewTab agent={agent} onRefresh={refresh} />}
+      {tab === 'prompt' && <SystemPromptTab agentId={agentId} />}
       {tab === 'telegram' && <TelegramTab agentId={agentId} connected={agent.telegramConnected} botUsername={agent.telegramBotUsername} onRefresh={refresh} />}
       {tab === 'slack' && <SlackTab agentId={agentId} connected={agent.slackConnected} appId={agent.slackAppId} botUsername={agent.slackBotUsername} onRefresh={refresh} />}
     </div>
@@ -400,6 +402,143 @@ function SlackTab({ agentId, connected, appId, botUsername, onRefresh }: { agent
         >
           {validating ? 'Validating...' : 'Validate Token'}
         </button>
+      )}
+    </div>
+  );
+}
+
+function SystemPromptTab({ agentId }: { agentId: string }) {
+  const [body, setBody] = useState('');
+  const [original, setOriginal] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  const [revisions, setRevisions] = useState<{ revId: string; editedBy: string; createdAt: string; note?: string }[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [fileData, histData] = await Promise.all([
+          api.get<{ body: string }>(`/agents/${agentId}/file?file=CLAUDE.md`),
+          api.get<{ revisions: { revId: string; editedBy: string; createdAt: string; note?: string }[] }>(`/agents/${agentId}/history?limit=10`),
+        ]);
+        setBody(fileData.body);
+        setOriginal(fileData.body);
+        setRevisions(histData.revisions);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load');
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [agentId]);
+
+  const dirty = body !== original;
+
+  async function save() {
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    try {
+      const token = localStorage.getItem('cce_dashboard_token') ?? '';
+      const res = await fetch(`/api/agents/${agentId}/file`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: 'CLAUDE.md', body }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      setOriginal(body);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 4000);
+      const histData = await api.get<{ revisions: typeof revisions }>(`/agents/${agentId}/history?limit=10`);
+      setRevisions(histData.revisions);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed');
+    }
+    setSaving(false);
+  }
+
+  if (loading) {
+    return (
+      <div class="flex items-center gap-2 text-gray-400 text-sm">
+        <svg class="animate-spin h-4 w-4" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+        Loading system prompt...
+      </div>
+    );
+  }
+
+  return (
+    <div class="max-w-4xl">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h3 class="font-semibold text-gray-900">System Prompt</h3>
+          <p class="text-xs text-gray-400 mt-0.5">
+            CLAUDE.md for {agentId}
+            {' '}&middot;{' '}{body.length.toLocaleString()} chars
+            {dirty && <span class="text-amber-500 ml-1">(unsaved changes)</span>}
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          {saved && <span class="text-xs text-green-600 font-medium">Saved to S3</span>}
+          <button
+            onClick={() => setShowHistory(!showHistory)}
+            class="text-xs text-gray-500 hover:text-gray-700 font-medium px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors"
+          >
+            History ({revisions.length})
+          </button>
+          <button
+            onClick={save}
+            disabled={saving || !dirty}
+            class="text-xs font-medium px-4 py-1.5 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-gradient-to-r from-claw-600 to-claw-700 text-white hover:from-claw-700 hover:to-claw-800 shadow-sm"
+          >
+            {saving ? 'Saving...' : 'Save & Deploy'}
+          </button>
+        </div>
+      </div>
+
+      {error && <div class="bg-red-50 text-red-700 px-4 py-2 rounded-lg mb-3 text-sm border border-red-200">{error}</div>}
+
+      <div class="relative">
+        <textarea
+          value={body}
+          onInput={(e) => setBody((e.target as HTMLTextAreaElement).value)}
+          class="w-full min-h-[500px] px-4 py-3 border border-gray-200 rounded-xl text-sm font-mono leading-relaxed focus:ring-2 focus:ring-claw-500 focus:border-claw-500 outline-none resize-y bg-white"
+          spellcheck={false}
+        />
+        {dirty && (
+          <div class="absolute bottom-3 right-3">
+            <button
+              onClick={() => setBody(original)}
+              class="text-xs text-gray-500 hover:text-gray-700 px-3 py-1 bg-white border border-gray-200 rounded-lg shadow-sm"
+            >
+              Discard
+            </button>
+          </div>
+        )}
+      </div>
+
+      {showHistory && revisions.length > 0 && (
+        <div class="mt-4 bg-gray-50 rounded-xl border border-gray-200 p-4">
+          <h4 class="text-sm font-medium text-gray-700 mb-3">Edit History</h4>
+          <div class="space-y-2">
+            {revisions.map((r) => (
+              <div key={r.revId} class="flex items-center justify-between text-xs text-gray-500 py-1.5 border-b border-gray-100 last:border-0">
+                <div>
+                  <span class="font-mono text-gray-400">{r.revId.slice(0, 8)}</span>
+                  <span class="mx-2">&middot;</span>
+                  <span>{r.editedBy.replace('dashboard:', '')}</span>
+                  {r.note && <span class="text-gray-400 ml-2">"{r.note}"</span>}
+                </div>
+                <span class="text-gray-400">{new Date(r.createdAt).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

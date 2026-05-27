@@ -20,7 +20,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../../lib/state/ddb.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
-import { listKnownAgents, loadAgent, listKnownAgentsAsync } from '../../lib/config/agent-loader.js';
+import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
 import {
   isKillSwitchActive,
   setKillSwitch,
@@ -226,13 +226,27 @@ export function buildDashboardRouter(): Hono {
     if (!body || !body.body) {
       return c.json({ error: 'missing_body' }, 400);
     }
+    const filename = body.filename ?? 'CLAUDE.md';
     const rev = await saveAgentFile({
       agentId,
-      filename: body.filename ?? 'CLAUDE.md',
+      filename,
       body: body.body,
       editedBy: operatorIdentity(c),
       ...(body.note ? { note: body.note } : {}),
     });
+    // Write to S3 so the agent-loader picks up the change
+    const configBucket = process.env.CONFIG_BUCKET;
+    if (configBucket) {
+      const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
+      const s3 = new S3Client({ region: process.env.AWS_REGION ?? 'us-east-1' });
+      await s3.send(new PutObjectCommand({
+        Bucket: configBucket,
+        Key: `agents/${agentId}/${filename}`,
+        Body: body.body,
+        ContentType: 'text/plain; charset=utf-8',
+      }));
+    }
+    invalidateAgentCache(agentId);
     return c.json({
       ok: true,
       revId: rev.revId,
