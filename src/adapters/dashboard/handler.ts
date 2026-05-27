@@ -108,10 +108,17 @@ function safeDashboardChatId(input: string | undefined): string {
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 
-function extractDescription(systemPrompt: string): string {
+const BUILTIN_DESCRIPTIONS: Record<string, string> = {
+  main: 'Your daily AI assistant. General chat, memory, scheduling, web search, and tool use across Telegram and Slack.',
+  ops: 'Operations agent. Scheduling, calendar, billing, and operational tasks.',
+  research: 'Deep-research agent. Thorough analysis, citations, and synthesis over bullet lists.',
+};
+
+function extractDescription(agentId: string, systemPrompt: string): string {
+  if (BUILTIN_DESCRIPTIONS[agentId]) return BUILTIN_DESCRIPTIONS[agentId];
   const first = systemPrompt.split('\n').find((l) => l.trim().length > 10 && !l.startsWith('#'));
   if (!first) return '';
-  const cleaned = first.replace(/^You are \w+,?\s*/i, '').replace(/\.$/, '').trim();
+  const cleaned = first.replace(/^You are [\w-]+,?\s*/i, '').replace(/\.$/, '').trim();
   const capped = cleaned.length > 120 ? cleaned.slice(0, 117) + '...' : cleaned;
   return capped.charAt(0).toUpperCase() + capped.slice(1);
 }
@@ -166,7 +173,7 @@ export function buildDashboardRouter(): Hono {
         return {
           id: config.agentId,
           displayName: meta?.displayName ?? config.displayName,
-          description: meta?.description || extractDescription(config.systemPrompt),
+          description: meta?.description || extractDescription(config.agentId, config.systemPrompt),
           model: meta?.model ?? config.model ?? null,
           status: meta?.status ?? 'active',
           personaPrefix: config.personaPrefix ?? null,
