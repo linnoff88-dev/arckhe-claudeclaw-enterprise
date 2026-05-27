@@ -18,8 +18,9 @@ phases:
 
   build:
     commands:
-      - echo "Building Docker image..."
-      - docker build --no-cache -t $ECR_REPO_NAME:$COMMIT_SHA .
+      - echo "Building Docker image for ARM64..."
+      - docker buildx create --use --name arm-builder || true
+      - docker buildx build --no-cache --platform linux/arm64 --load -t $ECR_REPO_NAME:$COMMIT_SHA .
       - docker tag $ECR_REPO_NAME:$COMMIT_SHA $IMAGE_URI:$COMMIT_SHA
       - docker tag $ECR_REPO_NAME:$COMMIT_SHA $IMAGE_URI:latest
 
