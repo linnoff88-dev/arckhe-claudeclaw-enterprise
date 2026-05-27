@@ -295,6 +295,8 @@
       input.value = '';
       input.focus();
       await postTurn(activeRoom.meetingId, text);
+      await fetchHistory(activeRoom.meetingId);
+      render();
     }
 
     function showCreateModal() {
