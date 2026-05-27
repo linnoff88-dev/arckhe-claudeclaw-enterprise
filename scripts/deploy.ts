@@ -82,6 +82,7 @@ async function main(): Promise<void> {
     // eslint-disable-next-line no-console
     console.log(info('Rolling Fargate task with new image: `aws ecs update-service`'));
     await rollFargateService(env);
+    await webhookSmokeTest(env);
     closePrompt();
     return;
   }
@@ -92,6 +93,7 @@ async function main(): Promise<void> {
   await writeDeployManifest(env, imageTag, outputs);
   await postDeployInstructions(env, outputs);
   await waitForAlbHealthy(outputs);
+  await webhookSmokeTest(env);
 
   // eslint-disable-next-line no-console
   console.log('\n' + bold('Deploy complete.'));
@@ -793,6 +795,83 @@ function parseEnvFile(content: string): Record<string, string> {
     out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
   }
   return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Webhook smoke test
+// ─────────────────────────────────────────────────────────────────────
+async function webhookSmokeTest(env: EnvBag): Promise<void> {
+  section('Webhook smoke test');
+  if (!env.TELEGRAM_TOKENS_JSON) {
+    // eslint-disable-next-line no-console
+    console.log(dim('  no Telegram tokens, skipping'));
+    return;
+  }
+  let mainToken: string;
+  try {
+    mainToken = (JSON.parse(env.TELEGRAM_TOKENS_JSON) as Record<string, string>).main;
+    if (!mainToken) throw new Error('no main token');
+  } catch {
+    // eslint-disable-next-line no-console
+    console.log(dim('  could not parse main bot token, skipping'));
+    return;
+  }
+
+  // Wait for new tasks to be healthy before testing
+  await sleep(30_000);
+
+  // 1. Check getWebhookInfo
+  const stop1 = spinner('checking Telegram webhook info');
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${mainToken}/getWebhookInfo`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = await r.json() as { ok: boolean; result: { url: string; last_error_message?: string; pending_update_count: number } };
+    if (!data.ok || !data.result.url) {
+      stop1(warn('webhook not configured'));
+      return;
+    }
+    const webhookUrl = data.result.url;
+    stop1(ok(`webhook URL: ${webhookUrl}`));
+
+    // 2. Synthetic POST to the webhook URL
+    const stop2 = spinner('sending synthetic webhook POST');
+    const secret = env.TELEGRAM_WEBHOOK_SECRET ?? '';
+    const probe = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(secret ? { 'X-Telegram-Bot-Api-Secret-Token': secret } : {}),
+      },
+      body: JSON.stringify({ update_id: 0 }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (probe.status === 200) {
+      stop2(ok('webhook accepts POST (200)'));
+    } else {
+      stop2(fail(`webhook returned ${probe.status}. WAF or ALB may be blocking Telegram.`));
+      // eslint-disable-next-line no-console
+      console.log(
+        warn(
+          '  This means Telegram cannot deliver messages to your bot.\n' +
+          '  Check WAF rules: /tg/ and /slack/ must be excluded from\n' +
+          '  AWSManagedRulesCommonRuleSet and AWSManagedRulesAnonymousIpList.',
+        ),
+      );
+    }
+
+    // 3. Check for recent errors
+    if (data.result.last_error_message) {
+      // eslint-disable-next-line no-console
+      console.log(warn(`last webhook error: ${data.result.last_error_message}`));
+    }
+    if (data.result.pending_update_count > 0) {
+      // eslint-disable-next-line no-console
+      console.log(warn(`${data.result.pending_update_count} pending updates (messages queued)`));
+    }
+  } catch (err) {
+    stop1(warn(`webhook check failed: ${err instanceof Error ? err.message : String(err)}`));
+  }
 }
 
 function sleep(ms: number): Promise<void> {

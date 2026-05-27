@@ -23,6 +23,7 @@ import { startQueueDrain, stopQueueDrain } from './lib/scheduler/queue-drain.js'
 import { runScheduleBackfill } from './lib/scheduler/backfill.js';
 import { isEbSchedulerEnabled } from './lib/scheduler/eb-scheduler.js';
 import { startCanary, stopCanary } from './agent/canary.js';
+import { startWebhookMonitor, stopWebhookMonitor } from './agent/webhook-monitor.js';
 import { initXray } from './lib/observability/xray.js';
 
 // Sanity check: the build target uses NodeNext, every relative import in src/
@@ -72,6 +73,7 @@ async function main(): Promise<void> {
   // Synthetic canary fires /api/test-turn against ourselves every 5 min
   // when CCE_CANARY_ENABLED=1. Records canary_fired audit row.
   startCanary();
+  startWebhookMonitor();
 
   // Graceful shutdown
   const shutdown = (signal: string): void => {
@@ -79,6 +81,7 @@ async function main(): Promise<void> {
     stopScheduler();
     stopQueueDrain();
     stopCanary();
+    stopWebhookMonitor();
     server.close((err) => {
       if (err) {
         logger.error({ err: err.message }, 'shutdown error');
