@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { streamSSE } from 'hono/streaming';
 import {
   createMeeting,
   getMeeting,
@@ -103,35 +102,40 @@ export function buildWarroomRouter(): Hono {
     const sinceSeq = Number(c.req.query('sinceSeq') ?? '0');
     const channel = getChannel(meetingId);
 
-    return streamSSE(c, async (stream) => {
-      const replay = channel.since(sinceSeq);
-      for (const entry of replay) {
-        await stream.writeSSE({ data: JSON.stringify(entry.event), id: String(entry.seq) });
-      }
+    const body = new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder();
+        const send = (data: string, id: string) => {
+          try { controller.enqueue(enc.encode(`id: ${id}\ndata: ${data}\n\n`)); } catch {}
+        };
 
-      const unsub = channel.subscribe(async (entry) => {
-        try {
-          await stream.writeSSE({ data: JSON.stringify(entry.event), id: String(entry.seq) });
-        } catch {
-          unsub();
+        for (const entry of channel.since(sinceSeq)) {
+          send(JSON.stringify(entry.event), String(entry.seq));
         }
-      });
 
-      const pingInterval = setInterval(async () => {
-        try {
-          await stream.writeSSE({ data: JSON.stringify({ type: 'ping' }), id: String(channel.latestSeq) });
-        } catch {
-          clearInterval(pingInterval);
+        const unsub = channel.subscribe((entry) => {
+          send(JSON.stringify(entry.event), String(entry.seq));
+        });
+
+        const ping = setInterval(() => {
+          send(JSON.stringify({ type: 'ping' }), String(channel.latestSeq));
+        }, 15_000);
+
+        c.req.raw.signal.addEventListener('abort', () => {
+          clearInterval(ping);
           unsub();
-        }
-      }, 15_000);
+          try { controller.close(); } catch {}
+        });
+      },
+    });
 
-      stream.onAbort(() => {
-        clearInterval(pingInterval);
-        unsub();
-      });
-
-      await new Promise(() => {});
+    return new Response(body, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      },
     });
   });
 
