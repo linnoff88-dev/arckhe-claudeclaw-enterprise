@@ -74,6 +74,7 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.warroomTurnsTable.tableArn,
       props.dynamo.warroomConnectionsTable.tableArn,
       props.dynamo.rateLimitsTable.tableArn,
+      props.dynamo.agentsTable.tableArn,
     ];
     const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
     const bucketArns = [
