@@ -147,6 +147,13 @@ async function renderOverview() {
       String(activeSwitches.length),
       activeSwitches.length > 0 ? 'big' : '',
     )}
+    <div class="card" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:1px solid rgba(99,102,241,0.3);background:linear-gradient(135deg,#0f172a 0%,var(--bg-2) 100%)" onclick="window.location.href='/dashboard/warroom'">
+      <div>
+        <div style="font-size:14px;font-weight:600;color:#a5b4fc">War Room</div>
+        <div style="font-size:12px;color:var(--fg-muted);margin-top:2px">Multi-agent group chat</div>
+      </div>
+      <div style="font-size:20px;color:#6366f1">&#9876;</div>
+    </div>
   `;
   const agentList = agents.agents.map((a) => a.id);
   const rows = await Promise.all(
