@@ -103,6 +103,32 @@ export class SecurityStack extends Stack {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
               name: 'AWSManagedRulesCommonRuleSet',
+              scopeDownStatement: {
+                notStatement: {
+                  statement: {
+                    orStatement: {
+                      statements: [
+                        {
+                          byteMatchStatement: {
+                            searchString: '/tg/',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                        {
+                          byteMatchStatement: {
+                            searchString: '/slack/',
+                            fieldToMatch: { uriPath: {} },
+                            positionalConstraint: 'STARTS_WITH',
+                            textTransformations: [{ priority: 0, type: 'NONE' }],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
             },
           },
           visibilityConfig: {
