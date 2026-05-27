@@ -167,7 +167,7 @@
 
     function connectSSE(meetingId) {
       if (evtSource) evtSource.close();
-      evtSource = new EventSource(`${API}/${meetingId}/stream?sinceSeq=0`);
+      evtSource = new EventSource(`${API}/${meetingId}/stream?sinceSeq=0&token=${encodeURIComponent(TOKEN)}`);
       evtSource.onmessage = (e) => {
         try {
           const evt = JSON.parse(e.data);

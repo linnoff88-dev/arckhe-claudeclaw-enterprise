@@ -95,6 +95,13 @@ export function buildWarroomRouter(): Hono {
   });
 
   router.get('/:id/stream', async (c) => {
+    // EventSource can't set Authorization headers, so accept token as query param
+    const qToken = c.req.query('token');
+    const expectedToken = process.env.DASHBOARD_TOKEN;
+    if (qToken && expectedToken && qToken !== expectedToken) {
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+
     const meetingId = c.req.param('id');
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
