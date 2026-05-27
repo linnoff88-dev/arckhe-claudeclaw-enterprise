@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { timingSafeEqual } from 'node:crypto';
 import {
   createMeeting,
   getMeeting,
@@ -16,6 +17,16 @@ export function buildWarroomRouter(): Hono {
   const router = new Hono();
 
   router.use('*', async (c, next) => {
+    const token = process.env.DASHBOARD_TOKEN;
+    if (token && token !== 'REPLACE_ME') {
+      const bearer = c.req.header('authorization')?.replace('Bearer ', '');
+      const qToken = c.req.query('token');
+      const provided = bearer || qToken || '';
+      if (!provided || provided.length !== token.length) return c.json({ error: 'unauthorized' }, 401);
+      try {
+        if (!timingSafeEqual(Buffer.from(provided), Buffer.from(token))) return c.json({ error: 'unauthorized' }, 401);
+      } catch { return c.json({ error: 'unauthorized' }, 401); }
+    }
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
     await next();
@@ -95,13 +106,6 @@ export function buildWarroomRouter(): Hono {
   });
 
   router.get('/:id/stream', async (c) => {
-    // EventSource can't set Authorization headers, so accept token as query param
-    const qToken = c.req.query('token');
-    const expectedToken = process.env.DASHBOARD_TOKEN;
-    if (qToken && expectedToken && qToken !== expectedToken) {
-      return c.json({ error: 'unauthorized' }, 401);
-    }
-
     const meetingId = c.req.param('id');
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
