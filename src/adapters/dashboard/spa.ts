@@ -123,12 +123,11 @@ export function buildDashboardSpaRouter(): Hono {
     return c.body(body, 200, { 'Content-Type': 'text/html; charset=utf-8' });
   });
 
-  // SPA catch-all: any unmatched path under /dashboard serves index.html
-  // so client-side routing (wouter) works on refresh.
-  router.get('/agents/*', serveViteIndex);
-  router.get('/agents', serveViteIndex);
-
   router.get('/healthz', (c) => c.text('ok'));
+
+  // SPA catch-all: any unmatched GET under /dashboard serves index.html
+  // so client-side routing (wouter) works on refresh.
+  router.get('/*', serveViteIndex);
 
   return router;
 }

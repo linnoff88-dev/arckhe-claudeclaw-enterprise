@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { Route, Switch, Link, useLocation } from 'wouter-preact';
+import { Route, Switch, Link, useLocation, Router } from 'wouter-preact';
 import { getToken, setToken } from './lib/api';
 import { Agents } from './pages/Agents';
 import { AgentDetail } from './pages/AgentDetail';
@@ -72,19 +72,21 @@ function Sidebar() {
 
 export function App() {
   return (
-    <LoginGate>
-      <div class="flex min-h-screen bg-gray-50">
-        <Sidebar />
-        <main class="flex-1 p-8">
-          <Switch>
-            <Route path="/" component={Agents} />
-            <Route path="/agents/:id" component={AgentDetail} />
-            <Route>
-              <div class="text-gray-400 text-sm">Page not found</div>
-            </Route>
-          </Switch>
-        </main>
-      </div>
-    </LoginGate>
+    <Router base="/dashboard">
+      <LoginGate>
+        <div class="flex min-h-screen bg-gray-50">
+          <Sidebar />
+          <main class="flex-1 p-8">
+            <Switch>
+              <Route path="/" component={Agents} />
+              <Route path="/agents/:id" component={AgentDetail} />
+              <Route>
+                <div class="text-gray-400 text-sm">Page not found</div>
+              </Route>
+            </Switch>
+          </main>
+        </div>
+      </LoginGate>
+    </Router>
   );
 }
