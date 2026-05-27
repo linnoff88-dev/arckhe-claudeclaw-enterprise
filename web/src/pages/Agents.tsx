@@ -38,27 +38,36 @@ export function Agents() {
 
   useEffect(() => { refresh(); const t = setInterval(refresh, 30000); return () => clearInterval(t); }, [refresh]);
 
+  const activeCount = agents.filter((a) => a.status === 'active').length;
+
   return (
     <div>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex items-center justify-between mb-8">
         <div>
           <h1 class="text-2xl font-bold text-gray-900">Agents</h1>
-          <p class="text-sm text-gray-500 mt-1">{agents.length} configured</p>
+          <p class="text-sm text-gray-500 mt-1">
+            {agents.length} configured
+            {activeCount > 0 && <span class="text-green-600 ml-1">({activeCount} active)</span>}
+          </p>
         </div>
         <button
           onClick={() => setWizardOpen(true)}
-          class="bg-claw-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-claw-700 transition-colors flex items-center gap-2"
+          class="bg-gradient-to-r from-claw-600 to-claw-700 text-white px-5 py-2.5 rounded-xl text-sm font-medium hover:from-claw-700 hover:to-claw-800 transition-all shadow-sm hover:shadow-md flex items-center gap-2"
         >
-          <span class="text-lg">+</span> New Agent
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          New Agent
         </button>
       </div>
 
-      {error && <div class="bg-red-50 text-red-700 px-4 py-3 rounded-lg mb-4 text-sm">{error}</div>}
+      {error && <div class="bg-red-50 text-red-700 px-4 py-3 rounded-xl mb-6 text-sm border border-red-200">{error}</div>}
 
       {loading ? (
-        <div class="text-gray-400 text-sm">Loading agents...</div>
+        <div class="flex items-center gap-2 text-gray-400 text-sm">
+          <svg class="animate-spin h-4 w-4" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+          Loading agents...
+        </div>
       ) : (
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {agents.map((a) => (
             <AgentCard key={a.id} agent={a} onRefresh={refresh} />
           ))}
@@ -70,31 +79,32 @@ export function Agents() {
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    active: 'bg-green-100 text-green-700',
-    inactive: 'bg-gray-100 text-gray-600',
-    creating: 'bg-yellow-100 text-yellow-700',
-    error: 'bg-red-100 text-red-700',
-  };
+const AGENT_STYLES: Record<string, { emoji: string; gradient: string; ring: string }> = {
+  main: { emoji: '🦞', gradient: 'from-indigo-500 to-purple-600', ring: 'ring-indigo-200' },
+  ops: { emoji: '📋', gradient: 'from-amber-500 to-orange-600', ring: 'ring-amber-200' },
+  research: { emoji: '🔬', gradient: 'from-emerald-500 to-teal-600', ring: 'ring-emerald-200' },
+};
+const DEFAULT_STYLE = { emoji: '🤖', gradient: 'from-gray-500 to-gray-600', ring: 'ring-gray-200' };
+
+function StatusDot({ status }: { status: string }) {
+  const color = status === 'active' ? 'bg-green-400' : status === 'error' ? 'bg-red-400' : 'bg-gray-300';
   return (
-    <span class={`text-xs font-medium px-2 py-0.5 rounded-full ${colors[status] ?? colors.inactive}`}>
-      {status}
+    <span class="relative flex h-2.5 w-2.5">
+      {status === 'active' && <span class={`animate-ping absolute inline-flex h-full w-full rounded-full ${color} opacity-75`} />}
+      <span class={`relative inline-flex rounded-full h-2.5 w-2.5 ${color}`} />
     </span>
   );
 }
 
 function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () => void }) {
   const [busy, setBusy] = useState(false);
+  const style = AGENT_STYLES[agent.id] ?? DEFAULT_STYLE;
 
   async function toggleStatus() {
     setBusy(true);
     try {
-      if (agent.status === 'active') {
-        await api.post(`/agents/${agent.id}/deactivate`);
-      } else {
-        await api.post(`/agents/${agent.id}/activate`);
-      }
+      if (agent.status === 'active') await api.post(`/agents/${agent.id}/deactivate`);
+      else await api.post(`/agents/${agent.id}/activate`);
       onRefresh();
     } catch { /* ignore */ }
     setBusy(false);
@@ -103,61 +113,78 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
   async function handleDelete() {
     if (!confirm(`Delete agent "${agent.displayName}"? This cannot be undone.`)) return;
     setBusy(true);
-    try {
-      await api.del(`/agents/${agent.id}`);
-      onRefresh();
-    } catch { /* ignore */ }
+    try { await api.del(`/agents/${agent.id}`); onRefresh(); } catch { /* ignore */ }
     setBusy(false);
   }
 
   return (
-    <div class="bg-white rounded-xl border border-gray-200 p-5 hover:shadow-md transition-shadow">
-      <div class="flex items-start justify-between mb-3">
-        <div>
-          <Link href={`/agents/${agent.id}`} class="font-semibold text-gray-900 hover:text-claw-600 transition-colors">
-            {agent.displayName}
-          </Link>
-          <p class="text-xs text-gray-400 mt-0.5">{agent.id}</p>
+    <Link href={`/agents/${agent.id}`} class="block group">
+      <div class={`bg-white rounded-2xl border border-gray-200 overflow-hidden hover:shadow-lg hover:border-gray-300 transition-all duration-200 hover:-translate-y-0.5`}>
+        <div class={`h-2 bg-gradient-to-r ${style.gradient}`} />
+        <div class="p-5">
+          <div class="flex items-start gap-3 mb-3">
+            <div class={`w-11 h-11 rounded-xl bg-gradient-to-br ${style.gradient} flex items-center justify-center text-xl shadow-sm ring-2 ${style.ring}`}>
+              {style.emoji}
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <h3 class="font-semibold text-gray-900 group-hover:text-claw-600 transition-colors truncate">
+                  {agent.displayName}
+                </h3>
+                <StatusDot status={agent.status} />
+              </div>
+              <p class="text-xs text-gray-400 font-mono">{agent.id}</p>
+            </div>
+          </div>
+
+          <p class="text-sm text-gray-500 mb-4 line-clamp-2 leading-relaxed min-h-[2.5rem]">
+            {agent.description || 'No description configured'}
+          </p>
+
+          <div class="flex items-center gap-2 flex-wrap mb-4">
+            {agent.model && (
+              <span class="inline-flex items-center text-xs bg-gray-100 text-gray-600 px-2.5 py-1 rounded-full font-medium">
+                {agent.model.split('.').pop()?.replace(/-/g, ' ') ?? agent.model}
+              </span>
+            )}
+            {agent.telegramConnected && (
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-50 text-blue-600 px-2.5 py-1 rounded-full font-medium">
+                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.562 8.161l-1.97 9.296c-.146.658-.537.818-1.084.508l-3-2.211-1.447 1.394c-.16.16-.295.295-.605.295l.213-3.053 5.56-5.023c.242-.213-.054-.333-.373-.121l-6.871 4.326-2.962-.924c-.643-.204-.657-.643.136-.953l11.57-4.461c.537-.194 1.006.131.833.927z"/></svg>
+                Telegram
+              </span>
+            )}
+            {agent.slackConnected && (
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-50 text-purple-600 px-2.5 py-1 rounded-full font-medium">
+                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor"><path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zm0 1.271a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zm10.122 2.521a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zm-2.523 10.122a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zm0-1.268a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.528 2.528 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></svg>
+                Slack
+              </span>
+            )}
+            {!agent.telegramConnected && !agent.slackConnected && (
+              <span class="text-xs text-gray-400 italic">No platforms connected</span>
+            )}
+          </div>
+
+          <div class="flex gap-2 pt-3 border-t border-gray-100" onClick={(e) => e.preventDefault()}>
+            <button
+              onClick={toggleStatus}
+              disabled={busy}
+              class="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50 font-medium"
+            >
+              {agent.status === 'active' ? 'Deactivate' : 'Activate'}
+            </button>
+            {!['main', 'ops', 'research'].includes(agent.id) && (
+              <button
+                onClick={handleDelete}
+                disabled={busy}
+                class="text-xs text-red-400 hover:text-red-600 disabled:opacity-50 font-medium ml-auto"
+              >
+                Delete
+              </button>
+            )}
+          </div>
         </div>
-        <StatusBadge status={agent.status} />
       </div>
-      <p class="text-sm text-gray-500 mb-4 line-clamp-2">{agent.description || 'No description'}</p>
-      <div class="flex items-center gap-3 mb-4">
-        {agent.model && (
-          <span class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded">
-            {agent.model.split('.').pop()?.replace(/-/g, ' ') ?? agent.model}
-          </span>
-        )}
-        <div class="flex gap-1.5">
-          {agent.telegramConnected && <span class="text-xs" title="Telegram connected">📱</span>}
-          {agent.slackConnected && <span class="text-xs" title="Slack connected">💬</span>}
-        </div>
-      </div>
-      <div class="flex gap-2 pt-3 border-t border-gray-100">
-        <Link
-          href={`/agents/${agent.id}`}
-          class="text-xs text-claw-600 hover:text-claw-700 font-medium"
-        >
-          Configure
-        </Link>
-        <button
-          onClick={toggleStatus}
-          disabled={busy}
-          class="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
-        >
-          {agent.status === 'active' ? 'Deactivate' : 'Activate'}
-        </button>
-        {!['main', 'ops', 'research'].includes(agent.id) && (
-          <button
-            onClick={handleDelete}
-            disabled={busy}
-            class="text-xs text-red-500 hover:text-red-700 disabled:opacity-50 ml-auto"
-          >
-            Delete
-          </button>
-        )}
-      </div>
-    </div>
+    </Link>
   );
 }
 

@@ -108,6 +108,14 @@ function safeDashboardChatId(input: string | undefined): string {
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
 
+function extractDescription(systemPrompt: string): string {
+  const first = systemPrompt.split('\n').find((l) => l.trim().length > 10 && !l.startsWith('#'));
+  if (!first) return '';
+  const cleaned = first.replace(/^You are \w+,?\s*/i, '').replace(/\.$/, '').trim();
+  const capped = cleaned.length > 120 ? cleaned.slice(0, 117) + '...' : cleaned;
+  return capped.charAt(0).toUpperCase() + capped.slice(1);
+}
+
 const KILL_SWITCH_NAMES: readonly KillSwitchName[] = ALL_KILL_SWITCHES;
 
 function authorized(authHeader: string | undefined): boolean {
@@ -158,7 +166,7 @@ export function buildDashboardRouter(): Hono {
         return {
           id: config.agentId,
           displayName: meta?.displayName ?? config.displayName,
-          description: meta?.description ?? '',
+          description: meta?.description || extractDescription(config.systemPrompt),
           model: meta?.model ?? config.model ?? null,
           status: meta?.status ?? 'active',
           personaPrefix: config.personaPrefix ?? null,
