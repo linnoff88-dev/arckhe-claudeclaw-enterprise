@@ -85,6 +85,7 @@ export interface DynamoOutputs {
   warroomTurnsTable: ITable;
   warroomConnectionsTable: ITable;
   rateLimitsTable: ITable;
+  agentsTable: ITable;
 }
 
 /**

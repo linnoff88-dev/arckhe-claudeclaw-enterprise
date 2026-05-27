@@ -15,6 +15,7 @@
 import { S3Client, GetObjectCommand, NoSuchKey } from '@aws-sdk/client-s3';
 import { logger } from '../../observability/logger.js';
 import { captureAwsClient } from '../observability/xray.js';
+import { listAgents } from '../state/agents-repo.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const bucket = process.env.CONFIG_BUCKET ?? '';
@@ -150,12 +151,31 @@ export async function loadAgent(agentId: string): Promise<AgentConfig> {
   return config;
 }
 
+let _knownIds: string[] = Object.keys(BUILTIN_AGENTS);
+
 export function listKnownAgents(): string[] {
-  return Object.keys(BUILTIN_AGENTS);
+  return _knownIds;
+}
+
+export async function listKnownAgentsAsync(): Promise<string[]> {
+  try {
+    const dbAgents = await listAgents();
+    const activeIds = dbAgents
+      .filter((a) => a.status === 'active')
+      .map((a) => a.agentId);
+    _knownIds = [...new Set([...Object.keys(BUILTIN_AGENTS), ...activeIds])];
+  } catch (err) {
+    logger.warn(
+      { err: err instanceof Error ? err.message : String(err) },
+      'failed to refresh known agents from DDB; using cached list',
+    );
+  }
+  return _knownIds;
 }
 
 /** Invalidate cache for a specific agent (or all). */
 export function invalidateAgentCache(agentId?: string): void {
   if (agentId) cache.delete(agentId);
   else cache.clear();
+  listKnownAgentsAsync().catch(() => {});
 }

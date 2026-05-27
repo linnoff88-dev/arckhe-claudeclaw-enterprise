@@ -90,6 +90,7 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       warroomConnections: `${app}-warroom-connections`,
       // v5.6: rate limits
       rateLimits: `${app}-rate-limits`,
+      agents: `${app}-agents`,
     },
 
     // ECS / compute

@@ -7,12 +7,16 @@
  */
 
 import { logger, truncateForLog } from '../../observability/logger.js';
+import { getAgent } from '../../lib/state/agents-repo.js';
 
 interface TokenMap {
   [agentId: string]: string;
 }
 
 let cachedTokens: TokenMap | null = null;
+let dynamicTokens: TokenMap = {};
+let dynamicTokensExpiry = 0;
+const DYNAMIC_TTL_MS = 60_000;
 
 function loadTokens(): TokenMap {
   if (cachedTokens) return cachedTokens;
@@ -35,7 +39,35 @@ function loadTokens(): TokenMap {
 
 export function getBotToken(agentId: string): string | undefined {
   const tokens = loadTokens();
-  return tokens[agentId];
+  return tokens[agentId] ?? dynamicTokens[agentId];
+}
+
+export async function getBotTokenAsync(agentId: string): Promise<string | undefined> {
+  const sync = getBotToken(agentId);
+  if (sync) return sync;
+  if (Date.now() < dynamicTokensExpiry && agentId in dynamicTokens) {
+    return dynamicTokens[agentId];
+  }
+  try {
+    const agent = await getAgent(agentId);
+    if (agent?.telegramBotToken) {
+      dynamicTokens[agentId] = agent.telegramBotToken;
+      dynamicTokensExpiry = Date.now() + DYNAMIC_TTL_MS;
+      return agent.telegramBotToken;
+    }
+  } catch (err) {
+    logger.warn(
+      { agentId, err: err instanceof Error ? err.message : String(err) },
+      'failed to fetch dynamic telegram token from DDB',
+    );
+  }
+  return undefined;
+}
+
+export function refreshTokenCache(): void {
+  cachedTokens = null;
+  dynamicTokens = {};
+  dynamicTokensExpiry = 0;
 }
 
 export function knownAgents(): string[] {

@@ -17,6 +17,8 @@ function botToken(): string | undefined {
 export interface SlackPostOptions {
   threadTs?: string;
   persona?: { displayName?: string; iconUrl?: string };
+  /** Override the bot token (for per-agent Slack apps). Falls back to env. */
+  tokenOverride?: string;
 }
 
 export interface SlackPostResult {
@@ -30,7 +32,7 @@ export async function postMessage(
   text: string,
   opts: SlackPostOptions = {},
 ): Promise<SlackPostResult> {
-  const token = botToken();
+  const token = opts.tokenOverride || botToken();
   if (!token || token === 'REPLACE_ME') {
     return { ok: false, error: 'slack token not configured' };
   }
@@ -73,8 +75,9 @@ export async function updateMessage(
   channel: string,
   ts: string,
   text: string,
+  tokenOverride?: string,
 ): Promise<SlackPostResult> {
-  const token = botToken();
+  const token = tokenOverride || botToken();
   if (!token || token === 'REPLACE_ME') return { ok: false, error: 'no token' };
   if (!text) return { ok: false, error: 'empty text' };
   try {

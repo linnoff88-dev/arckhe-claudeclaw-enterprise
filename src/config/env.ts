@@ -95,6 +95,7 @@ const envSchema = z.object({
   TABLE_COMPACTION_EVENTS: z.string().optional(),
   TABLE_QUEUE_LEASE: z.string().optional(),
   TABLE_IDENTITIES: z.string().optional(),
+  TABLE_AGENTS: z.string().optional(),
 
   // ── Cross-surface identity resolution (C4) ──────────────────────
   // Set to "1" to bypass the identities table lookup and use the

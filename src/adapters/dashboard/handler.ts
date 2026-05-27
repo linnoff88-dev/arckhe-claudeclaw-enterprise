@@ -20,7 +20,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../../lib/state/ddb.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
-import { listKnownAgents, loadAgent } from '../../lib/config/agent-loader.js';
+import { listKnownAgents, loadAgent, listKnownAgentsAsync } from '../../lib/config/agent-loader.js';
 import {
   isKillSwitchActive,
   setKillSwitch,
@@ -56,6 +56,23 @@ import {
   type AgentFileName,
 } from '../../lib/state/agent-file-history-repo.js';
 import { streamSSE } from 'hono/streaming';
+import {
+  validateAgentId,
+  createAgentFull,
+  deleteAgentFull,
+  activateAgent,
+  deactivateAgent,
+  connectTelegram,
+  disconnectTelegram,
+  validateTelegramToken,
+  connectSlack,
+  disconnectSlack,
+  validateSlackToken,
+  generateSlackManifest,
+} from '../../lib/agents/agent-manager.js';
+import { listAgents, getAgent } from '../../lib/state/agents-repo.js';
+import { redactAgent } from '../../lib/agents/types.js';
+import { listTemplates } from '../../lib/agents/templates.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 
@@ -129,19 +146,47 @@ export function buildDashboardRouter(): Hono {
   });
 
   router.get('/agents', async (c) => {
-    const ids = listKnownAgents();
+    const [builtinIds, dbAgents] = await Promise.all([
+      listKnownAgentsAsync(),
+      listAgents(),
+    ]);
+    const dbMap = new Map(dbAgents.map((a) => [a.agentId, a]));
     const agents = await Promise.all(
-      ids.map(async (id) => {
-        const a = await loadAgent(id);
+      builtinIds.map(async (id) => {
+        const config = await loadAgent(id);
+        const meta = dbMap.get(id);
         return {
-          id: a.agentId,
-          displayName: a.displayName,
-          model: a.model ?? null,
-          personaPrefix: a.personaPrefix ?? null,
-          systemPromptPreview: a.systemPrompt.slice(0, 200),
+          id: config.agentId,
+          displayName: meta?.displayName ?? config.displayName,
+          description: meta?.description ?? '',
+          model: meta?.model ?? config.model ?? null,
+          status: meta?.status ?? 'active',
+          personaPrefix: config.personaPrefix ?? null,
+          systemPromptPreview: config.systemPrompt.slice(0, 200),
+          telegramConnected: Boolean(meta?.telegramBotToken),
+          slackConnected: Boolean(meta?.slackBotToken),
+          createdAt: meta?.createdAt ?? null,
         };
       }),
     );
+    // Also include DDB agents not in builtins
+    for (const a of dbAgents) {
+      if (!builtinIds.includes(a.agentId)) {
+        const config = await loadAgent(a.agentId);
+        agents.push({
+          id: a.agentId,
+          displayName: a.displayName,
+          description: a.description,
+          model: a.model ?? null,
+          status: a.status,
+          personaPrefix: config.personaPrefix ?? null,
+          systemPromptPreview: config.systemPrompt.slice(0, 200),
+          telegramConnected: Boolean(a.telegramBotToken),
+          slackConnected: Boolean(a.slackBotToken),
+          createdAt: a.createdAt ?? null,
+        });
+      }
+    }
     return c.json({ agents });
   });
 
@@ -207,6 +252,142 @@ export function buildDashboardRouter(): Hono {
     const rev = all.find((r) => r.revId === revId || r.revId.startsWith(revId));
     if (!rev) return c.json({ error: 'not_found' }, 404);
     return c.json(rev);
+  });
+
+  router.get('/agents/templates', (c) => {
+    const templates = listTemplates().map((t) => ({
+      id: t.id,
+      displayName: t.displayName,
+      description: t.description,
+      claudeMdPreview: t.claudeMd.slice(0, 300),
+    }));
+    return c.json({ templates });
+  });
+
+  router.post('/agents/validate-id', async (c) => {
+    const body = await c.req.json<{ id?: string }>().catch(() => null);
+    if (!body?.id) return c.json({ ok: false, error: 'missing id' }, 400);
+    const result = await validateAgentId(body.id);
+    return c.json(result);
+  });
+
+  router.post('/agents/create', async (c) => {
+    const body = await c.req.json<{
+      id: string; name: string; description: string; model?: string; template?: string;
+    }>().catch(() => null);
+    if (!body?.id || !body?.name) return c.json({ error: 'missing required fields' }, 400);
+    try {
+      const agent = await createAgentFull({
+        id: body.id,
+        name: body.name,
+        description: body.description ?? '',
+        model: body.model,
+        template: body.template,
+        createdBy: operatorIdentity(c),
+      });
+      return c.json({ ok: true, agent: redactAgent(agent) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ err: msg }, 'agent creation failed');
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  router.get('/agents/:id/detail', async (c) => {
+    const agent = await getAgent(c.req.param('id'));
+    if (!agent) return c.json({ error: 'not_found' }, 404);
+    return c.json({ agent: redactAgent(agent) });
+  });
+
+  router.patch('/agents/:id', async (c) => {
+    const agentId = c.req.param('id');
+    const body = await c.req.json<{ displayName?: string; description?: string; model?: string }>().catch(() => null);
+    if (!body) return c.json({ error: 'invalid body' }, 400);
+    const { updateAgent } = await import('../../lib/state/agents-repo.js');
+    await updateAgent(agentId, { ...body, updatedAt: new Date().toISOString() });
+    return c.json({ ok: true });
+  });
+
+  router.delete('/agents/:id', async (c) => {
+    try {
+      await deleteAgentFull(c.req.param('id'));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  router.post('/agents/:id/activate', async (c) => {
+    await activateAgent(c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  router.post('/agents/:id/deactivate', async (c) => {
+    await deactivateAgent(c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  router.post('/agents/:id/telegram/validate-token', async (c) => {
+    const body = await c.req.json<{ token?: string }>().catch(() => null);
+    if (!body?.token) return c.json({ ok: false, error: 'missing token' }, 400);
+    const result = await validateTelegramToken(body.token);
+    return c.json(result);
+  });
+
+  router.post('/agents/:id/telegram/connect', async (c) => {
+    const body = await c.req.json<{ token: string; webhookDomain?: string }>().catch(() => null);
+    if (!body?.token) return c.json({ error: 'missing token' }, 400);
+    try {
+      await connectTelegram(c.req.param('id'), body.token, body.webhookDomain);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  router.post('/agents/:id/telegram/disconnect', async (c) => {
+    try {
+      await disconnectTelegram(c.req.param('id'));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  router.post('/agents/:id/slack/validate-token', async (c) => {
+    const body = await c.req.json<{ botToken?: string; signingSecret?: string }>().catch(() => null);
+    if (!body?.botToken) return c.json({ ok: false, error: 'missing botToken' }, 400);
+    const result = await validateSlackToken(body.botToken);
+    return c.json(result);
+  });
+
+  router.post('/agents/:id/slack/connect', async (c) => {
+    const body = await c.req.json<{ botToken: string; signingSecret: string }>().catch(() => null);
+    if (!body?.botToken || !body?.signingSecret) return c.json({ error: 'missing fields' }, 400);
+    try {
+      await connectSlack(c.req.param('id'), body.botToken, body.signingSecret);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  router.post('/agents/:id/slack/disconnect', async (c) => {
+    try {
+      await disconnectSlack(c.req.param('id'));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  router.get('/agents/:id/slack/manifest', async (c) => {
+    const agentId = c.req.param('id');
+    const domain = c.req.query('domain') ?? c.req.header('host') ?? 'your-domain.com';
+    const agent = await getAgent(agentId);
+    const displayName = agent?.displayName ?? agentId;
+    const manifest = generateSlackManifest(agentId, displayName, domain);
+    return c.json({ manifest });
   });
 
   // SSE chat — same shape as /test-turn but streams chunks as they

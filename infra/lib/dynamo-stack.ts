@@ -53,6 +53,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly warroomTurnsTable: Table;
   public readonly warroomConnectionsTable: Table;
   public readonly rateLimitsTable: Table;
+  public readonly agentsTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -345,6 +346,14 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       timeToLiveAttribute: 'ttl',
     });
 
+    // ── agents: per-agent metadata for dynamic agent management ──
+    this.agentsTable = new Table(this, 'AgentsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.agents,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -370,6 +379,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       WarroomTurns: this.warroomTurnsTable,
       WarroomConnections: this.warroomConnectionsTable,
       RateLimits: this.rateLimitsTable,
+      Agents: this.agentsTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });

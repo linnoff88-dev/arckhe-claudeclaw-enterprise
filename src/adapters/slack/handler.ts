@@ -30,6 +30,7 @@ import { loadAgent } from '../../lib/config/agent-loader.js';
 import { resolveModel } from '../../lib/bedrock/models.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
+import { getSlackAgentCredsAsync } from './multi-agent.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 const SHOW_CONTEXT = process.env.CCE_SHOW_CONTEXT_USAGE === '1';
@@ -211,7 +212,169 @@ export function buildSlackRouter(): Hono {
     return c.json(result.body, (result.status ?? 200) as 200);
   });
 
+  // ── Per-agent Slack routes ──────────────────────────────────────
+  // Each agent gets its own Slack app with separate bot token + signing
+  // secret. Routes mirror the main routes but use agent-specific credentials.
+
+  router.post('/:agentId/events', async (c) => {
+    const agentId = c.req.param('agentId');
+    const creds = await getSlackAgentCredsAsync(agentId);
+    if (!creds) {
+      logger.warn({ agentId }, 'no slack credentials for agent');
+      return c.json({ error: 'agent_not_configured' }, 404);
+    }
+
+    const rawBody = await c.req.text();
+    const signature = c.req.header('x-slack-signature');
+    const timestamp = c.req.header('x-slack-request-timestamp');
+
+    const sigKilled = await isKillSwitchActive('slack_signature_check_disabled');
+    if (sigKilled.active) {
+      logger.warn(
+        { agentId, reason: sigKilled.reason },
+        'slack_signature_check_disabled kill switch active; accepting unverified per-agent request',
+      );
+    } else {
+      const v = verifySlackSignature(rawBody, signature, timestamp, creds.signingSecret);
+      if (!v.ok) {
+        logger.warn({ agentId, reason: v.reason }, 'per-agent slack signature rejected');
+        return c.json({ error: 'unauthorized', reason: v.reason }, 401);
+      }
+    }
+
+    let payload: SlackInbound;
+    try {
+      payload = JSON.parse(rawBody) as SlackInbound;
+    } catch {
+      return c.json({ error: 'invalid_json' }, 400);
+    }
+
+    // URL verification handshake
+    if (payload.type === 'url_verification') {
+      return c.json({ challenge: (payload as { challenge: string }).challenge });
+    }
+
+    // Event callback
+    if (payload.type !== 'event_callback') return c.text('ok');
+    const callback = payload as SlackEventCallback;
+    const event = callback.event;
+    if (!event || event.bot_id || !event.text) return c.text('ok');
+
+    const eventId = callback.event_id ?? '';
+    if (eventId && !rememberEvent(`${agentId}:${eventId}`)) return c.text('ok');
+
+    logger.info(
+      {
+        agentId,
+        type: event.type,
+        channel: event.channel,
+        channelType: event.channel_type,
+        text: truncateForLog(event.text, 80),
+      },
+      'per-agent slack event received',
+    );
+
+    // Ack immediately, process async
+    void handlePerAgentSlackEvent(agentId, callback, creds.botToken);
+    return c.json({ ok: true });
+  });
+
   return router;
+}
+
+/**
+ * Process a Slack event for a per-agent Slack app. Mirrors handleSlackEvent
+ * but uses the agent-specific bot token for all API calls.
+ */
+async function handlePerAgentSlackEvent(
+  agentId: string,
+  callback: SlackEventCallback,
+  botToken: string,
+): Promise<void> {
+  const ev = callback.event;
+  const channel = ev.channel!;
+  const rawText = stripSlackMentions(ev.text ?? '');
+  const userSeg = ev.channel_type === 'im' || !ev.user ? '' : `:${ev.user}`;
+  const nativeChatId = `slack:${channel}${userSeg}${ev.thread_ts ? ':' + ev.thread_ts : ''}`;
+  const ownerAlias = resolveOwnerChatId('slack', ev.user);
+  let chatId = ownerAlias ?? nativeChatId;
+  if (!ownerAlias && ev.user) {
+    const canonical = await resolveCanonical('slack', ev.user);
+    if (canonical) chatId = `user:${canonical}`;
+  }
+
+  const userText = rawText;
+  const session = await getSession(agentId, chatId);
+  const history = session?.turns ?? [];
+  const modelOverride = session?.modelOverride;
+  const agent = await loadAgent(agentId);
+
+  // Post a placeholder we'll edit as the stream flows in
+  const placeholder = await postMessage(channel, '…', {
+    threadTs: ev.thread_ts,
+    persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
+    tokenOverride: botToken,
+  });
+  if (!placeholder.ok || !placeholder.ts) {
+    logger.error(
+      { channel, agentId, err: describeSenderError(placeholder.error) },
+      'per-agent slack placeholder send failed',
+    );
+    return;
+  }
+  const placeholderTs = placeholder.ts;
+
+  let lastEditAt = 0;
+  let lastSent = '';
+  const onChunk = (text: string): void => {
+    const now = Date.now();
+    if (now - lastEditAt < 1_400) return;
+    if (text === lastSent) return;
+    lastSent = text;
+    lastEditAt = now;
+    void updateMessage(channel, placeholderTs, text, botToken);
+  };
+
+  try {
+    const result = await runAgentTurn({
+      agentId,
+      chatId,
+      userText,
+      history,
+      modelOverride,
+      onChunk,
+      surface: 'slack',
+      ...(ev.user ? { userId: ev.user } : {}),
+    });
+
+    const modelSpec = resolveModel(result.modelId);
+    const contextPct = Math.round((result.inputTokens / modelSpec.contextWindow) * 100);
+    const contextInfo = SHOW_CONTEXT
+      ? ` · ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} ctx (${contextPct}%)`
+      : '';
+    const footer = SHOW_FOOTER
+      ? `\n\n_${result.modelId.split('.').pop()} · ${Math.round(result.latencyMs)}ms · $${result.costUsd.toFixed(4)}${contextInfo}_`
+      : SHOW_CONTEXT
+        ? `\n\n_ctx: ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} (${contextPct}%)_`
+        : '';
+    await updateMessage(channel, placeholderTs, result.text + footer, botToken);
+
+    const now = Math.floor(Date.now() / 1000);
+    const spec = resolveModel(result.modelId);
+    await appendTurns(agentId, chatId, [
+      { role: 'user', text: userText, ts: now },
+      { role: 'assistant', text: result.text, ts: now },
+    ], {
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      contextWindow: spec.contextWindow,
+      modelId: result.modelId,
+    });
+  } catch (err) {
+    const errMessage = err instanceof Error ? err.message : String(err);
+    logger.error({ channel, agentId, errMessage }, 'per-agent slack turn failed');
+    await updateMessage(channel, placeholderTs, `Something went wrong: ${errMessage.slice(0, 300)}`, botToken);
+  }
 }
 
 async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
