@@ -1,15 +1,28 @@
 const TOKEN_KEY = 'cce_dashboard_token';
 
+// Auto-login from ?token= URL param (strips it from the URL after saving)
+(function autoLogin() {
+  const params = new URLSearchParams(window.location.search);
+  const urlToken = params.get('token');
+  if (urlToken) {
+    localStorage.setItem(TOKEN_KEY, urlToken);
+    params.delete('token');
+    const clean = params.toString();
+    const newUrl = window.location.pathname + (clean ? `?${clean}` : '') + window.location.hash;
+    window.history.replaceState({}, '', newUrl);
+  }
+})();
+
 export function getToken(): string {
-  return sessionStorage.getItem(TOKEN_KEY) ?? '';
+  return localStorage.getItem(TOKEN_KEY) ?? '';
 }
 
 export function setToken(token: string): void {
-  sessionStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(TOKEN_KEY, token);
 }
 
 export function clearToken(): void {
-  sessionStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY);
 }
 
 async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
