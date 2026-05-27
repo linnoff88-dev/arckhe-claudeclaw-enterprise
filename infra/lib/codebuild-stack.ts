@@ -1,0 +1,139 @@
+/**
+ * CodeBuild project for image-only deploys.
+ *
+ * Triggered by GitHub webhook on push to main. Builds the Docker image,
+ * pushes to ECR, and rolls the Fargate service. No local Docker needed.
+ */
+
+import { Stack, CfnOutput } from 'aws-cdk-lib';
+import { Construct } from 'constructs';
+import {
+  Project,
+  Source,
+  BuildSpec,
+  LinuxBuildImage,
+  BuildEnvironmentVariableType,
+} from 'aws-cdk-lib/aws-codebuild';
+import {
+  Role,
+  ServicePrincipal,
+  PolicyStatement,
+  Effect,
+} from 'aws-cdk-lib/aws-iam';
+import { TAGS, RESOURCE_NAMES } from './constants.js';
+import type { BaseStackProps } from './interfaces.js';
+
+export interface CodeBuildStackProps extends BaseStackProps {
+  githubOwner: string;
+  githubRepo: string;
+  githubBranch?: string;
+}
+
+export class CodeBuildStack extends Stack {
+  constructor(scope: Construct, id: string, props: CodeBuildStackProps) {
+    super(scope, id, props);
+    Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
+
+    const branch = props.githubBranch ?? 'main';
+
+    const buildRole = new Role(this, 'CodeBuildRole', {
+      assumedBy: new ServicePrincipal('codebuild.amazonaws.com'),
+      description: 'CodeBuild role for ClaudeClaw image-only deploys',
+    });
+
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcrAuth',
+        effect: Effect.ALLOW,
+        actions: ['ecr:GetAuthorizationToken'],
+        resources: ['*'],
+      }),
+    );
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcrPush',
+        effect: Effect.ALLOW,
+        actions: [
+          'ecr:BatchCheckLayerAvailability',
+          'ecr:GetDownloadUrlForLayer',
+          'ecr:BatchGetImage',
+          'ecr:InitiateLayerUpload',
+          'ecr:UploadLayerPart',
+          'ecr:CompleteLayerUpload',
+          'ecr:PutImage',
+          'ecr:DescribeRepositories',
+        ],
+        resources: [
+          `arn:aws:ecr:${this.region}:${this.account}:repository/${RESOURCE_NAMES.ecrRepo}`,
+        ],
+      }),
+    );
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'EcsRoll',
+        effect: Effect.ALLOW,
+        actions: [
+          'ecs:UpdateService',
+          'ecs:DescribeServices',
+          'ecs:DescribeTasks',
+          'ecs:ListTasks',
+        ],
+        resources: [
+          `arn:aws:ecs:${this.region}:${this.account}:service/${RESOURCE_NAMES.ecsCluster}/${RESOURCE_NAMES.fargateService}`,
+          `arn:aws:ecs:${this.region}:${this.account}:task/${RESOURCE_NAMES.ecsCluster}/*`,
+        ],
+      }),
+    );
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'Logs',
+        effect: Effect.ALLOW,
+        actions: [
+          'logs:CreateLogGroup',
+          'logs:CreateLogStream',
+          'logs:PutLogEvents',
+        ],
+        resources: ['*'],
+      }),
+    );
+
+    const project = new Project(this, 'DeployProject', {
+      projectName: `${RESOURCE_NAMES.ecrRepo}-deploy`,
+      description: 'Build + push Docker image, roll Fargate service',
+      role: buildRole,
+      environment: {
+        buildImage: LinuxBuildImage.STANDARD_7_0,
+        privileged: true,
+      },
+      environmentVariables: {
+        AWS_ACCOUNT_ID: {
+          type: BuildEnvironmentVariableType.PLAINTEXT,
+          value: this.account,
+        },
+        AWS_DEFAULT_REGION: {
+          type: BuildEnvironmentVariableType.PLAINTEXT,
+          value: this.region,
+        },
+      },
+      source: Source.gitHub({
+        owner: props.githubOwner,
+        repo: props.githubRepo,
+        branchOrRef: branch,
+        webhookFilters: [],
+      }),
+      buildSpec: BuildSpec.fromSourceFilename('buildspec.yml'),
+    });
+
+    project.addToRolePolicy(
+      new PolicyStatement({
+        sid: 'CodeBuildReportGroup',
+        effect: Effect.ALLOW,
+        actions: ['codebuild:CreateReportGroup', 'codebuild:CreateReport', 'codebuild:BatchPutTestCases'],
+        resources: ['*'],
+      }),
+    );
+
+    new CfnOutput(this, 'ProjectName', { value: project.projectName });
+    new CfnOutput(this, 'ProjectArn', { value: project.projectArn });
+  }
+}

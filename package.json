@@ -20,6 +20,7 @@
     "setup": "tsx scripts/setup.ts",
     "status": "tsx scripts/status.ts",
     "deploy": "tsx scripts/deploy.ts",
+    "deploy:cloud": "aws codebuild start-build --project-name claudeclaw-orchestrator-deploy --region us-east-1",
     "deploy:rollback": "tsx scripts/rollback.ts",
     "restore:ddb": "tsx scripts/restore-ddb.ts",
     "mission": "tsx scripts/mission.ts",

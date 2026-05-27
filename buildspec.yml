@@ -1,0 +1,34 @@
+version: 0.2
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: us-east-1
+    ECR_REPO_NAME: claudeclaw-orchestrator
+    ECS_CLUSTER: claudeclaw-cluster
+    ECS_SERVICE: claudeclaw-service
+
+phases:
+  pre_build:
+    commands:
+      - echo "Logging in to ECR..."
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+      - COMMIT_SHA=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-12)
+      - IMAGE_URI=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPO_NAME
+
+  build:
+    commands:
+      - echo "Building Docker image..."
+      - docker build -t $ECR_REPO_NAME:$COMMIT_SHA .
+      - docker tag $ECR_REPO_NAME:$COMMIT_SHA $IMAGE_URI:$COMMIT_SHA
+      - docker tag $ECR_REPO_NAME:$COMMIT_SHA $IMAGE_URI:latest
+
+  post_build:
+    commands:
+      - echo "Pushing to ECR..."
+      - docker push $IMAGE_URI:$COMMIT_SHA
+      - docker push $IMAGE_URI:latest
+      - echo "Rolling Fargate service..."
+      - aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --force-new-deployment --region $AWS_DEFAULT_REGION
+      - echo "Waiting for service stability..."
+      - aws ecs wait services-stable --cluster $ECS_CLUSTER --services $ECS_SERVICE --region $AWS_DEFAULT_REGION
+      - echo "Deploy complete. Image $IMAGE_URI:$COMMIT_SHA"

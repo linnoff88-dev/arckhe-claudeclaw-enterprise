@@ -13,6 +13,7 @@ import { SecurityStack } from '../lib/security-stack.js';
 import { BackupStack } from '../lib/backup-stack.js';
 import { ChaosStack } from '../lib/chaos-stack.js';
 import { ExtensionsStack } from '../lib/extensions-stack.js';
+import { CodeBuildStack } from '../lib/codebuild-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -174,5 +175,19 @@ void security;
 void backup;
 void chaos;
 void extensions;
+
+// CodeBuild: image-only deploys triggered by GitHub push.
+// Gated on CCE_CODEBUILD_ENABLED=1 so the project only materializes
+// when explicitly opted in.
+if (process.env.CCE_CODEBUILD_ENABLED === '1') {
+  const codebuild = new CodeBuildStack(app, `${stackPrefix}-CodeBuild`, {
+    ...baseProps,
+    githubOwner: process.env.CCE_GITHUB_OWNER ?? 'earlyaidopters',
+    githubRepo: process.env.CCE_GITHUB_REPO ?? 'claudeclaw-enterprise',
+    githubBranch: process.env.CCE_GITHUB_BRANCH ?? 'main',
+  });
+  codebuild.addDependency(iam);
+  void codebuild;
+}
 
 app.synth();
