@@ -48,6 +48,7 @@ const HELP_TEXT = [
   '/endroom — leave war room and return to normal chat',
   '/agents — list available agents',
   '/agent <id> [message] — talk to a specific agent',
+  '/dashboard — get the dashboard URL',
   '/status — show env, model, history length',
   '/help — show this list',
 ].join('\n');
@@ -167,6 +168,14 @@ export async function runCommand(
       if (room?.status === 'active') await endMeeting(session.activeWarroomId);
       await setWarroomMode(agentId, chatId, null);
       return { reply: `Left war room${room ? `: ${room.title}` : ''}. Back to normal chat.` };
+    }
+
+    case 'dashboard': {
+      const host = process.env.CCE_DASHBOARD_URL ?? process.env.CCE_TUNNEL_DOMAIN;
+      if (host) {
+        return { reply: `Dashboard: https://${host}/dashboard` };
+      }
+      return { reply: 'Dashboard is available at /dashboard on the ALB. Set CCE_DASHBOARD_URL or CCE_TUNNEL_DOMAIN to get a direct link.' };
     }
 
     case 'agents':

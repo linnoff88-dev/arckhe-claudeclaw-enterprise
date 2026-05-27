@@ -97,6 +97,10 @@ const envSchema = z.object({
   TABLE_IDENTITIES: z.string().optional(),
   TABLE_AGENTS: z.string().optional(),
 
+  // ── Dashboard access ───────────────────────────────────────────
+  CCE_DASHBOARD_URL: z.string().optional(),
+  CCE_TUNNEL_DOMAIN: z.string().optional(),
+
   // ── Cross-surface identity resolution (C4) ──────────────────────
   // Set to "1" to bypass the identities table lookup and use the
   // legacy v3 chatId shape (per-surface namespacing). Rollback knob
