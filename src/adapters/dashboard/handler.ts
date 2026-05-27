@@ -294,9 +294,28 @@ export function buildDashboardRouter(): Hono {
   });
 
   router.get('/agents/:id/detail', async (c) => {
-    const agent = await getAgent(c.req.param('id'));
-    if (!agent) return c.json({ error: 'not_found' }, 404);
-    return c.json({ agent: redactAgent(agent) });
+    const agentId = c.req.param('id');
+    const dbAgent = await getAgent(agentId);
+    if (dbAgent) return c.json({ agent: redactAgent(dbAgent) });
+    // Fall back to built-in agents (main, ops, research)
+    const config = await loadAgent(agentId);
+    if (config.agentId === agentId) {
+      return c.json({
+        agent: {
+          agentId,
+          displayName: config.displayName,
+          description: '',
+          model: config.model ?? '',
+          status: 'active',
+          telegramConnected: false,
+          slackConnected: false,
+          createdAt: '',
+          updatedAt: '',
+          createdBy: 'builtin',
+        },
+      });
+    }
+    return c.json({ error: 'not_found' }, 404);
   });
 
   router.patch('/agents/:id', async (c) => {
