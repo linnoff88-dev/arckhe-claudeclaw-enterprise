@@ -5,7 +5,7 @@
 # Install dependencies in a layer separate from source so changes to
 # code don't bust the dependency cache.
 # ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS deps
+FROM public.ecr.aws/docker/library/node:20-alpine AS deps
 WORKDIR /app
 
 # Copy only manifest files first
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.npm \
 # Stage 2 · build
 # Install full deps (including TypeScript), compile src/ to dist/.
 # ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS build
+FROM public.ecr.aws/docker/library/node:20-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
@@ -42,7 +42,7 @@ RUN cp -r src/adapters/dashboard/public dist/adapters/dashboard/public
 # Minimal image: alpine base, non-root user, just the production deps
 # and the compiled JS. Health check probes /health.
 # ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS runtime
+FROM public.ecr.aws/docker/library/node:20-alpine AS runtime
 
 # Run as a non-root user. The node base image ships a `node` UID 1000.
 USER node
