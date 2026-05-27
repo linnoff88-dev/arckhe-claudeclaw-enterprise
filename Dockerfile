@@ -19,7 +19,21 @@ RUN --mount=type=cache,target=/root/.npm \
     npm install --omit=dev --ignore-scripts --no-audit --no-fund
 
 # ─────────────────────────────────────────────────────────────────────
-# Stage 2 · build
+# Stage 2a · web
+# Build the Preact + Vite + Tailwind dashboard SPA.
+# ─────────────────────────────────────────────────────────────────────
+FROM public.ecr.aws/docker/library/node:20-alpine AS web
+WORKDIR /app/web
+
+COPY web/package.json web/package-lock.json* ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm install --ignore-scripts --no-audit --no-fund
+
+COPY web/ ./
+RUN npx vite build
+
+# ─────────────────────────────────────────────────────────────────────
+# Stage 2b · build
 # Install full deps (including TypeScript), compile src/ to dist/.
 # ─────────────────────────────────────────────────────────────────────
 FROM public.ecr.aws/docker/library/node:20-alpine AS build
@@ -36,6 +50,8 @@ RUN npx tsc -p tsconfig.build.json
 # TypeScript doesn't emit non-TS files. Copy the static SPA assets next
 # to the compiled dashboard/spa.js so the runtime fs.readFile finds them.
 RUN cp -r src/adapters/dashboard/public dist/adapters/dashboard/public
+# Copy the Vite-built Preact dashboard from the web stage.
+COPY --from=web /app/dist/web dist/web
 
 # ─────────────────────────────────────────────────────────────────────
 # Stage 3 · runtime
