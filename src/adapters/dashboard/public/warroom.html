@@ -140,7 +140,7 @@
   <script type="module">
     const TOKEN = localStorage.getItem('cce_token') || prompt('Dashboard token:');
     if (TOKEN) localStorage.setItem('cce_token', TOKEN);
-    const API = '/api/warroom';
+    const API = '/warroom';
     const H = () => ({ 'Authorization': `Bearer ${TOKEN}`, 'Content-Type': 'application/json' });
 
     let rooms = [], activeRoom = null, turns = [], evtSource = null;

@@ -52,7 +52,7 @@ export function buildApp(env: Env): Hono {
   // v5.6 routes mounted before /api catch-all so specific paths match first
   app.route('/api/panic', buildPanicRouter());
   app.route('/api/dlp', buildDlpRouter());
-  app.route('/api/warroom', buildWarroomRouter());
+  app.route('/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
   // D5: public status page. Mounted before /health so the route order
