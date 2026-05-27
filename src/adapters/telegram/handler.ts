@@ -33,6 +33,8 @@ import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
 import { loadAgent } from '../../lib/config/agent-loader.js';
 import { resolveModel } from '../../lib/bedrock/models.js';
+import { publishTurn } from '../../lib/warroom/publisher.js';
+import { getMeeting } from '../../lib/warroom/meetings-repo.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
 
@@ -143,6 +145,21 @@ async function handleMessage(
       }
       if (cmd.reply) {
         await sendMessage(botAgentId, replyChatId, cmd.reply, { replyToMessageId: replyTo });
+      }
+      return;
+    }
+  }
+
+  // War room mode: if active, route message as a war room turn
+  const wrCheck = await getSession('main', chatId);
+  if (wrCheck?.activeWarroomId && !attachment) {
+    const room = await getMeeting(wrCheck.activeWarroomId).catch(() => null);
+    if (room?.status === 'active') {
+      try {
+        const turn = await publishTurn(room.meetingId, userId ?? chatId, 'user', rawText);
+        await sendMessage(botAgentId, replyChatId, `[${room.title} #${turn.seq}] ${rawText}`, { replyToMessageId: replyTo });
+      } catch (err) {
+        await sendMessage(botAgentId, replyChatId, `War room error: ${err instanceof Error ? err.message : String(err)}`, { replyToMessageId: replyTo });
       }
       return;
     }

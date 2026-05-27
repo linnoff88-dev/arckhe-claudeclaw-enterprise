@@ -42,6 +42,7 @@ export interface Session {
   lastOutputTokens?: number;
   contextWindow?: number;
   lastModelId?: string;
+  activeWarroomId?: string;
 }
 
 function pk(agentId: string): string {
@@ -72,6 +73,7 @@ export async function getSession(
     lastOutputTokens: out.Item.lastOutputTokens as number | undefined,
     contextWindow: out.Item.contextWindow as number | undefined,
     lastModelId: out.Item.lastModelId as string | undefined,
+    activeWarroomId: out.Item.activeWarroomId as string | undefined,
   };
 }
 
@@ -149,6 +151,33 @@ export async function setModelOverride(
         TableName: TABLE,
         Key: { PK: pk(agentId), SK: sk(chatId) },
         UpdateExpression: 'REMOVE modelOverride SET updatedAt = :u',
+        ExpressionAttributeValues: { ':u': now },
+      }),
+    );
+  }
+}
+
+export async function setWarroomMode(
+  agentId: string,
+  chatId: string,
+  meetingId: string | null,
+): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  if (meetingId) {
+    await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: pk(agentId), SK: sk(chatId) },
+        UpdateExpression: 'SET activeWarroomId = :w, updatedAt = :u',
+        ExpressionAttributeValues: { ':w': meetingId, ':u': now },
+      }),
+    );
+  } else {
+    await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: pk(agentId), SK: sk(chatId) },
+        UpdateExpression: 'REMOVE activeWarroomId SET updatedAt = :u',
         ExpressionAttributeValues: { ':u': now },
       }),
     );
