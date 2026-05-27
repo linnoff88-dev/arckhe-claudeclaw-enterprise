@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
 import {
   createMeeting,
   getMeeting,
@@ -8,6 +9,7 @@ import {
   listMyMeetings,
 } from '../../lib/warroom/meetings-repo.js';
 import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
+import { getChannel } from '../../lib/warroom/events.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 
@@ -75,6 +77,15 @@ export function buildWarroomRouter(): Hono {
       body.content,
     );
 
+    const channel = getChannel(meetingId);
+    channel.emit({
+      type: 'turn_start',
+      turnId: String(turn.seq),
+      speaker: turn.speaker,
+      content: turn.content,
+      ts: turn.ts,
+    });
+
     void writeAudit({
       action: 'warroom_turn',
       detail: { meetingId, seq: turn.seq, speaker: turn.speaker },
@@ -82,6 +93,46 @@ export function buildWarroomRouter(): Hono {
     });
 
     return c.json(turn);
+  });
+
+  router.get('/:id/stream', async (c) => {
+    const meetingId = c.req.param('id');
+    const meeting = await getMeeting(meetingId);
+    if (!meeting) return c.json({ error: 'not found' }, 404);
+
+    const sinceSeq = Number(c.req.query('sinceSeq') ?? '0');
+    const channel = getChannel(meetingId);
+
+    return streamSSE(c, async (stream) => {
+      const replay = channel.since(sinceSeq);
+      for (const entry of replay) {
+        await stream.writeSSE({ data: JSON.stringify(entry.event), id: String(entry.seq) });
+      }
+
+      const unsub = channel.subscribe(async (entry) => {
+        try {
+          await stream.writeSSE({ data: JSON.stringify(entry.event), id: String(entry.seq) });
+        } catch {
+          unsub();
+        }
+      });
+
+      const pingInterval = setInterval(async () => {
+        try {
+          await stream.writeSSE({ data: JSON.stringify({ type: 'ping' }), id: String(channel.latestSeq) });
+        } catch {
+          clearInterval(pingInterval);
+          unsub();
+        }
+      }, 15_000);
+
+      stream.onAbort(() => {
+        clearInterval(pingInterval);
+        unsub();
+      });
+
+      await new Promise(() => {});
+    });
   });
 
   router.post('/:id/participants', async (c) => {
@@ -106,6 +157,8 @@ export function buildWarroomRouter(): Hono {
   router.post('/:id/end', async (c) => {
     const meetingId = c.req.param('id');
     await endMeeting(meetingId);
+    const channel = getChannel(meetingId);
+    channel.emit({ type: 'meeting_ended', meetingId });
     return c.json({ status: 'ended' });
   });
 
