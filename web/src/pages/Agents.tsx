@@ -11,6 +11,7 @@ import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
+import { formatModelName } from '../lib/format';
 
 interface AgentSummary {
   id: string;
@@ -143,6 +144,15 @@ const DEFAULT_GRADIENT = 'from-gray-500 to-gray-600';
 function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [health, setHealth] = useState<{ status: string; lastMessageAt?: string } | null>(null);
+
+  useEffect(() => {
+    if (agent.status === 'active') {
+      api.get<{ status: string; lastMessageAt?: string }>(`/agents/${agent.id}/health`)
+        .then(setHealth)
+        .catch(() => {});
+    }
+  }, [agent.id, agent.status]);
   const gradient = AGENT_GRADIENTS[agent.id] ?? DEFAULT_GRADIENT;
   const icon = AGENT_ICONS[agent.id] ?? DEFAULT_ICON;
 
@@ -186,7 +196,10 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
                   <h3 class="font-semibold text-primary group-hover:text-claw-500 transition-colors truncate">
                     {agent.displayName}
                   </h3>
-                  <StatusDot status={agent.status === 'active' ? 'active' : 'inactive'} />
+                  <StatusDot
+                    status={agent.status !== 'active' ? 'inactive' : (health?.status as 'healthy' | 'idle' | 'degraded' | 'error') ?? 'active'}
+                    label={health?.status === 'idle' ? 'No recent activity' : undefined}
+                  />
                 </div>
                 <p class="text-overline text-muted font-mono">{agent.id}</p>
               </div>
@@ -198,7 +211,7 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
 
             <div class="flex items-center gap-2 flex-wrap mb-4">
               {agent.model && (
-                <Badge>{agent.model.split('.').pop()?.replace(/-/g, ' ') ?? agent.model}</Badge>
+                <Badge>{formatModelName(agent.model)}</Badge>
               )}
               {agent.telegramConnected && <Badge variant="info">Telegram</Badge>}
               {agent.slackConnected && <Badge variant="info">Slack</Badge>}

@@ -90,42 +90,45 @@ export function Vectors() {
         </div>
       </div>
 
-      <div class="bg-surface border border-border rounded-xl overflow-hidden">
-        <table class="w-full text-left">
-          <thead>
-            <tr class="border-b border-border bg-surface-elevated">
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Title</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Source</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Chunks</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Created</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold"></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border">
-            {loading
-              ? Array.from({ length: 3 }).map((_, i) => <SkeletonTableRow key={i} cols={5} />)
-              : docs.map((d) => (
-                  <tr key={d.docId} class="hover:bg-surface-hover transition-colors">
-                    <td class="px-4 py-3 text-body-sm font-medium text-primary">{d.docTitle ?? d.docId}</td>
-                    <td class="px-4 py-3 text-body-sm text-secondary">{d.source ?? '--'}</td>
-                    <td class="px-4 py-3 text-body-sm text-secondary font-mono">{d.chunkCount ?? '--'}</td>
-                    <td class="px-4 py-3 text-body-sm text-secondary">{d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '--'}</td>
-                    <td class="px-4 py-3">
-                      <button
-                        onClick={() => setDeleteTarget(d)}
-                        class="text-caption text-danger hover:underline"
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-          </tbody>
-        </table>
-        {!loading && docs.length === 0 && (
-          <EmptyState icon={<EmptyBook />} title="No documents" description="Upload documents to enable RAG retrieval for your agents." />
-        )}
-      </div>
+      {!loading && docs.length === 0 ? (
+        <div class="bg-surface border border-border rounded-xl p-8 border-dashed">
+          <EmptyState icon={<EmptyBook />} title="No documents" description="Upload .txt, .md, or .html files to enable RAG retrieval for your agents. Drag and drop or use the Upload button above." />
+        </div>
+      ) : (
+        <div class="bg-surface border border-border rounded-xl overflow-hidden">
+          <table class="w-full text-left">
+            <thead>
+              <tr class="border-b border-border bg-surface-elevated">
+                <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Title</th>
+                <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Source</th>
+                <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Chunks</th>
+                <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Created</th>
+                <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold"></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border">
+              {loading
+                ? Array.from({ length: 3 }).map((_, i) => <SkeletonTableRow key={i} cols={5} />)
+                : docs.map((d) => (
+                    <tr key={d.docId} class="hover:bg-surface-hover transition-colors">
+                      <td class="px-4 py-3 text-body-sm font-medium text-primary">{d.docTitle ?? d.docId}</td>
+                      <td class="px-4 py-3 text-body-sm text-secondary">{d.source ?? '--'}</td>
+                      <td class="px-4 py-3 text-body-sm text-secondary font-mono">{d.chunkCount ?? '--'}</td>
+                      <td class="px-4 py-3 text-body-sm text-secondary">{d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '--'}</td>
+                      <td class="px-4 py-3">
+                        <button
+                          onClick={() => setDeleteTarget(d)}
+                          class="text-caption text-danger hover:underline"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <ConfirmDialog
         open={!!deleteTarget}

@@ -5,9 +5,20 @@ import {
   releasePanic,
   forceReleasePanic,
 } from '../../lib/state/panic-state-repo.js';
+import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+
+let _panicPrincipal: TokenPrincipal | null = null;
 
 export function buildPanicRouter(): Hono {
   const router = new Hono();
+
+  router.use('*', async (c, next) => {
+    const raw = extractBearerToken(c.req.header('authorization'));
+    const principal = await authenticateDashboardToken(raw);
+    if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    _panicPrincipal = principal;
+    await next();
+  });
 
   router.get('/', async (c) => {
     const state = await getCurrentPanicState();

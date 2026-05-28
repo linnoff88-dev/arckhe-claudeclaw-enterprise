@@ -2,12 +2,14 @@ import { useLocation } from 'wouter-preact';
 import { clearToken } from '../lib/api';
 import { themePreference, setTheme, resolvedTheme } from '../lib/theme';
 import { toggleMobileMenu } from './Sidebar';
+import { NotificationBell } from './NotificationBell';
 
 const BREADCRUMB_LABELS: Record<string, string> = {
   '/': 'Overview',
   '/agents': 'Agents',
   '/chat': 'Chat',
   '/sessions': 'Sessions',
+  '/settings': 'Settings',
   '/usage': 'Usage',
   '/audit': 'Audit Log',
   '/kill-switches': 'Kill Switches',
@@ -69,6 +71,8 @@ export function Header() {
       </nav>
 
       <div class="flex-1" />
+
+      <NotificationBell />
 
       <button
         onClick={cycleTheme}

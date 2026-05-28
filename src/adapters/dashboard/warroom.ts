@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { timingSafeEqual } from 'node:crypto';
 import {
   createMeeting,
   getMeeting,
@@ -12,21 +11,18 @@ import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
 import { getChannel } from '../../lib/warroom/events.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
+import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+
+let _warroomPrincipal: TokenPrincipal | null = null;
 
 export function buildWarroomRouter(): Hono {
   const router = new Hono();
 
   router.use('*', async (c, next) => {
-    const token = process.env.DASHBOARD_TOKEN;
-    if (token && token !== 'REPLACE_ME') {
-      const bearer = c.req.header('authorization')?.replace('Bearer ', '');
-      const qToken = c.req.query('token');
-      const provided = bearer || qToken || '';
-      if (!provided || provided.length !== token.length) return c.json({ error: 'unauthorized' }, 401);
-      try {
-        if (!timingSafeEqual(Buffer.from(provided), Buffer.from(token))) return c.json({ error: 'unauthorized' }, 401);
-      } catch { return c.json({ error: 'unauthorized' }, 401); }
-    }
+    const raw = extractBearerToken(c.req.header('authorization'), c.req.query('token'));
+    const principal = await authenticateDashboardToken(raw);
+    if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    _warroomPrincipal = principal;
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
     await next();

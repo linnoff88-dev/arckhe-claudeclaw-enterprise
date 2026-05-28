@@ -3,8 +3,9 @@ import { Link } from 'wouter-preact';
 import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { StatusDot } from '../components/StatusDot';
-import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
+import { Sparkline } from '../components/Sparkline';
+import { formatSessionId, formatRelativeTime } from '../lib/format';
 
 interface AgentSummary {
   id: string;
@@ -17,6 +18,8 @@ interface Session {
   agentId: string;
   chatId: string;
   updatedAt: number;
+  surface?: string | null;
+  firstMessage?: string | null;
 }
 
 interface KillSwitch {
@@ -25,11 +28,18 @@ interface KillSwitch {
   reason?: string;
 }
 
+interface DailyData {
+  date: string;
+  costUsd: number;
+  calls: number;
+}
+
 export function Overview() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [killSwitches, setKillSwitches] = useState<KillSwitch[]>([]);
   const [costToday, setCostToday] = useState<number | null>(null);
+  const [dailyData, setDailyData] = useState<DailyData[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -39,27 +49,32 @@ export function Overview() {
       api.get<{ sessions: Session[] }>('/sessions', ac.signal),
       api.get<{ switches: KillSwitch[] }>('/kill-switches', ac.signal),
       api.get<{ costUsd: number }>('/cost-today', ac.signal),
-    ]).then(([a, s, k, c]) => {
+      api.get<{ days: DailyData[] }>('/usage/daily?agentId=all&days=7', ac.signal),
+    ]).then(([a, s, k, c, d]) => {
       setAgents(a.agents);
       setSessions(s.sessions);
       setKillSwitches(k.switches);
       setCostToday(c.costUsd);
+      setDailyData(d.days ?? []);
     }).catch(() => {}).finally(() => setLoading(false));
     return () => ac.abort();
   }, []);
 
   const activeAgents = agents.filter((a) => a.status === 'active').length;
   const trippedSwitches = killSwitches.filter((k) => k.active).length;
-  const todaySessions = sessions.filter((s) => {
-    const d = new Date(s.updatedAt * 1000);
-    const today = new Date();
-    return d.toDateString() === today.toDateString();
-  }).length;
+  const now = Math.floor(Date.now() / 1000);
+  const todaySessions = sessions.filter((s) => now - s.updatedAt < 86400).length;
+
+  const spendValues = dailyData.map((d) => d.costUsd);
+  const yesterday = dailyData.length >= 2 ? dailyData[dailyData.length - 2].costUsd : 0;
+  const today = costToday ?? 0;
+  const delta = yesterday > 0 ? ((today - yesterday) / yesterday) * 100 : 0;
+  const deltaStr = delta > 0 ? `+${delta.toFixed(0)}%` : delta < 0 ? `${delta.toFixed(0)}%` : '';
 
   const stats = [
-    { label: "Today's Spend", value: costToday !== null ? `$${costToday.toFixed(2)}` : '--', color: 'text-primary' },
+    { label: "Today's Spend", value: costToday !== null ? `$${costToday.toFixed(2)}` : '--', color: 'text-primary', extra: deltaStr },
     { label: 'Active Agents', value: String(activeAgents), color: 'text-success' },
-    { label: 'Sessions (24h)', value: String(todaySessions), color: 'text-primary' },
+    { label: 'Sessions (24h)', value: todaySessions > 0 ? String(todaySessions) : (today > 0 ? '0 (via API)' : '0'), color: 'text-primary' },
     { label: 'Kill Switches', value: trippedSwitches > 0 ? `${trippedSwitches} tripped` : 'All clear', color: trippedSwitches > 0 ? 'text-danger' : 'text-success' },
   ];
 
@@ -78,10 +93,20 @@ export function Overview() {
                 <Skeleton height="28px" width="40%" />
               </div>
             ))
-          : stats.map((s) => (
+          : stats.map((s, idx) => (
               <div key={s.label} class="bg-surface border border-border rounded-xl p-5 hover:border-border-strong transition-colors">
                 <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
-                <p class={`text-display-sm font-bold ${s.color}`}>{s.value}</p>
+                <div class="flex items-end gap-2">
+                  <p class={`text-display-sm font-bold ${s.color}`}>{s.value}</p>
+                  {s.extra && (
+                    <span class={`text-xs font-medium mb-1 ${delta >= 0 ? 'text-danger' : 'text-success'}`}>{s.extra}</span>
+                  )}
+                </div>
+                {idx === 0 && spendValues.length > 1 && (
+                  <div class="mt-2">
+                    <Sparkline data={spendValues} color="var(--color-accent)" />
+                  </div>
+                )}
               </div>
             ))}
       </div>
@@ -97,7 +122,7 @@ export function Overview() {
           <Button variant="secondary" size="sm">Open War Room</Button>
         </Link>
         <Link href="/audit">
-          <Button variant="ghost" size="sm">View Audit Log</Button>
+          <Button variant="secondary" size="sm">View Audit Log</Button>
         </Link>
       </div>
 
@@ -150,11 +175,13 @@ export function Overview() {
                   <div key={`${s.agentId}-${s.chatId}`} class="px-5 py-3 hover:bg-surface-hover transition-colors">
                     <div class="flex items-center justify-between">
                       <div class="min-w-0">
-                        <p class="text-body-sm font-medium text-primary truncate">{s.chatId}</p>
+                        <p class="text-body-sm font-medium text-primary truncate" title={s.chatId}>
+                          {s.firstMessage ? s.firstMessage.slice(0, 60) + (s.firstMessage.length > 60 ? '...' : '') : formatSessionId(s.chatId, s.surface)}
+                        </p>
                         <p class="text-overline text-muted">{s.agentId}</p>
                       </div>
                       <span class="text-caption text-muted shrink-0">
-                        {s.updatedAt ? new Date(s.updatedAt * 1000).toLocaleString() : '--'}
+                        {s.updatedAt ? formatRelativeTime(s.updatedAt) : '--'}
                       </span>
                     </div>
                   </div>

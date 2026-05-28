@@ -91,15 +91,17 @@ export function ScheduledTasks() {
                       <p class="text-body-sm font-medium text-primary">{t.taskId}</p>
                       {t.prompt && <p class="text-caption text-muted truncate max-w-[200px]">{t.prompt}</p>}
                     </td>
-                    <td class="px-4 py-3 text-body-sm text-secondary font-mono">{t.schedule ?? '--'}</td>
+                    <td class="px-4 py-3 text-body-sm text-secondary font-mono">{t.schedule ?? 'One-time'}</td>
                     <td class="px-4 py-3">
                       <Badge variant={t.status === 'active' ? 'success' : t.status === 'cancelled' ? 'danger' : 'default'}>
                         {t.status ?? 'unknown'}
                       </Badge>
                     </td>
-                    <td class="px-4 py-3 text-body-sm text-secondary">{t.nextRun ? new Date(t.nextRun).toLocaleString() : '--'}</td>
+                    <td class="px-4 py-3 text-body-sm text-secondary">
+                      {t.nextRun ? new Date(t.nextRun).toLocaleString() : t.status === 'done' ? 'Completed' : t.status === 'cancelled' ? 'Cancelled' : '--'}
+                    </td>
                     <td class="px-4 py-3">
-                      {t.status !== 'cancelled' && (
+                      {t.status !== 'cancelled' && t.status !== 'done' && (
                         <button onClick={() => setCancelTarget(t)} class="text-caption text-danger hover:underline">
                           Cancel
                         </button>

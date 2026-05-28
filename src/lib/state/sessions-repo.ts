@@ -43,6 +43,11 @@ export interface Session {
   contextWindow?: number;
   lastModelId?: string;
   activeWarroomId?: string;
+  messageCount?: number;
+  firstMessage?: string;
+  createdAt?: number;
+  surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
+  userId?: string;
 }
 
 function pk(agentId: string): string {
@@ -74,6 +79,11 @@ export async function getSession(
     contextWindow: out.Item.contextWindow as number | undefined,
     lastModelId: out.Item.lastModelId as string | undefined,
     activeWarroomId: out.Item.activeWarroomId as string | undefined,
+    messageCount: out.Item.messageCount as number | undefined,
+    firstMessage: out.Item.firstMessage as string | undefined,
+    createdAt: out.Item.createdAt as number | undefined,
+    surface: out.Item.surface as Session['surface'],
+    userId: out.Item.userId as string | undefined,
   };
 }
 
@@ -82,6 +92,11 @@ export interface ContextUsage {
   outputTokens: number;
   contextWindow: number;
   modelId: string;
+}
+
+export interface SessionEnrichment {
+  surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
+  userId?: string;
 }
 
 /**
@@ -93,16 +108,19 @@ export async function appendTurns(
   chatId: string,
   newTurns: Turn[],
   usage?: ContextUsage,
+  enrichment?: SessionEnrichment,
 ): Promise<void> {
   const existing = await getSession(agentId, chatId);
   const combined = [...(existing?.turns ?? []), ...newTurns];
   const merged = combined.slice(-MAX_TURNS);
-  // Anything older than the kept window is evicted; hand it to memory ingest.
   const evicted = combined.slice(0, Math.max(0, combined.length - MAX_TURNS));
   if (evicted.length >= 2) {
     void ingestEvictedTurns({ agentId, chatId, evicted });
   }
   const now = Math.floor(Date.now() / 1000);
+  const existingCount = existing?.messageCount ?? 0;
+  const userTurns = newTurns.filter((t) => t.role === 'user');
+  const firstUserText = userTurns[0]?.text;
   await ddb().send(
     new PutCommand({
       TableName: TABLE,
@@ -117,6 +135,15 @@ export async function appendTurns(
           contextWindow: usage.contextWindow,
           lastModelId: usage.modelId,
         } : {}),
+        messageCount: existingCount + userTurns.length,
+        ...(existing?.firstMessage
+          ? { firstMessage: existing.firstMessage }
+          : firstUserText
+            ? { firstMessage: firstUserText.slice(0, 120) }
+            : {}),
+        createdAt: existing?.createdAt ?? now,
+        ...(enrichment?.surface ? { surface: enrichment.surface } : existing?.surface ? { surface: existing.surface } : {}),
+        ...(enrichment?.userId ? { userId: enrichment.userId } : existing?.userId ? { userId: existing.userId } : {}),
         updatedAt: now,
         ttl: now + TTL_SECONDS,
       },

@@ -93,8 +93,6 @@ export function Missions() {
             </div>
           ))}
         </div>
-      ) : missions.length === 0 ? (
-        <EmptyState icon={<EmptyTarget />} title="No missions" description="Missions will appear when agents create tasks." />
       ) : (
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {COLUMNS.map((col) => {
@@ -130,7 +128,11 @@ export function Missions() {
                   </div>
                 ))}
                 {items.length === 0 && (
-                  <p class="text-caption text-muted text-center py-4">No missions</p>
+                  <div class="border border-dashed border-border rounded-lg p-4 text-center">
+                    <p class="text-caption text-muted">
+                      {missions.length === 0 ? 'Agents break complex tasks into trackable missions with priorities and status.' : 'No missions'}
+                    </p>
+                  </div>
                 )}
               </div>
             );

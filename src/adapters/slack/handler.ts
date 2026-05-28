@@ -369,7 +369,7 @@ async function handlePerAgentSlackEvent(
       outputTokens: result.outputTokens,
       contextWindow: spec.contextWindow,
       modelId: result.modelId,
-    });
+    }, { surface: 'slack', userId: ev.user });
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
     logger.error({ channel, agentId, errMessage }, 'per-agent slack turn failed');
@@ -495,7 +495,7 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       outputTokens: result.outputTokens,
       contextWindow: spec.contextWindow,
       modelId: result.modelId,
-    });
+    }, { surface: 'slack', userId });
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
     logger.error({ channel, agentId: targetAgentId, errMessage }, 'agent turn failed');

@@ -194,3 +194,44 @@ export function invalidateKillSwitchCache(name?: KillSwitchName): void {
   if (name) cache.delete(name);
   else cache.clear();
 }
+
+export interface KillSwitchMeta {
+  description: string;
+  category: 'Cost Controls' | 'Safety & Guardrails' | 'Integrations' | 'Agent Behavior' | 'System';
+}
+
+export const KILL_SWITCH_META: Record<KillSwitchName, KillSwitchMeta> = {
+  bedrock_global: { description: 'Block all Bedrock API calls. Complete AI shutdown.', category: 'Cost Controls' },
+  cost_cap_per_day: { description: 'Block Bedrock when daily spend exceeds the configured cap.', category: 'Cost Controls' },
+  tool_use: { description: 'Block all tool dispatch. Model can still chat but cannot execute tools.', category: 'Safety & Guardrails' },
+  tool_dispatch_disabled: { description: 'Granular alias for tool_use. Blocks tool execution.', category: 'Safety & Guardrails' },
+  guardrail_disabled: { description: 'Bypass Bedrock guardrail attachment on requests.', category: 'Safety & Guardrails' },
+  exfil_guard_disabled: { description: 'Bypass DLP exfiltration scanning on outbound content.', category: 'Safety & Guardrails' },
+  exfil_custom_patterns_disabled: { description: 'Ignore customer-supplied DLP regex patterns.', category: 'Safety & Guardrails' },
+  pii_redaction_enabled: { description: 'Enable PII redaction on audit log detail fields.', category: 'Safety & Guardrails' },
+  memory_writes: { description: 'Block add_memory and memory ingest operations.', category: 'Agent Behavior' },
+  memory_ingest_disabled: { description: 'Skip Haiku memory ingest on session turn eviction.', category: 'Agent Behavior' },
+  memory_consolidation_disabled: { description: 'Skip nightly memory consolidation job.', category: 'Agent Behavior' },
+  memory_context_v2_disabled: { description: 'Fall back to v4 memory context retrieval path.', category: 'Agent Behavior' },
+  hooks_disabled: { description: 'Skip all hook dispatch for agent events.', category: 'Agent Behavior' },
+  skills_disabled: { description: 'Skip all skill invocations during agent turns.', category: 'Agent Behavior' },
+  telegram_posting: { description: 'Block outbound Telegram message sends.', category: 'Integrations' },
+  slack_posting: { description: 'Block outbound Slack message sends.', category: 'Integrations' },
+  slack_signature_check_disabled: { description: 'Skip HMAC verification on Slack webhooks. Break-glass only.', category: 'Integrations' },
+  media_upload_disabled: { description: 'Refuse Telegram media downloads and processing.', category: 'Integrations' },
+  image_gen_disabled: { description: 'Disable image generation add-on.', category: 'Integrations' },
+  tts_disabled: { description: 'Disable text-to-speech add-on.', category: 'Integrations' },
+  email_send_disabled: { description: 'Disable email send add-on.', category: 'Integrations' },
+  web_search_disabled: { description: 'Disable web search add-on.', category: 'Integrations' },
+  document_gen_disabled: { description: 'Disable document generation add-on.', category: 'Integrations' },
+  warroom_disabled: { description: 'Reject all War Room API calls and meetings.', category: 'Integrations' },
+  warroom_router_disabled: { description: 'Skip Haiku intent routing in War Room conversations.', category: 'Integrations' },
+  warroom_intervention_disabled: { description: 'Disable intervention gate in War Room.', category: 'Integrations' },
+  audit_log_disabled: { description: 'Drop audit log writes to DDB and S3. Logged to stdout only.', category: 'System' },
+  dashboard_read_disabled: { description: 'Return 503 from all GET /api/* dashboard endpoints.', category: 'System' },
+  extension_deployer_disabled: { description: 'Reject all extension deployments.', category: 'System' },
+  chaos_bedrock_throttle_opus: { description: 'Inject synthetic throttle on Opus model calls.', category: 'System' },
+  chaos_bedrock_throttle_sonnet: { description: 'Inject synthetic throttle on Sonnet model calls.', category: 'System' },
+  chaos_bedrock_throttle_haiku: { description: 'Inject synthetic throttle on Haiku model calls.', category: 'System' },
+  chaos_secrets_throttle: { description: 'Inject synthetic throttle on SecretsManager calls.', category: 'System' },
+};

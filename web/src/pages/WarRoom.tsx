@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
-import { getToken } from '../lib/api';
+import { getToken, api } from '../lib/api';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
@@ -28,13 +28,17 @@ export function WarRoom() {
   const [input, setInput] = useState('');
   const [connected, setConnected] = useState(false);
   const [topic, setTopic] = useState('');
-  const [agents, setAgents] = useState('main,ops');
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(['main', 'ops']);
+  const [availableAgents, setAvailableAgents] = useState<{ id: string; displayName: string }[]>([]);
   const [creating, setCreating] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
     loadRooms();
+    api.get<{ agents: { id: string; displayName: string }[] }>('/agents')
+      .then((d) => setAvailableAgents(d.agents))
+      .catch(() => {});
     return () => { eventSourceRef.current?.close(); };
   }, []);
 
@@ -78,7 +82,7 @@ export function WarRoom() {
       const res = await fetch('/api/warroom/create', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, agents: agents.split(',').map((a) => a.trim()) }),
+        body: JSON.stringify({ topic, agents: selectedAgents }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -118,12 +122,20 @@ export function WarRoom() {
                 placeholder="Room topic..."
                 class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-1.5 text-body-sm outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted"
               />
-              <input
-                value={agents}
-                onInput={(e) => setAgents((e.target as HTMLInputElement).value)}
-                placeholder="Agents (comma-separated)"
-                class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-1.5 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted"
-              />
+              <div class="flex flex-wrap gap-1.5 mb-1">
+                {availableAgents.map((a) => {
+                  const sel = selectedAgents.includes(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      onClick={() => setSelectedAgents(sel ? selectedAgents.filter((x) => x !== a.id) : [...selectedAgents, a.id])}
+                      class={`px-2 py-0.5 rounded-full text-caption font-medium transition-colors ${sel ? 'bg-primary text-inverse' : 'bg-bg-elevated text-secondary border border-border hover:border-primary'}`}
+                    >
+                      {a.displayName}
+                    </button>
+                  );
+                })}
+              </div>
               <Button variant="primary" size="sm" class="w-full" loading={creating} onClick={createRoom}>
                 Create Room
               </Button>

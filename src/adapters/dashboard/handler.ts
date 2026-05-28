@@ -16,8 +16,19 @@
  */
 
 import { Hono } from 'hono';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  authenticateDashboardToken,
+  extractBearerToken,
+  type TokenPrincipal,
+} from '../../lib/auth/dashboard-auth.js';
+import {
+  createToken,
+  listTokens,
+  revokeToken,
+  hashToken,
+} from '../../lib/state/tokens-repo.js';
 import { ddb } from '../../lib/state/ddb.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
@@ -25,6 +36,7 @@ import {
   isKillSwitchActive,
   setKillSwitch,
   ALL_KILL_SWITCHES,
+  KILL_SWITCH_META,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
 import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
@@ -32,6 +44,7 @@ import { runCommand } from '../../agent/commands.js';
 import {
   appendTurns,
   getSession,
+  type SessionEnrichment,
 } from '../../lib/state/sessions-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
 import { ingestDocument, removeDocument } from '../../lib/vectors/ingest.js';
@@ -42,7 +55,7 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay } from '../../lib/usage/token-tracker.js';
 import {
   listMissionsForAgent,
   updateMissionStatus,
@@ -56,6 +69,7 @@ import {
   type AgentFileName,
 } from '../../lib/state/agent-file-history-repo.js';
 import { streamSSE } from 'hono/streaming';
+import { buildCsv } from '../../lib/csv.js';
 import {
   validateAgentId,
   createAgentFull,
@@ -96,6 +110,21 @@ function operatorIdentity(c: { req: { header: (name: string) => string | undefin
   return `dashboard:${raw.replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64)}`;
 }
 
+function dashboardIdentity(_c: { req: { header: (name: string) => string | undefined } }): string {
+  const p = getPrincipal();
+  if (p) return `dashboard:${p.tokenHash}`;
+  const auth = _c.req.header('authorization') ?? '';
+  const token = auth.replace(/^Bearer\s+/i, '');
+  if (!token) return 'dashboard:unknown';
+  const hash = createHash('sha256').update(token).digest('hex');
+  return `dashboard:${hash}`;
+}
+
+function dashboardOperatorLabel(): string | undefined {
+  const p = getPrincipal();
+  return p?.label;
+}
+
 function safeDashboardChatId(input: string | undefined): string {
   const raw = (input ?? '').trim();
   if (!raw) return `dashboard:${Date.now()}`;
@@ -125,26 +154,22 @@ function extractDescription(agentId: string, systemPrompt: string): string {
 
 const KILL_SWITCH_NAMES: readonly KillSwitchName[] = ALL_KILL_SWITCHES;
 
-function authorized(authHeader: string | undefined): boolean {
-  const token = process.env.DASHBOARD_TOKEN;
-  if (!token || token === 'REPLACE_ME') return false;
-  if (!authHeader) return false;
-  const expected = `Bearer ${token}`;
-  if (authHeader.length !== expected.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(authHeader), Buffer.from(expected));
-  } catch {
-    return false;
-  }
+let _principal: TokenPrincipal | null = null;
+
+function getPrincipal(): TokenPrincipal | null {
+  return _principal;
 }
 
 export function buildDashboardRouter(): Hono {
   const router = new Hono();
 
   router.use('*', async (c, next) => {
-    if (!authorized(c.req.header('authorization'))) {
+    const raw = extractBearerToken(c.req.header('authorization'));
+    const principal = await authenticateDashboardToken(raw);
+    if (!principal) {
       return c.json({ error: 'unauthorized' }, 401);
     }
+    _principal = principal;
     // dashboard_read_disabled: gate read endpoints only, leave POST
     // (which includes the kill-switch toggle itself) reachable so we can
     // turn the switch off again.
@@ -203,6 +228,80 @@ export function buildDashboardRouter(): Hono {
       }
     }
     return c.json({ agents });
+  });
+
+  router.get('/agents/:agentId/health', async (c) => {
+    const agentId = c.req.param('agentId');
+    const now = Date.now();
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
+
+    let messagesLast24h = 0;
+    let totalLatency = 0;
+    let lastMessageAt: string | null = null;
+
+    for (const day of [today, yesterday]) {
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const out = await ddb().send(
+          new QueryCommand({
+            TableName: TABLE_TOKEN_USAGE,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+            ProjectionExpression: 'ts, latencyMs',
+            ExclusiveStartKey: startKey,
+          }),
+        );
+        for (const item of out.Items ?? []) {
+          const ts = String(item.ts ?? '');
+          const rowTime = new Date(ts).getTime();
+          if (now - rowTime > 86400000) continue;
+          messagesLast24h += 1;
+          totalLatency += Number(item.latencyMs ?? 0);
+          if (!lastMessageAt || ts > lastMessageAt) lastMessageAt = ts;
+        }
+        startKey = out.LastEvaluatedKey;
+      } while (startKey);
+    }
+
+    let errorsLast24h = 0;
+    try {
+      const errOut = await ddb().send(
+        new QueryCommand({
+          TableName: TABLE_AUDIT_LOG,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'GSI1PK = :pk',
+          ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
+          FilterExpression: '#a = :act',
+          ExpressionAttributeNames: { '#a': 'action' },
+          ScanIndexForward: false,
+          Limit: 200,
+        }),
+      );
+      for (const item of errOut.Items ?? []) {
+        if (String(item.action) !== 'agent_turn_error' && String(item.result) !== 'error') continue;
+        const ts = String(item.ts ?? '');
+        if (now - new Date(ts).getTime() <= 86400000) errorsLast24h += 1;
+      }
+    } catch { /* GSI may not exist */ }
+
+    const errorRate = messagesLast24h > 0 ? errorsLast24h / messagesLast24h : 0;
+    const avgLatencyMs = messagesLast24h > 0 ? Math.round(totalLatency / messagesLast24h) : 0;
+
+    let status: 'healthy' | 'idle' | 'degraded' | 'error';
+    if (messagesLast24h === 0 && errorsLast24h === 0) status = 'idle';
+    else if (errorRate > 0.2) status = 'error';
+    else if (errorRate >= 0.05) status = 'degraded';
+    else status = 'healthy';
+
+    return c.json({
+      lastMessageAt,
+      messagesLast24h,
+      errorsLast24h,
+      avgLatencyMs,
+      errorRate: Math.round(errorRate * 100) / 100,
+      status,
+    });
   });
 
   router.get('/agents/:agentId/file', async (c) => {
@@ -467,6 +566,7 @@ export function buildDashboardRouter(): Hono {
           userText: text,
           history,
           surface: 'dashboard',
+          userId: dashboardIdentity(c),
           onChunk: (cumulative) => {
             // fire and forget; await would serialize the stream
             void stream.writeSSE({ event: 'chunk', data: cumulative });
@@ -484,7 +584,7 @@ export function buildDashboardRouter(): Hono {
         await appendTurns(agentId, chatId, [
           { role: 'user', text, ts: now },
           { role: 'assistant', text: result.text, ts: now },
-        ]);
+        ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
         await stream.writeSSE({ event: 'done', data: 'ok' });
       } catch (err) {
         await stream.writeSSE({
@@ -496,12 +596,10 @@ export function buildDashboardRouter(): Hono {
   });
 
   router.get('/sessions', async (c) => {
-    // Scan with a tight projection. Sessions have low cardinality at v1
-    // scale; switch to a per-agent query when this grows past ~10k rows.
     const out = await ddb().send(
       new ScanCommand({
         TableName: TABLE_SESSIONS,
-        ProjectionExpression: 'PK, SK, updatedAt, modelOverride',
+        ProjectionExpression: 'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId',
         Limit: 100,
       }),
     );
@@ -510,6 +608,11 @@ export function buildDashboardRouter(): Hono {
       chatId: String(i.SK ?? '').replace(/^CHAT#/, ''),
       updatedAt: i.updatedAt as number,
       modelOverride: (i.modelOverride as string | undefined) ?? null,
+      messageCount: (i.messageCount as number | undefined) ?? null,
+      firstMessage: (i.firstMessage as string | undefined) ?? null,
+      createdAt: (i.createdAt as number | undefined) ?? null,
+      surface: (i.surface as string | undefined) ?? null,
+      userId: (i.userId as string | undefined) ?? null,
     }));
     rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     return c.json({ sessions: rows.slice(0, 50) });
@@ -552,6 +655,13 @@ export function buildDashboardRouter(): Hono {
     return c.json({ days, agentId, totals, rows: out.slice(0, 200) });
   });
 
+  router.get('/usage/daily', async (c) => {
+    const days = Math.max(1, Math.min(90, Number(c.req.query('days') ?? 7)));
+    const agentId = c.req.query('agentId') ?? 'all';
+    const result = await getUsageByDay(agentId, days);
+    return c.json({ days: result });
+  });
+
   router.get('/audit', async (c) => {
     const days = Math.max(1, Math.min(7, Number(c.req.query('days') ?? 1)));
     const rows = await collectAcrossDays(TABLE_AUDIT_LOG, days, (day) => ({
@@ -565,7 +675,8 @@ export function buildDashboardRouter(): Hono {
     const switches = await Promise.all(
       KILL_SWITCH_NAMES.map(async (name) => {
         const state = await isKillSwitchActive(name);
-        return { name, ...state };
+        const meta = KILL_SWITCH_META[name];
+        return { name, ...state, description: meta?.description ?? '', category: meta?.category ?? 'System' };
       }),
     );
     return c.json({ switches });
@@ -610,13 +721,14 @@ export function buildDashboardRouter(): Hono {
         history,
         modelOverride,
         surface: 'dashboard',
+        userId: dashboardIdentity(c),
       });
       if (persist) {
         const now = Math.floor(Date.now() / 1000);
         await appendTurns(agentId, chatId, [
           { role: 'user', text: body.text, ts: now },
           { role: 'assistant', text: result.text, ts: now },
-        ]);
+        ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
       }
       logger.info(
         {
@@ -815,6 +927,166 @@ export function buildDashboardRouter(): Hono {
     return c.json({ count: notes.length, notes });
   });
 
+  router.get('/notifications', async (c) => {
+    const notifications: { id: string; type: string; title: string; detail: string; ts: string }[] = [];
+    const now = Date.now();
+
+    const ks = await Promise.all(
+      KILL_SWITCH_NAMES.map(async (name) => {
+        const state = await isKillSwitchActive(name);
+        return { name, ...state };
+      }),
+    );
+    for (const s of ks) {
+      if (s.active && s.setAt) {
+        const setTime = new Date(s.setAt).getTime();
+        if (now - setTime < 86400000) {
+          notifications.push({
+            id: `ks-${s.name}`,
+            type: 'kill_switch',
+            title: `Kill switch active: ${s.name.replace(/_/g, ' ')}`,
+            detail: s.reason ?? 'No reason given',
+            ts: s.setAt,
+          });
+        }
+      }
+    }
+
+    const cap = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+    const spend = await getDailyCostUsd();
+    if (spend / cap > 0.8) {
+      notifications.push({
+        id: `cost-${new Date().toISOString().slice(0, 10)}`,
+        type: 'cost_warning',
+        title: `Spend at ${Math.round((spend / cap) * 100)}% of daily cap`,
+        detail: `$${spend.toFixed(2)} of $${cap.toFixed(2)} cap`,
+        ts: new Date().toISOString(),
+      });
+    }
+
+    return c.json({ notifications });
+  });
+
+  router.get('/tokens', async (c) => {
+    const tokens = await listTokens();
+    return c.json({
+      tokens: tokens.map((t) => ({
+        hashPrefix: t.tokenHash.slice(0, 16),
+        label: t.label,
+        createdAt: t.createdAt,
+        lastUsedAt: t.lastUsedAt,
+        createdBy: t.createdBy,
+        active: t.active,
+      })),
+    });
+  });
+
+  router.post('/tokens', async (c) => {
+    const body = await c.req.json<{ label?: string }>().catch(() => null);
+    if (!body?.label) return c.json({ error: 'label_required' }, 400);
+    const identity = dashboardIdentity(c);
+    const { raw, record } = await createToken(body.label, identity);
+    return c.json({
+      token: raw,
+      hashPrefix: record.tokenHash.slice(0, 16),
+      label: record.label,
+    }, 201);
+  });
+
+  router.delete('/tokens/:hashPrefix', async (c) => {
+    const prefix = c.req.param('hashPrefix');
+    const tokens = await listTokens();
+    const match = tokens.find((t) => t.tokenHash.startsWith(prefix));
+    if (!match) return c.json({ error: 'token_not_found' }, 404);
+    const ok = await revokeToken(match.tokenHash);
+    return c.json({ ok, hashPrefix: prefix });
+  });
+
+  router.get('/audit/export', async (c) => {
+    const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
+    const rows = await collectAllPages(TABLE_AUDIT_LOG, days, (day) => ({
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': `DAY#${day}` },
+    }), 10_000);
+    const today = new Date().toISOString().slice(0, 10);
+    const truncated = rows.length >= 10_000;
+    const headers = ['timestamp', 'action', 'agentId', 'chatId', 'userId', 'operatorLabel', 'surface', 'modelId', 'costUsd', 'latencyMs', 'result', 'detail'];
+    const csvRows = rows.map((r) => [
+      String(r.ts ?? ''), String(r.action ?? ''), String(r.agentId ?? ''),
+      String(r.chatId ?? ''), String(r.userId ?? ''), String(r.operatorLabel ?? ''),
+      String(r.surface ?? ''), String(r.modelId ?? ''),
+      String(r.costUsd ?? ''), String(r.latencyMs ?? ''),
+      String(r.result ?? ''), r.detail ? JSON.stringify(r.detail) : '',
+    ]);
+    const csv = buildCsv(headers, csvRows);
+    c.header('Content-Type', 'text/csv; charset=utf-8');
+    c.header('Content-Disposition', `attachment; filename="audit-log-${today}.csv"`);
+    c.header('X-Export-Row-Count', String(csvRows.length));
+    c.header('X-Export-Truncated', String(truncated));
+    if (truncated) c.header('X-Export-Cap', '10000');
+    return c.body(csv);
+  });
+
+  router.get('/usage/export', async (c) => {
+    const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
+    const agentId = c.req.query('agentId') ?? 'main';
+    const rows = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+    }), 10_000);
+    const today = new Date().toISOString().slice(0, 10);
+    const truncated = rows.length >= 10_000;
+    const headers = ['timestamp', 'agentId', 'chatId', 'surface', 'modelId', 'inputTokens', 'outputTokens', 'costUsd', 'latencyMs', 'userId'];
+    const csvRows = rows.map((r) => [
+      String(r.ts ?? ''), String(r.agentId ?? ''), String(r.chatId ?? ''),
+      String(r.surface ?? ''), String(r.modelId ?? ''),
+      String(r.inputTokens ?? ''), String(r.outputTokens ?? ''),
+      String(r.costUsd ?? ''), String(r.latencyMs ?? ''), String(r.userId ?? ''),
+    ]);
+    const csv = buildCsv(headers, csvRows);
+    c.header('Content-Type', 'text/csv; charset=utf-8');
+    c.header('Content-Disposition', `attachment; filename="usage-${agentId}-${today}.csv"`);
+    c.header('X-Export-Row-Count', String(csvRows.length));
+    c.header('X-Export-Truncated', String(truncated));
+    if (truncated) c.header('X-Export-Cap', '10000');
+    return c.body(csv);
+  });
+
+  router.get('/sessions/export', async (c) => {
+    const allItems: DDBRow[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const out = await ddb().send(
+        new ScanCommand({
+          TableName: TABLE_SESSIONS,
+          ProjectionExpression: 'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId',
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const item of out.Items ?? []) allItems.push(item);
+      exclusiveStartKey = out.LastEvaluatedKey;
+      if (allItems.length >= 10_000) break;
+    } while (exclusiveStartKey);
+    const truncated = allItems.length >= 10_000;
+    const today = new Date().toISOString().slice(0, 10);
+    const headers = ['agentId', 'chatId', 'updatedAt', 'createdAt', 'surface', 'userId', 'messageCount', 'firstMessage', 'modelOverride'];
+    const csvRows = allItems.map((i) => [
+      String(i.PK ?? '').replace(/^AGENT#/, ''),
+      String(i.SK ?? '').replace(/^CHAT#/, ''),
+      String(i.updatedAt ?? ''), String(i.createdAt ?? ''),
+      String(i.surface ?? ''), String(i.userId ?? ''),
+      String(i.messageCount ?? ''), String(i.firstMessage ?? ''),
+      String(i.modelOverride ?? ''),
+    ]);
+    const csv = buildCsv(headers, csvRows);
+    c.header('Content-Type', 'text/csv; charset=utf-8');
+    c.header('Content-Disposition', `attachment; filename="sessions-${today}.csv"`);
+    c.header('X-Export-Row-Count', String(csvRows.length));
+    c.header('X-Export-Truncated', String(truncated));
+    if (truncated) c.header('X-Export-Cap', '10000');
+    return c.body(csv);
+  });
+
   router.post('/kill-switches', async (c) => {
     const body = await c.req.json<{
       name: KillSwitchName;
@@ -845,6 +1117,51 @@ export function buildDashboardRouter(): Hono {
 
 interface DDBRow {
   [k: string]: unknown;
+}
+
+async function collectAllPages(
+  table: string,
+  days: number,
+  buildExpr: (day: string) => {
+    KeyConditionExpression: string;
+    ExpressionAttributeValues: Record<string, unknown>;
+  },
+  cap: number,
+): Promise<DDBRow[]> {
+  const today = new Date();
+  const out: DDBRow[] = [];
+  for (let i = 0; i < days; i++) {
+    if (out.length >= cap) break;
+    const d = new Date(today);
+    d.setUTCDate(today.getUTCDate() - i);
+    const day = d.toISOString().slice(0, 10);
+    const expr = buildExpr(day);
+    try {
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const resp = await ddb().send(
+          new QueryCommand({
+            TableName: table,
+            KeyConditionExpression: expr.KeyConditionExpression,
+            ExpressionAttributeValues: expr.ExpressionAttributeValues,
+            ScanIndexForward: false,
+            ExclusiveStartKey: exclusiveStartKey,
+          }),
+        );
+        for (const r of resp.Items ?? []) {
+          out.push(r);
+          if (out.length >= cap) break;
+        }
+        exclusiveStartKey = resp.LastEvaluatedKey;
+      } while (exclusiveStartKey && out.length < cap);
+    } catch (err) {
+      logger.warn(
+        { table, day, errMessage: err instanceof Error ? err.message : String(err) },
+        'export query failed for day',
+      );
+    }
+  }
+  return out;
 }
 
 async function collectAcrossDays(

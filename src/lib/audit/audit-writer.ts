@@ -100,6 +100,10 @@ export interface AuditEvent {
   detail?: Record<string, unknown>;
   result?: 'ok' | 'error' | 'blocked';
   errMessage?: string;
+  /** Untrusted annotation from X-Dashboard-User header. Never use as canonical identity. */
+  operatorHint?: string;
+  /** Human-readable operator label from per-operator token (display only). */
+  operatorLabel?: string;
 }
 
 export async function writeAudit(event: AuditEvent): Promise<void> {

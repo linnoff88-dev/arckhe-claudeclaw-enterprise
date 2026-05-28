@@ -10,6 +10,7 @@ import { EmptyState } from '../components/EmptyState';
 import { EmptyChat, EmptySessions, EmptyUsage } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
+import { formatModelName } from '../lib/format';
 
 interface AgentInfo {
   agentId: string;
@@ -143,7 +144,7 @@ function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
         {[
           { label: 'Display Name', value: agent.displayName, editable: true, editValue: name, onEdit: setName, type: 'input' },
           { label: 'Description', value: agent.description || 'No description', editable: true, editValue: desc, onEdit: setDesc, type: 'textarea' },
-          { label: 'Model', value: agent.model || 'claude-sonnet-4-6 (default)', editable: true, editValue: model || 'us.anthropic.claude-sonnet-4-6', onEdit: setModel, type: 'select' },
+          { label: 'Model', value: formatModelName(agent.model), editable: true, editValue: model || 'us.anthropic.claude-sonnet-4-6', onEdit: setModel, type: 'select' },
           { label: 'Created', value: agent.createdAt ? new Date(agent.createdAt).toLocaleString() : 'Built-in', editable: false },
         ].map((field) => (
           <div key={field.label}>
@@ -634,11 +635,32 @@ function SettingsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
           {agent.status === 'active' ? 'This agent is currently processing messages.' : 'This agent is deactivated and will not process messages.'}
         </p>
         <Button
-          variant={agent.status === 'active' ? 'secondary' : 'primary'}
+          variant={agent.status === 'active' ? 'danger' : 'primary'}
           onClick={() => setDeactivateOpen(true)}
         >
           {agent.status === 'active' ? 'Deactivate Agent' : 'Activate Agent'}
         </Button>
+      </div>
+
+      <div class="bg-surface border border-border rounded-xl p-6">
+        <h3 class="text-heading-sm font-semibold mb-4">Configuration</h3>
+        <div class="space-y-4">
+          <div>
+            <label class="block text-caption text-muted font-medium mb-1">Model</label>
+            <p class="text-body-sm text-primary font-mono">{agent.model || 'Claude Sonnet 4.6 (default)'}</p>
+          </div>
+          <div>
+            <label class="block text-caption text-muted font-medium mb-1">Connected Channels</label>
+            <div class="flex gap-2">
+              <span class={`text-body-sm ${agent.telegramConnected ? 'text-success' : 'text-muted'}`}>
+                {agent.telegramConnected ? 'Telegram connected' : 'Telegram not connected'}
+              </span>
+              <span class={`text-body-sm ${agent.slackConnected ? 'text-success' : 'text-muted'}`}>
+                {agent.slackConnected ? 'Slack connected' : 'Slack not connected'}
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
 
       {!isBuiltin && (

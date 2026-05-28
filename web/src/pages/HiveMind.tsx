@@ -44,7 +44,16 @@ export function HiveMind() {
           ))}
         </div>
       ) : notes.length === 0 ? (
-        <EmptyState icon={<EmptyNetwork />} title="No hive entries" description="Agents share knowledge here through inter-agent communication." />
+        <div class="bg-surface border border-border rounded-xl p-8">
+          <EmptyState icon={<EmptyNetwork />} title="No hive entries yet" description="When agents discover information relevant to other agents, they share it here. Knowledge entries are tagged with source, confidence, and topic so any agent can search the collective memory." />
+          <div class="flex items-center justify-center gap-4 mt-6 text-caption text-muted">
+            <span class="px-3 py-1 border border-border rounded-lg">Agent A</span>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
+            <span class="px-3 py-1 border border-accent/30 rounded-lg text-accent">Hive Mind</span>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
+            <span class="px-3 py-1 border border-border rounded-lg">Agent B</span>
+          </div>
+        </div>
       ) : (
         <div class="space-y-3">
           {notes.map((n, i) => (

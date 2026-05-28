@@ -71,6 +71,7 @@ Facts about the user that you've learned across conversations get injected below
 export interface AgentConfig {
   agentId: string;
   displayName: string;
+  description?: string;
   systemPrompt: string;
   model?: string;
   /** Persona prefix for replies in shared-bot scenarios (Telegram). */
@@ -91,11 +92,13 @@ const BUILTIN_AGENTS: Record<string, AgentConfig> = {
   main: {
     agentId: 'main',
     displayName: 'Main',
+    description: 'Primary AI assistant. Handles general conversation, memory, scheduling, web search, and tool use across all connected channels.',
     systemPrompt: DEFAULT_SYSTEM,
   },
   ops: {
     agentId: 'ops',
     displayName: 'Ops',
+    description: 'Operations agent. Manages scheduling, calendar, billing, and operational tasks.',
     personaPrefix: '[Ops]',
     systemPrompt: `You are Ops, the operations agent inside ClaudeClaw Enterprise.
 You handle scheduling, calendar, billing, and operational questions. Be direct,
@@ -106,6 +109,7 @@ Today is ${new Date().toISOString().slice(0, 10)}.`,
   research: {
     agentId: 'research',
     displayName: 'Research',
+    description: 'Deep-research agent. Provides thorough analysis, citations, and synthesis.',
     personaPrefix: '[Research]',
     systemPrompt: `You are Research, the deep-research agent inside ClaudeClaw Enterprise.
 You go deep on questions, cite reasoning, and prefer synthesis to bullet lists.

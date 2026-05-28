@@ -3,6 +3,8 @@ import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { Select } from '../components/Select';
 import { Pagination } from '../components/Pagination';
+import { BarChart } from '../components/BarChart';
+import { formatModelName } from '../lib/format';
 
 interface UsageRow {
   inputTokens?: number;
@@ -27,10 +29,12 @@ interface UsageData {
 }
 
 interface AgentSummary { id: string; displayName: string }
+interface DailyData { date: string; costUsd: number; calls: number }
 
 export function Usage() {
   const [data, setData] = useState<UsageData | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [dailyData, setDailyData] = useState<DailyData[]>([]);
   const [agentId, setAgentId] = useState('main');
   const [days, setDays] = useState(7);
   const [loading, setLoading] = useState(true);
@@ -45,10 +49,13 @@ export function Usage() {
     setLoading(true);
     const ac = new AbortController();
     setPage(0);
-    api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal)
-      .then(setData)
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    Promise.all([
+      api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal),
+      api.get<{ days: DailyData[] }>(`/usage/daily?agentId=${agentId}&days=${days}`, ac.signal),
+    ]).then(([u, d]) => {
+      setData(u);
+      setDailyData(d.days ?? []);
+    }).catch(() => {}).finally(() => setLoading(false));
     return () => ac.abort();
   }, [agentId, days]);
 
@@ -115,6 +122,16 @@ export function Usage() {
         </div>
       )}
 
+      {dailyData.length > 1 && (
+        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+          <h2 class="text-heading-sm font-semibold mb-4">Daily Spend</h2>
+          <BarChart
+            data={dailyData.map((d) => ({ label: d.date, value: d.costUsd }))}
+            formatValue={(v) => `$${v.toFixed(2)}`}
+          />
+        </div>
+      )}
+
       {t && (
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">
           <h2 class="text-heading-sm font-semibold mb-4">Token Breakdown</h2>
@@ -159,7 +176,7 @@ export function Usage() {
                 {data.rows.slice(page * pageSize, (page + 1) * pageSize).map((r, i) => (
                   <tr key={i} class="hover:bg-surface-hover transition-colors">
                     <td class="px-4 py-2.5 text-body-sm text-secondary font-mono">{String(r.SK ?? '').slice(0, 19)}</td>
-                    <td class="px-4 py-2.5 text-body-sm text-secondary">{r.model?.split('.').pop() ?? '--'}</td>
+                    <td class="px-4 py-2.5 text-body-sm text-secondary">{formatModelName(r.model)}</td>
                     <td class="px-4 py-2.5 text-body-sm text-secondary text-right font-mono">{(r.inputTokens ?? 0).toLocaleString()}</td>
                     <td class="px-4 py-2.5 text-body-sm text-secondary text-right font-mono">{(r.outputTokens ?? 0).toLocaleString()}</td>
                     <td class="px-4 py-2.5 text-body-sm text-primary text-right font-mono font-medium">${(r.costUsd ?? 0).toFixed(4)}</td>

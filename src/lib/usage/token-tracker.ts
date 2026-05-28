@@ -144,3 +144,84 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
 export function invalidateDailyCostCache(): void {
   dailyTotalCache.clear();
 }
+
+export interface DailyAggregate {
+  date: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  calls: number;
+}
+
+export async function getUsageByDay(
+  agentId: string,
+  days: number,
+): Promise<DailyAggregate[]> {
+  const results: DailyAggregate[] = [];
+  const today = new Date();
+  for (let i = 0; i < days; i++) {
+    const d = new Date(today);
+    d.setUTCDate(today.getUTCDate() - i);
+    const day = d.toISOString().slice(0, 10);
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let costUsd = 0;
+    let calls = 0;
+    try {
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      const pk = agentId === 'all'
+        ? null
+        : `AGENT#${agentId}#DAY#${day}`;
+      if (pk) {
+        do {
+          const out = await ddb().send(
+            new QueryCommand({
+              TableName: TABLE,
+              KeyConditionExpression: 'PK = :pk',
+              ExpressionAttributeValues: { ':pk': pk },
+              ProjectionExpression: 'inputTokens, outputTokens, costUsd',
+              ExclusiveStartKey: exclusiveStartKey,
+            }),
+          );
+          for (const item of out.Items ?? []) {
+            inputTokens += Number(item.inputTokens ?? 0);
+            outputTokens += Number(item.outputTokens ?? 0);
+            costUsd += Number(item.costUsd ?? 0);
+            calls += 1;
+          }
+          exclusiveStartKey = out.LastEvaluatedKey;
+        } while (exclusiveStartKey);
+      } else {
+        const agents = listKnownAgents();
+        for (const aid of agents) {
+          let startKey: Record<string, unknown> | undefined;
+          do {
+            const out = await ddb().send(
+              new QueryCommand({
+                TableName: TABLE,
+                KeyConditionExpression: 'PK = :pk',
+                ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+                ProjectionExpression: 'inputTokens, outputTokens, costUsd',
+                ExclusiveStartKey: startKey,
+              }),
+            );
+            for (const item of out.Items ?? []) {
+              inputTokens += Number(item.inputTokens ?? 0);
+              outputTokens += Number(item.outputTokens ?? 0);
+              costUsd += Number(item.costUsd ?? 0);
+              calls += 1;
+            }
+            startKey = out.LastEvaluatedKey;
+          } while (startKey);
+        }
+      }
+    } catch (err) {
+      logger.warn(
+        { agentId, day, errMessage: err instanceof Error ? err.message : String(err) },
+        'daily aggregate query failed',
+      );
+    }
+    results.push({ date: day, inputTokens, outputTokens, costUsd, calls });
+  }
+  return results.reverse();
+}

@@ -5,12 +5,19 @@ import { Select } from '../components/Select';
 import { EmptyState } from '../components/EmptyState';
 import { EmptySessions } from '../components/Icons';
 import { Badge } from '../components/Badge';
+import { Pagination } from '../components/Pagination';
+import { formatSessionId, formatRelativeTime, formatDuration, formatModelName } from '../lib/format';
 
 interface Session {
   agentId: string;
   chatId: string;
   updatedAt: number;
   modelOverride: string | null;
+  messageCount: number | null;
+  firstMessage: string | null;
+  createdAt: number | null;
+  surface: string | null;
+  userId: string | null;
 }
 
 interface Turn { role: string; text: string; ts: number }
@@ -22,6 +29,8 @@ export function Sessions() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [turnsLoading, setTurnsLoading] = useState(false);
   const [filterAgent, setFilterAgent] = useState('');
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -49,6 +58,13 @@ export function Sessions() {
 
   const uniqueAgents = [...new Set(sessions.map((s) => s.agentId))];
   const filtered = filterAgent ? sessions.filter((s) => s.agentId === filterAgent) : sessions;
+  const paginated = filtered.slice(page * pageSize, (page + 1) * pageSize);
+
+  function surfaceBadge(surface: string | null) {
+    if (!surface) return null;
+    const variant = surface === 'telegram' ? 'info' : surface === 'slack' ? 'warning' : 'default';
+    return <Badge variant={variant}>{surface.charAt(0).toUpperCase() + surface.slice(1)}</Badge>;
+  }
 
   return (
     <div>
@@ -68,16 +84,19 @@ export function Sessions() {
         <table class="w-full text-left">
           <thead>
             <tr class="border-b border-border bg-surface-elevated">
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Preview</th>
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Source</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Agent</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Chat ID</th>
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Messages</th>
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Duration</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Last Active</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Model</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             {loading
-              ? Array.from({ length: 5 }).map((_, i) => <SkeletonTableRow key={i} cols={4} />)
-              : filtered.map((s) => {
+              ? Array.from({ length: 5 }).map((_, i) => <SkeletonTableRow key={i} cols={7} />)
+              : paginated.map((s) => {
                   const key = `${s.agentId}:${s.chatId}`;
                   const expanded = expandedId === key;
                   return (
@@ -87,20 +106,27 @@ export function Sessions() {
                         onClick={() => toggleExpand(s)}
                         class="cursor-pointer hover:bg-surface-hover transition-colors"
                       >
+                        <td class="px-4 py-3 text-body-sm text-primary truncate max-w-[240px]" title={s.chatId}>
+                          {s.firstMessage ? s.firstMessage.slice(0, 80) + (s.firstMessage.length > 80 ? '...' : '') : formatSessionId(s.chatId, s.surface)}
+                        </td>
+                        <td class="px-4 py-3">{surfaceBadge(s.surface)}</td>
                         <td class="px-4 py-3 text-body-sm font-medium text-primary">{s.agentId}</td>
-                        <td class="px-4 py-3 text-body-sm font-mono text-secondary truncate max-w-[200px]">{s.chatId}</td>
+                        <td class="px-4 py-3 text-body-sm text-secondary">{s.messageCount ?? '--'}</td>
                         <td class="px-4 py-3 text-body-sm text-secondary">
-                          {s.updatedAt ? new Date(s.updatedAt * 1000).toLocaleString() : '--'}
+                          {s.createdAt && s.updatedAt ? formatDuration(s.createdAt, s.updatedAt) : '--'}
+                        </td>
+                        <td class="px-4 py-3 text-body-sm text-secondary">
+                          {s.updatedAt ? formatRelativeTime(s.updatedAt) : '--'}
                         </td>
                         <td class="px-4 py-3">
                           {s.modelOverride
-                            ? <Badge variant="info">{s.modelOverride.split('.').pop()}</Badge>
+                            ? <Badge variant="info">{formatModelName(s.modelOverride)}</Badge>
                             : <span class="text-body-sm text-muted">default</span>}
                         </td>
                       </tr>
                       {expanded && (
                         <tr key={`${key}-detail`}>
-                          <td colspan={4} class="px-4 py-4 bg-bg-sunken">
+                          <td colspan={7} class="px-4 py-4 bg-bg-sunken">
                             {turnsLoading ? (
                               <div class="space-y-2">
                                 <Skeleton height="40px" />
@@ -111,7 +137,7 @@ export function Sessions() {
                             ) : (
                               <div class="space-y-3 max-h-96 overflow-y-auto">
                                 {turns.map((t, i) => (
-                                  <div key={i} class={`flex gap-3 ${t.role === 'user' ? '' : ''}`}>
+                                  <div key={i} class="flex gap-3">
                                     <Badge variant={t.role === 'user' ? 'info' : 'success'}>{t.role}</Badge>
                                     <pre class="text-body-sm text-primary flex-1 whitespace-pre-wrap font-sans break-words">{t.text}</pre>
                                   </div>
@@ -128,6 +154,15 @@ export function Sessions() {
         </table>
         {!loading && filtered.length === 0 && (
           <EmptyState icon={<EmptySessions />} title="No sessions" description="Conversations will appear here when agents are used." />
+        )}
+        {!loading && filtered.length > 0 && (
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={filtered.length}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         )}
       </div>
     </div>

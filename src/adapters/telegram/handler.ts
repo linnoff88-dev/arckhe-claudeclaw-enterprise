@@ -311,7 +311,7 @@ async function handleMessage(
       outputTokens: result.outputTokens,
       contextWindow: spec.contextWindow,
       modelId: result.modelId,
-    });
+    }, { surface: 'telegram', userId: String(chatId) });
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
     logger.error({ chatId, agentId: targetAgentId, errMessage }, 'agent turn failed');

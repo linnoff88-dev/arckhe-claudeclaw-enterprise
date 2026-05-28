@@ -5,6 +5,7 @@ import './lib/theme';
 import { Sidebar, sidebarCollapsed } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
+import { OnboardingWizard } from './components/OnboardingWizard';
 
 import { Overview } from './pages/Overview';
 import { Agents } from './pages/Agents';
@@ -20,6 +21,7 @@ import { Memories } from './pages/Memories';
 import { HiveMind } from './pages/HiveMind';
 import { ScheduledTasks } from './pages/ScheduledTasks';
 import { WarRoom } from './pages/WarRoom';
+import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
 import { NotFound } from './pages/NotFound';
 
@@ -40,6 +42,8 @@ function AuthGate({ children }: { children: preact.ComponentChildren }) {
 
 function AppShell() {
   const collapsed = sidebarCollapsed.value;
+  const [showOnboarding, setShowOnboarding] = useState(!localStorage.getItem('cce_onboarded'));
+
   return (
     <div class="min-h-screen bg-page">
       <a href="#main-content" class="skip-to-content">Skip to content</a>
@@ -65,11 +69,13 @@ function AppShell() {
             <Route path="/hive" component={HiveMind} />
             <Route path="/scheduled" component={ScheduledTasks} />
             <Route path="/warroom" component={WarRoom} />
+            <Route path="/settings" component={Settings} />
             <Route component={NotFound} />
           </Switch>
         </main>
       </div>
       <ToastContainer />
+      {showOnboarding && <OnboardingWizard onComplete={() => setShowOnboarding(false)} />}
     </div>
   );
 }

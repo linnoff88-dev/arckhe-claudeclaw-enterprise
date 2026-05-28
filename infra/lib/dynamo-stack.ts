@@ -54,6 +54,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly warroomConnectionsTable: Table;
   public readonly rateLimitsTable: Table;
   public readonly agentsTable: Table;
+  public readonly dashboardTokensTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -354,6 +355,14 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       sortKey: { name: 'SK', type: AttributeType.STRING },
     });
 
+    // ── dashboard_tokens: per-operator bearer tokens ─────────────
+    this.dashboardTokensTable = new Table(this, 'DashboardTokensTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.dashboardTokens,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -380,6 +389,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       WarroomConnections: this.warroomConnectionsTable,
       RateLimits: this.rateLimitsTable,
       Agents: this.agentsTable,
+      DashboardTokens: this.dashboardTokensTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });
