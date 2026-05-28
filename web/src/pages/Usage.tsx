@@ -2,6 +2,7 @@ import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { Select } from '../components/Select';
+import { Pagination } from '../components/Pagination';
 
 interface UsageRow {
   inputTokens?: number;
@@ -33,6 +34,8 @@ export function Usage() {
   const [agentId, setAgentId] = useState('main');
   const [days, setDays] = useState(7);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
@@ -41,6 +44,7 @@ export function Usage() {
   useEffect(() => {
     setLoading(true);
     const ac = new AbortController();
+    setPage(0);
     api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal)
       .then(setData)
       .catch(() => {})
@@ -152,7 +156,7 @@ export function Usage() {
                 </tr>
               </thead>
               <tbody class="divide-y divide-border">
-                {data.rows.slice(0, 50).map((r, i) => (
+                {data.rows.slice(page * pageSize, (page + 1) * pageSize).map((r, i) => (
                   <tr key={i} class="hover:bg-surface-hover transition-colors">
                     <td class="px-4 py-2.5 text-body-sm text-secondary font-mono">{String(r.SK ?? '').slice(0, 19)}</td>
                     <td class="px-4 py-2.5 text-body-sm text-secondary">{r.model?.split('.').pop() ?? '--'}</td>
@@ -164,6 +168,7 @@ export function Usage() {
               </tbody>
             </table>
           </div>
+          <Pagination page={page} pageSize={pageSize} total={data.rows.length} onPageChange={setPage} onPageSizeChange={setPageSize} />
         </div>
       )}
     </div>
