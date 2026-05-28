@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { Link, useLocation } from 'wouter-preact';
 import { ComponentChildren } from 'preact';
+import { currentRole, ROLE_RANK, type Role } from '../lib/auth';
 
 const STORAGE_KEY = 'cce_sidebar_collapsed';
 export const sidebarCollapsed = signal(localStorage.getItem(STORAGE_KEY) === 'true');
@@ -28,6 +29,9 @@ interface NavItem {
   label: string;
   icon: ComponentChildren;
   section: string;
+  // Minimum role required to see this item. Omitted = visible to everyone.
+  // The backend still enforces access; this only hides what the token can't use.
+  minRole?: Role;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -56,8 +60,16 @@ const NAV_ITEMS: NavItem[] = [
     icon: <Icon><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" /></Icon>,
   },
   {
-    href: '/kill-switches', label: 'Kill Switches', section: 'Advanced',
+    href: '/kill-switches', label: 'Kill Switches', section: 'Security',
     icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><line x1="8" y1="11" x2="16" y2="11" /></Icon>,
+  },
+  {
+    href: '/dlp', label: 'DLP & Exfil', section: 'Security', minRole: 'admin',
+    icon: <Icon><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z" /><circle cx="12" cy="12" r="3" /></Icon>,
+  },
+  {
+    href: '/panic', label: 'Panic', section: 'Security', minRole: 'admin',
+    icon: <Icon><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></Icon>,
   },
   {
     href: '/vectors', label: 'Knowledge', section: 'Advanced',
@@ -89,10 +101,14 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-const sections = ['Core', 'Operations', 'Advanced', 'Collaboration', 'Account'];
+const sections = ['Core', 'Operations', 'Security', 'Advanced', 'Collaboration', 'Account'];
 
 function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavClick?: () => void }) {
   const [location] = useLocation();
+  // Treat an unknown role (whoami not loaded yet) as the lowest privilege so
+  // admin-only items don't flash in before the role resolves.
+  const role = currentRole.value ?? 'viewer';
+  const canSee = (item: NavItem) => !item.minRole || ROLE_RANK[role] >= ROLE_RANK[item.minRole];
 
   return (
     <>
@@ -112,7 +128,8 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
 
       <nav class="flex-1 overflow-y-auto py-3 px-2 space-y-4" role="navigation" aria-label="Main">
         {sections.map((section) => {
-          const items = NAV_ITEMS.filter((i) => i.section === section);
+          const items = NAV_ITEMS.filter((i) => i.section === section && canSee(i));
+          if (items.length === 0) return null;
           return (
             <div key={section} role="group" aria-label={section}>
               {!collapsed && (

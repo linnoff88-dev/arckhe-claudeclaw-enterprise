@@ -1,10 +1,12 @@
-import { useState } from 'preact/hooks';
+import { useState, useEffect } from 'preact/hooks';
 import { Route, Switch, Router } from 'wouter-preact';
 import { getToken, setToken, isRemembered } from './lib/api';
+import { currentRole, ROLE_RANK, loadRole, type Role } from './lib/auth';
 import './lib/theme';
 import { Sidebar, sidebarCollapsed } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
+import { EmptyState } from './components/EmptyState';
 import { OnboardingWizard } from './components/OnboardingWizard';
 
 import { Overview } from './pages/Overview';
@@ -15,6 +17,8 @@ import { Sessions } from './pages/Sessions';
 import { Usage } from './pages/Usage';
 import { AuditLog } from './pages/AuditLog';
 import { KillSwitches } from './pages/KillSwitches';
+import { DLP } from './pages/DLP';
+import { Panic } from './pages/Panic';
 import { Vectors } from './pages/Vectors';
 import { Missions } from './pages/Missions';
 import { Memories } from './pages/Memories';
@@ -40,9 +44,27 @@ function AuthGate({ children }: { children: preact.ComponentChildren }) {
   return <>{children}</>;
 }
 
+function RequireRole({ need, children }: { need: Role; children: preact.ComponentChildren }) {
+  const role = currentRole.value;
+  if (role === null) {
+    return <div class="text-body-sm text-muted py-16 text-center">Checking permissions...</div>;
+  }
+  if (ROLE_RANK[role] < ROLE_RANK[need]) {
+    return (
+      <EmptyState
+        title={`${need.charAt(0).toUpperCase() + need.slice(1)} access required`}
+        description={`This page needs the ${need} role. Your token is scoped to ${role}. Ask an administrator to issue a token with the right role.`}
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
 function AppShell() {
   const collapsed = sidebarCollapsed.value;
   const [showOnboarding, setShowOnboarding] = useState(!localStorage.getItem('cce_onboarded'));
+
+  useEffect(() => { loadRole(); }, []);
 
   return (
     <div class="min-h-screen bg-page">
@@ -63,6 +85,8 @@ function AppShell() {
             <Route path="/usage" component={Usage} />
             <Route path="/audit" component={AuditLog} />
             <Route path="/kill-switches" component={KillSwitches} />
+            <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>
+            <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
             <Route path="/vectors" component={Vectors} />
             <Route path="/missions" component={Missions} />
             <Route path="/memories" component={Memories} />

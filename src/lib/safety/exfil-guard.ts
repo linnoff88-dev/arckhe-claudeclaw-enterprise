@@ -7,6 +7,7 @@
  */
 
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
+import { getCustomPatterns } from '../state/exfil-patterns-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
 import { BUILTIN_PATTERNS, type ExfilPattern } from './exfil-patterns.js';
@@ -16,8 +17,33 @@ const OVERLAP = 1024;
 const MAX_PAYLOAD = 10 * 1024 * 1024;
 const PATTERN_TIMEOUT_MS = 50;
 
-let activePatterns: ExfilPattern[] = [...BUILTIN_PATTERNS.filter((p) => p.enabled)];
+// Patterns auto-disabled at runtime after a regex timeout (catastrophic
+// backtracking guard). Keyed by pattern id; survives for the process lifetime.
 const disabledPatterns = new Set<string>();
+
+export interface EffectivePattern extends ExfilPattern {
+  /** true = shipped built-in pattern; false = operator-supplied custom. */
+  builtin: boolean;
+}
+
+/**
+ * The pattern set actually applied to outbound content: enabled built-ins
+ * plus enabled custom patterns, unless the exfil_custom_patterns_disabled
+ * kill switch is tripped (in which case only built-ins apply).
+ */
+export async function getEffectivePatterns(): Promise<EffectivePattern[]> {
+  const builtin: EffectivePattern[] = BUILTIN_PATTERNS
+    .filter((p) => p.enabled)
+    .map((p) => ({ ...p, builtin: true }));
+
+  const customDisabled = await isKillSwitchActive('exfil_custom_patterns_disabled').catch(() => ({
+    active: false,
+  }));
+  if (customDisabled.active) return builtin;
+
+  const custom = await getCustomPatterns().catch(() => [] as ExfilPattern[]);
+  return [...builtin, ...custom.filter((p) => p.enabled).map((p) => ({ ...p, builtin: false }))];
+}
 
 export interface ExfilScanResult {
   blocked: boolean;
@@ -84,10 +110,11 @@ export async function scanForExfil(text: string): Promise<ExfilScanResult> {
   const truncated = text.length > MAX_PAYLOAD;
   const payload = truncated ? text.slice(0, MAX_PAYLOAD) : text;
 
-  const compiledPatterns = activePatterns
+  const effective = await getEffectivePatterns();
+  const compiledPatterns = effective
     .filter((p) => !disabledPatterns.has(p.id))
     .map((pattern) => ({ pattern, compiled: compilePattern(pattern) }))
-    .filter((p): p is { pattern: ExfilPattern; compiled: RegExp } => p.compiled !== null);
+    .filter((p): p is { pattern: EffectivePattern; compiled: RegExp } => p.compiled !== null);
 
   const allMatches: ExfilScanResult['matches'] = [];
 
@@ -123,7 +150,9 @@ export async function scanForExfil(text: string): Promise<ExfilScanResult> {
 }
 
 export function redactMatches(text: string, patterns?: ExfilPattern[]): string {
-  const pats = (patterns ?? activePatterns).filter((p) => !disabledPatterns.has(p.id));
+  const pats = (patterns ?? BUILTIN_PATTERNS.filter((p) => p.enabled)).filter(
+    (p) => !disabledPatterns.has(p.id),
+  );
   let result = text;
   for (const pattern of pats) {
     const compiled = compilePattern(pattern);
@@ -133,11 +162,8 @@ export function redactMatches(text: string, patterns?: ExfilPattern[]): string {
   return result;
 }
 
-export function getActivePatterns(): ExfilPattern[] {
-  return activePatterns.filter((p) => !disabledPatterns.has(p.id));
-}
-
-export function reloadPatterns(patterns: ExfilPattern[]): void {
-  activePatterns = patterns;
-  disabledPatterns.clear();
+/** Effective pattern set (built-in + custom), with disabled ones removed. */
+export async function getActivePatterns(): Promise<EffectivePattern[]> {
+  const effective = await getEffectivePatterns();
+  return effective.filter((p) => !disabledPatterns.has(p.id));
 }

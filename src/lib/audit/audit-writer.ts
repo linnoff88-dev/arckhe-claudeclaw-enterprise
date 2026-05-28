@@ -53,6 +53,8 @@ export interface AuditEvent {
     | 'exfil_budget_exceeded'
     | 'exfil_pattern_auto_disabled'
     | 'exfil_pattern_reload_rejected'
+    | 'exfil_pattern_added'
+    | 'exfil_pattern_removed'
     // v5.6: panic state machine
     | 'panic_triggered'
     | 'panic_restored'
