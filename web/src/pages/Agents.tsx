@@ -1,9 +1,12 @@
 import { useState, useEffect, useCallback } from 'preact/hooks';
+import { ComponentChildren } from 'preact';
 import { Link } from 'wouter-preact';
 import { api } from '../lib/api';
 import { StatusDot } from '../components/StatusDot';
+import { Select } from '../components/Select';
 import { SkeletonCard } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { EmptySearch, EmptyBot, SuccessCheck } from '../components/Icons';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
@@ -83,15 +86,16 @@ export function Agents() {
           class="flex-1 max-w-sm bg-surface border border-border rounded-lg px-3 py-2 text-body-sm
             focus:ring-2 focus:ring-primary/50 outline-none placeholder:text-muted transition-colors"
         />
-        <select
+        <Select
           value={statusFilter}
-          onChange={(e) => setStatusFilter((e.target as HTMLSelectElement).value as typeof statusFilter)}
-          class="bg-surface border border-border rounded-lg px-3 py-2 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          <option value="all">All status</option>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
-        </select>
+          onChange={(v) => setStatusFilter(v as typeof statusFilter)}
+          options={[
+            { value: 'all', label: 'All status' },
+            { value: 'active', label: 'Active' },
+            { value: 'inactive', label: 'Inactive' },
+          ]}
+          size="md"
+        />
       </div>
 
       {loading ? (
@@ -100,10 +104,10 @@ export function Agents() {
         </div>
       ) : filtered.length === 0 ? (
         search || statusFilter !== 'all' ? (
-          <EmptyState icon="🔍" title="No matching agents" description="Try adjusting your search or filters." />
+          <EmptyState icon={<EmptySearch />} title="No matching agents" description="Try adjusting your search or filters." />
         ) : (
           <EmptyState
-            icon="🤖"
+            icon={<EmptyBot />}
             title="Create your first agent"
             description="Agents handle conversations across Telegram, Slack, and the dashboard."
             action={<Button onClick={() => setWizardOpen(true)}>Create Agent</Button>}
@@ -122,17 +126,25 @@ export function Agents() {
   );
 }
 
-const AGENT_STYLES: Record<string, { emoji: string; gradient: string }> = {
-  main: { emoji: '🦞', gradient: 'from-indigo-500 to-purple-600' },
-  ops: { emoji: '📋', gradient: 'from-amber-500 to-orange-600' },
-  research: { emoji: '🔬', gradient: 'from-emerald-500 to-teal-600' },
+const AGENT_ICONS: Record<string, ComponentChildren> = {
+  main: <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" /></svg>,
+  ops: <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" /></svg>,
+  research: <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /><line x1="11" y1="8" x2="11" y2="14" /><line x1="8" y1="11" x2="14" y2="11" /></svg>,
 };
-const DEFAULT_STYLE = { emoji: '🤖', gradient: 'from-gray-500 to-gray-600' };
+const DEFAULT_ICON = <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8" /><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M2 14h2" /><path d="M20 14h2" /><path d="M15 13v2" /><path d="M9 13v2" /></svg>;
+
+const AGENT_GRADIENTS: Record<string, string> = {
+  main: 'from-indigo-500 to-purple-600',
+  ops: 'from-amber-500 to-orange-600',
+  research: 'from-emerald-500 to-teal-600',
+};
+const DEFAULT_GRADIENT = 'from-gray-500 to-gray-600';
 
 function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const style = AGENT_STYLES[agent.id] ?? DEFAULT_STYLE;
+  const gradient = AGENT_GRADIENTS[agent.id] ?? DEFAULT_GRADIENT;
+  const icon = AGENT_ICONS[agent.id] ?? DEFAULT_ICON;
 
   async function toggleStatus() {
     setBusy(true);
@@ -163,11 +175,11 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
     <>
       <Link href={`/agents/${agent.id}`} class="block group">
         <div class="bg-surface border border-border rounded-xl overflow-hidden hover:shadow-md hover:border-border-strong transition-all duration-normal hover:-translate-y-0.5">
-          <div class={`h-1.5 bg-gradient-to-r ${style.gradient}`} />
+          <div class={`h-1.5 bg-gradient-to-r ${gradient}`} />
           <div class="p-5">
             <div class="flex items-start gap-3 mb-3">
-              <div class={`w-10 h-10 rounded-lg bg-gradient-to-br ${style.gradient} flex items-center justify-center text-lg shadow-sm`}>
-                {style.emoji}
+              <div class={`w-10 h-10 rounded-lg bg-gradient-to-br ${gradient} flex items-center justify-center shadow-sm`}>
+                {icon}
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2">
@@ -355,15 +367,17 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
               )}
               <div>
                 <label class="block text-caption text-secondary font-medium mb-1">Model</label>
-                <select
+                <Select
                   value={model}
-                  onChange={(e) => setModel((e.target as HTMLSelectElement).value)}
-                  class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-                >
-                  <option value="us.anthropic.claude-sonnet-4-6">Claude Sonnet 4.6</option>
-                  <option value="us.anthropic.claude-opus-4-7">Claude Opus 4.7</option>
-                  <option value="us.anthropic.claude-haiku-4-5">Claude Haiku 4.5</option>
-                </select>
+                  onChange={setModel}
+                  options={[
+                    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+                    { value: 'us.anthropic.claude-opus-4-7', label: 'Claude Opus 4.7' },
+                    { value: 'us.anthropic.claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+                  ]}
+                  size="md"
+                  class="w-full"
+                />
               </div>
               <Button class="w-full" onClick={() => setStep(2)} disabled={!idValid || !name}>
                 Next
@@ -390,7 +404,7 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
 
           {step === 3 && (
             <div class="text-center space-y-4">
-              <div class="text-5xl">🎉</div>
+              <SuccessCheck />
               <h3 class="text-heading-lg font-bold text-primary">Agent Created</h3>
               <p class="text-body-sm text-secondary">
                 Connect a Telegram bot or Slack app to start receiving messages.

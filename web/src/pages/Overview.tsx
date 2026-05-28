@@ -120,7 +120,9 @@ export function Overview() {
                 ))
               : agents.slice(0, 6).map((a) => (
                   <Link key={a.id} href={`/agents/${a.id}`} class="block px-5 py-3 flex items-center gap-3 hover:bg-surface-hover transition-colors">
-                    <div class="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center text-sm">🤖</div>
+                    <div class="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
+                      <svg class="w-4 h-4 text-primary" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8" /><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M2 14h2" /><path d="M20 14h2" /><path d="M15 13v2" /><path d="M9 13v2" /></svg>
+                    </div>
                     <div class="flex-1 min-w-0">
                       <p class="text-body-sm font-medium text-primary truncate">{a.displayName}</p>
                       <p class="text-overline text-muted font-mono">{a.id}</p>
@@ -167,7 +169,7 @@ export function Overview() {
       {trippedSwitches > 0 && (
         <div class="mt-6 bg-danger/10 border border-danger/20 rounded-xl p-5">
           <div class="flex items-center gap-3">
-            <span class="text-2xl">🔴</span>
+            <svg class="w-6 h-6 text-danger shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><line x1="8" y1="11" x2="16" y2="11" /></svg>
             <div>
               <h3 class="text-heading-sm font-semibold text-danger">{trippedSwitches} Kill Switch{trippedSwitches > 1 ? 'es' : ''} Active</h3>
               <p class="text-body-sm text-secondary mt-1">

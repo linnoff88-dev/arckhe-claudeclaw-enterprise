@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyNetwork } from '../components/Icons';
 import { Skeleton } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
 
@@ -43,7 +44,7 @@ export function HiveMind() {
           ))}
         </div>
       ) : notes.length === 0 ? (
-        <EmptyState icon="🐝" title="No hive entries" description="Agents share knowledge here through inter-agent communication." />
+        <EmptyState icon={<EmptyNetwork />} title="No hive entries" description="Agents share knowledge here through inter-agent communication." />
       ) : (
         <div class="space-y-3">
           {notes.map((n, i) => (

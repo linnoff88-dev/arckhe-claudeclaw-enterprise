@@ -2,10 +2,12 @@ import { useState, useEffect, useRef } from 'preact/hooks';
 import { useRoute, Link } from 'wouter-preact';
 import { api, getToken } from '../lib/api';
 import { Button } from '../components/Button';
+import { Select } from '../components/Select';
 import { Badge } from '../components/Badge';
 import { StatusDot } from '../components/StatusDot';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyChat, EmptySessions, EmptyUsage } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 
@@ -141,7 +143,7 @@ function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
         {[
           { label: 'Display Name', value: agent.displayName, editable: true, editValue: name, onEdit: setName, type: 'input' },
           { label: 'Description', value: agent.description || 'No description', editable: true, editValue: desc, onEdit: setDesc, type: 'textarea' },
-          { label: 'Model', value: agent.model, editable: true, editValue: model, onEdit: setModel, type: 'select' },
+          { label: 'Model', value: agent.model || 'claude-sonnet-4-6 (default)', editable: true, editValue: model || 'us.anthropic.claude-sonnet-4-6', onEdit: setModel, type: 'select' },
           { label: 'Created', value: agent.createdAt ? new Date(agent.createdAt).toLocaleString() : 'Built-in', editable: false },
         ].map((field) => (
           <div key={field.label}>
@@ -150,11 +152,17 @@ function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
               field.type === 'textarea' ? (
                 <textarea value={field.editValue} onInput={(e) => field.onEdit!((e.target as HTMLTextAreaElement).value)} rows={2} class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm resize-none outline-none focus:ring-2 focus:ring-primary/50" />
               ) : field.type === 'select' ? (
-                <select value={field.editValue} onChange={(e) => field.onEdit!((e.target as HTMLSelectElement).value)} class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm outline-none focus:ring-2 focus:ring-primary/50">
-                  <option value="us.anthropic.claude-sonnet-4-6">Claude Sonnet 4.6</option>
-                  <option value="us.anthropic.claude-opus-4-7">Claude Opus 4.7</option>
-                  <option value="us.anthropic.claude-haiku-4-5">Claude Haiku 4.5</option>
-                </select>
+                <Select
+                  value={field.editValue ?? ''}
+                  onChange={(v) => field.onEdit!(v)}
+                  options={[
+                    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+                    { value: 'us.anthropic.claude-opus-4-7', label: 'Claude Opus 4.7' },
+                    { value: 'us.anthropic.claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+                  ]}
+                  size="md"
+                  class="w-full"
+                />
               ) : (
                 <input value={field.editValue} onInput={(e) => field.onEdit!((e.target as HTMLInputElement).value)} class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm outline-none focus:ring-2 focus:ring-primary/50" />
               )
@@ -328,7 +336,7 @@ function ChatTab({ agentId }: { agentId: string }) {
     <div class="flex flex-col h-[60vh]">
       <div class="flex-1 overflow-y-auto bg-bg-sunken border border-border rounded-xl p-4 space-y-3">
         {messages.length === 0 && !streaming && (
-          <EmptyState icon="💬" title="Test this agent" description={`Send a message to ${agentId}`} />
+          <EmptyState icon={<EmptyChat />} title="Test this agent" description={`Send a message to ${agentId}`} />
         )}
         {messages.map((m, i) => (
           <div key={i} class={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
@@ -384,7 +392,7 @@ function SessionsTab({ agentId }: { agentId: string }) {
   }, [agentId]);
 
   if (loading) return <div class="space-y-2">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} height="40px" />)}</div>;
-  if (sessions.length === 0) return <EmptyState icon="📝" title="No sessions" description={`No conversations recorded for ${agentId}.`} />;
+  if (sessions.length === 0) return <EmptyState icon={<EmptySessions />} title="No sessions" description={`No conversations recorded for ${agentId}.`} />;
 
   return (
     <div class="bg-surface border border-border rounded-xl overflow-hidden">
@@ -416,7 +424,7 @@ function UsageTab({ agentId }: { agentId: string }) {
   }, [agentId]);
 
   if (loading) return <div class="grid grid-cols-4 gap-4">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} height="80px" />)}</div>;
-  if (!data) return <EmptyState icon="📈" title="No usage data" />;
+  if (!data) return <EmptyState icon={<EmptyUsage />} title="No usage data" />;
 
   const t = data.totals;
   return (
@@ -489,7 +497,9 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
     return (
       <div class="bg-surface border border-border rounded-xl p-6">
         <div class="flex items-center gap-3 mb-4">
-          <div class="w-10 h-10 bg-blue-500/10 rounded-full flex items-center justify-center text-lg">📱</div>
+          <div class="w-10 h-10 bg-blue-500/10 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5 text-blue-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" /></svg>
+          </div>
           <div>
             <p class="text-body-sm font-semibold text-success">Telegram Connected</p>
             {botUsername && <p class="text-caption text-muted">@{botUsername}</p>}
@@ -555,7 +565,9 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
     return (
       <div class="bg-surface border border-border rounded-xl p-6">
         <div class="flex items-center gap-3 mb-4">
-          <div class="w-10 h-10 bg-purple-500/10 rounded-full flex items-center justify-center text-lg">💬</div>
+          <div class="w-10 h-10 bg-purple-500/10 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5 text-purple-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>
+          </div>
           <div>
             <p class="text-body-sm font-semibold text-success">Slack Connected</p>
             {botUsername && <p class="text-caption text-muted">{botUsername}</p>}

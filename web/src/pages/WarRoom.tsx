@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'preact/hooks';
 import { getToken } from '../lib/api';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyWarRoom } from '../components/Icons';
 import { Badge } from '../components/Badge';
 
 interface Room {
@@ -188,7 +189,7 @@ export function WarRoom() {
           ) : (
             <div class="flex-1 flex items-center justify-center">
               <EmptyState
-                icon="🏠"
+                icon={<EmptyWarRoom />}
                 title="Select or create a room"
                 description="War rooms enable real-time multi-agent collaboration."
               />

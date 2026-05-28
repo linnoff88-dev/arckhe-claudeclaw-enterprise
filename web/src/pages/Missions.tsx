@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
+import { Select } from '../components/Select';
 import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyTarget } from '../components/Icons';
 import { toast } from '../components/Toast';
 
 interface Mission {
@@ -74,13 +76,11 @@ export function Missions() {
           <h1 class="text-display-sm text-primary font-bold">Missions</h1>
           <p class="text-body-sm text-secondary mt-1">Task tracking across agents</p>
         </div>
-        <select
+        <Select
           value={owner}
-          onChange={(e) => setOwner((e.target as HTMLSelectElement).value)}
-          class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
-        </select>
+          onChange={setOwner}
+          options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+        />
       </div>
 
       {loading ? (
@@ -94,7 +94,7 @@ export function Missions() {
           ))}
         </div>
       ) : missions.length === 0 ? (
-        <EmptyState icon="🎯" title="No missions" description="Missions will appear when agents create tasks." />
+        <EmptyState icon={<EmptyTarget />} title="No missions" description="Missions will appear when agents create tasks." />
       ) : (
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {COLUMNS.map((col) => {

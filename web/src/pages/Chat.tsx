@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'preact/hooks';
 import { useRoute } from 'wouter-preact';
 import { api, getToken } from '../lib/api';
 import { Button } from '../components/Button';
+import { Select } from '../components/Select';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyChat } from '../components/Icons';
 
 interface Agent { id: string; displayName: string; status: string }
 interface Message { role: 'user' | 'assistant'; text: string; ts: number }
@@ -92,19 +94,17 @@ export function Chat() {
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
       <div class="flex items-center gap-4 mb-4">
         <h1 class="text-display-sm text-primary font-bold">Chat</h1>
-        <select
+        <Select
           value={agentId}
-          onChange={(e) => { setAgentId((e.target as HTMLSelectElement).value); setMessages([]); }}
-          class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
-        </select>
+          onChange={(v) => { setAgentId(v); setMessages([]); }}
+          options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+        />
       </div>
 
       <div class="flex-1 overflow-y-auto bg-bg-sunken rounded-xl border border-border p-4 space-y-4">
         {messages.length === 0 && !streaming && (
           <EmptyState
-            icon="💬"
+            icon={<EmptyChat />}
             title="Start a conversation"
             description="Send a message to test your agent's behavior."
           />

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
+import { Select } from '../components/Select';
 
 interface UsageRow {
   inputTokens?: number;
@@ -66,23 +67,21 @@ export function Usage() {
           <p class="text-body-sm text-secondary mt-1">Token usage and cost tracking</p>
         </div>
         <div class="flex gap-3">
-          <select
+          <Select
             value={agentId}
-            onChange={(e) => setAgentId((e.target as HTMLSelectElement).value)}
-            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-          >
-            {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
-          </select>
-          <select
-            value={days}
-            onChange={(e) => setDays(Number((e.target as HTMLSelectElement).value))}
-            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-          >
-            <option value={1}>Today</option>
-            <option value={7}>Last 7 days</option>
-            <option value={14}>Last 14 days</option>
-            <option value={30}>Last 30 days</option>
-          </select>
+            onChange={setAgentId}
+            options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+          />
+          <Select
+            value={String(days)}
+            onChange={(v) => setDays(Number(v))}
+            options={[
+              { value: '1', label: 'Today' },
+              { value: '7', label: 'Last 7 days' },
+              { value: '14', label: 'Last 14 days' },
+              { value: '30', label: 'Last 30 days' },
+            ]}
+          />
         </div>
       </div>
 

@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyCalendar } from '../components/Icons';
+import { Select } from '../components/Select';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
@@ -62,13 +64,11 @@ export function ScheduledTasks() {
           <h1 class="text-display-sm text-primary font-bold">Scheduled Tasks</h1>
           <p class="text-body-sm text-secondary mt-1">Recurring and one-time scheduled operations</p>
         </div>
-        <select
+        <Select
           value={agentId}
-          onChange={(e) => setAgentId((e.target as HTMLSelectElement).value)}
-          class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
-        </select>
+          onChange={setAgentId}
+          options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+        />
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
@@ -110,7 +110,7 @@ export function ScheduledTasks() {
           </tbody>
         </table>
         {!loading && tasks.length === 0 && (
-          <EmptyState icon="⏰" title="No scheduled tasks" description="Agents can schedule recurring tasks via their tools." />
+          <EmptyState icon={<EmptyCalendar />} title="No scheduled tasks" description="Agents can schedule recurring tasks via their tools." />
         )}
       </div>
 

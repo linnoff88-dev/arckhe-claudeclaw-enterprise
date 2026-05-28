@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
+import { Select } from '../components/Select';
 import { Badge } from '../components/Badge';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyAudit } from '../components/Icons';
 
 interface AuditRow {
   PK?: string;
@@ -54,15 +56,15 @@ export function AuditLog() {
             />
             Auto-refresh
           </label>
-          <select
-            value={days}
-            onChange={(e) => setDays(Number((e.target as HTMLSelectElement).value))}
-            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-          >
-            <option value={1}>Last 24 hours</option>
-            <option value={3}>Last 3 days</option>
-            <option value={7}>Last 7 days</option>
-          </select>
+          <Select
+            value={String(days)}
+            onChange={(v) => setDays(Number(v))}
+            options={[
+              { value: '1', label: 'Last 24 hours' },
+              { value: '3', label: 'Last 3 days' },
+              { value: '7', label: 'Last 7 days' },
+            ]}
+          />
         </div>
       </div>
 
@@ -117,7 +119,7 @@ export function AuditLog() {
           </table>
         </div>
         {!loading && rows.length === 0 && (
-          <EmptyState icon="🔍" title="No audit events" description="Events will appear as actions are taken in the system." />
+          <EmptyState icon={<EmptyAudit />} title="No audit events" description="Events will appear as actions are taken in the system." />
         )}
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 import { Link, useLocation } from 'wouter-preact';
+import { ComponentChildren } from 'preact';
 
 const STORAGE_KEY = 'cce_sidebar_collapsed';
 export const sidebarCollapsed = signal(localStorage.getItem(STORAGE_KEY) === 'true');
@@ -14,27 +15,74 @@ export function toggleMobileMenu() {
   mobileMenuOpen.value = !mobileMenuOpen.value;
 }
 
+function Icon({ children, class: cls = '' }: { children: ComponentChildren; class?: string }) {
+  return (
+    <svg class={`w-[18px] h-[18px] shrink-0 ${cls}`} fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
+      {children}
+    </svg>
+  );
+}
+
 interface NavItem {
   href: string;
   label: string;
-  icon: string;
+  icon: ComponentChildren;
   section: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { href: '/', label: 'Overview', icon: '📊', section: 'Core' },
-  { href: '/agents', label: 'Agents', icon: '🤖', section: 'Core' },
-  { href: '/chat', label: 'Chat', icon: '💬', section: 'Core' },
-  { href: '/sessions', label: 'Sessions', icon: '📝', section: 'Operations' },
-  { href: '/usage', label: 'Usage', icon: '📈', section: 'Operations' },
-  { href: '/audit', label: 'Audit Log', icon: '🔍', section: 'Operations' },
-  { href: '/kill-switches', label: 'Kill Switches', icon: '🔴', section: 'Advanced' },
-  { href: '/vectors', label: 'Knowledge', icon: '📚', section: 'Advanced' },
-  { href: '/missions', label: 'Missions', icon: '🎯', section: 'Advanced' },
-  { href: '/memories', label: 'Memories', icon: '🧠', section: 'Advanced' },
-  { href: '/hive', label: 'Hive Mind', icon: '🐝', section: 'Advanced' },
-  { href: '/scheduled', label: 'Scheduled', icon: '⏰', section: 'Advanced' },
-  { href: '/warroom', label: 'War Room', icon: '🏠', section: 'Collaboration' },
+  {
+    href: '/', label: 'Overview', section: 'Core',
+    icon: <Icon><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></Icon>,
+  },
+  {
+    href: '/agents', label: 'Agents', section: 'Core',
+    icon: <Icon><path d="M12 8V4H8" /><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M2 14h2" /><path d="M20 14h2" /><path d="M15 13v2" /><path d="M9 13v2" /></Icon>,
+  },
+  {
+    href: '/chat', label: 'Chat', section: 'Core',
+    icon: <Icon><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></Icon>,
+  },
+  {
+    href: '/sessions', label: 'Sessions', section: 'Operations',
+    icon: <Icon><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></Icon>,
+  },
+  {
+    href: '/usage', label: 'Usage', section: 'Operations',
+    icon: <Icon><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></Icon>,
+  },
+  {
+    href: '/audit', label: 'Audit Log', section: 'Operations',
+    icon: <Icon><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" /></Icon>,
+  },
+  {
+    href: '/kill-switches', label: 'Kill Switches', section: 'Advanced',
+    icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><line x1="8" y1="11" x2="16" y2="11" /></Icon>,
+  },
+  {
+    href: '/vectors', label: 'Knowledge', section: 'Advanced',
+    icon: <Icon><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></Icon>,
+  },
+  {
+    href: '/missions', label: 'Missions', section: 'Advanced',
+    icon: <Icon><circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="2" /></Icon>,
+  },
+  {
+    href: '/memories', label: 'Memories', section: 'Advanced',
+    icon: <Icon><path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 2.12 1.2 3.96 2.94 4.88" /><path d="M14.5 2A5.5 5.5 0 0 1 20 7.5c0 2.12-1.2 3.96-2.94 4.88" /><path d="M8.5 12.5c0 3.04 1.57 5.7 3.5 7.5 1.93-1.8 3.5-4.46 3.5-7.5" /><path d="M6.94 12.38C5.1 13.6 4 15.69 4 18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2c0-2.31-1.1-4.4-2.94-5.62" /></Icon>,
+  },
+  {
+    href: '/hive', label: 'Hive Mind', section: 'Advanced',
+    icon: <Icon><circle cx="12" cy="5" r="3" /><circle cx="19" cy="12" r="3" /><circle cx="5" cy="12" r="3" /><circle cx="12" cy="19" r="3" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="14.5" y1="6.5" x2="17" y2="10" /><line x1="9.5" y1="6.5" x2="7" y2="10" /></Icon>,
+  },
+  {
+    href: '/scheduled', label: 'Scheduled', section: 'Advanced',
+    icon: <Icon><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></Icon>,
+  },
+  {
+    href: '/warroom', label: 'War Room', section: 'Collaboration',
+    icon: <Icon><path d="M15 10l4.553-2.276A1 1 0 0 1 21 8.618v6.764a1 1 0 0 1-1.447.894L15 14v-4z" /><rect x="3" y="6" width="12" height="12" rx="2" /></Icon>,
+  },
 ];
 
 const sections = ['Core', 'Operations', 'Advanced', 'Collaboration'];
@@ -45,7 +93,11 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
   return (
     <>
       <div class="flex items-center gap-3 h-[var(--header-height)] border-b border-border px-4 shrink-0">
-        <span class="text-2xl">🦞</span>
+        <div class="w-8 h-8 bg-gradient-to-br from-claw-500 to-purple-600 rounded-lg flex items-center justify-center">
+          <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+        </div>
         {!collapsed && (
           <div class="min-w-0">
             <h1 class="text-heading-sm text-primary font-bold truncate">ClaudeClaw</h1>
@@ -80,7 +132,7 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
                       aria-current={active ? 'page' : undefined}
                       title={collapsed ? item.label : undefined}
                     >
-                      <span class="text-base shrink-0" aria-hidden="true">{item.icon}</span>
+                      <span aria-hidden="true">{item.icon}</span>
                       {!collapsed && <span class="text-body-sm truncate">{item.label}</span>}
                     </Link>
                   );

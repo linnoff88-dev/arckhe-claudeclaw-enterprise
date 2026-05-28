@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Button } from '../components/Button';
+import { Select } from '../components/Select';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyBook } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 
@@ -71,14 +73,14 @@ export function Vectors() {
           <p class="text-body-sm text-secondary mt-1">Documents for RAG retrieval</p>
         </div>
         <div class="flex items-center gap-3">
-          <select
+          <Select
             value={scope}
-            onChange={(e) => setScope((e.target as HTMLSelectElement).value)}
-            class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-          >
-            <option value="default">Default scope</option>
-            <option value="shared">Shared</option>
-          </select>
+            onChange={setScope}
+            options={[
+              { value: 'default', label: 'Default scope' },
+              { value: 'shared', label: 'Shared' },
+            ]}
+          />
           <label class="cursor-pointer">
             <Button variant="primary" size="sm" loading={uploading}>
               Upload Document
@@ -121,7 +123,7 @@ export function Vectors() {
           </tbody>
         </table>
         {!loading && docs.length === 0 && (
-          <EmptyState icon="📚" title="No documents" description="Upload documents to enable RAG retrieval for your agents." />
+          <EmptyState icon={<EmptyBook />} title="No documents" description="Upload documents to enable RAG retrieval for your agents." />
         )}
       </div>
 

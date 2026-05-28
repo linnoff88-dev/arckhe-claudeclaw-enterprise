@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { EmptyState } from '../components/EmptyState';
+import { EmptyBrain } from '../components/Icons';
+import { Select } from '../components/Select';
 import { Skeleton } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
 
@@ -42,13 +44,11 @@ export function Memories() {
       </div>
 
       <div class="flex gap-3 mb-6">
-        <select
+        <Select
           value={agentId}
-          onChange={(e) => setAgentId((e.target as HTMLSelectElement).value)}
-          class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          {agents.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
-        </select>
+          onChange={setAgentId}
+          options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+        />
         <input
           value={chatId}
           onInput={(e) => setChatId((e.target as HTMLInputElement).value)}
@@ -87,9 +87,9 @@ export function Memories() {
           ))}
         </div>
       ) : chatId ? (
-        <EmptyState icon="🧠" title="No memories found" description="No memories exist for this conversation." />
+        <EmptyState icon={<EmptyBrain />} title="No memories found" description="No memories exist for this conversation." />
       ) : (
-        <EmptyState icon="🧠" title="Search for memories" description="Enter a chat ID to view agent memory entries." />
+        <EmptyState icon={<EmptyBrain />} title="Search for memories" description="Enter a chat ID to view agent memory entries." />
       )}
     </div>
   );

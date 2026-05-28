@@ -117,12 +117,6 @@ export function buildDashboardSpaRouter(): Hono {
     return c.body(body, 200, { 'Content-Type': 'text/css; charset=utf-8' });
   });
 
-  router.get('/warroom', async (c) => {
-    const body = await tryLoad(LEGACY_DIRS, 'warroom.html');
-    if (!body) return c.body('not found', 404, { 'Content-Type': 'text/plain' });
-    return c.body(body, 200, { 'Content-Type': 'text/html; charset=utf-8' });
-  });
-
   router.get('/healthz', (c) => c.text('ok'));
 
   // SPA catch-all: any unmatched GET under /dashboard serves index.html

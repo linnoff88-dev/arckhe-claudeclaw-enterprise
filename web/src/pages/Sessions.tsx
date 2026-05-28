@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
+import { Select } from '../components/Select';
 import { EmptyState } from '../components/EmptyState';
+import { EmptySessions } from '../components/Icons';
 import { Badge } from '../components/Badge';
 
 interface Session {
@@ -55,14 +57,11 @@ export function Sessions() {
           <h1 class="text-display-sm text-primary font-bold">Sessions</h1>
           <p class="text-body-sm text-secondary mt-1">{sessions.length} conversations</p>
         </div>
-        <select
+        <Select
           value={filterAgent}
-          onChange={(e) => setFilterAgent((e.target as HTMLSelectElement).value)}
-          class="bg-surface border border-border rounded-lg px-3 py-1.5 text-body-sm focus:ring-2 focus:ring-primary/50 outline-none"
-        >
-          <option value="">All agents</option>
-          {uniqueAgents.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+          onChange={setFilterAgent}
+          options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: a }))]}
+        />
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
@@ -128,7 +127,7 @@ export function Sessions() {
           </tbody>
         </table>
         {!loading && filtered.length === 0 && (
-          <EmptyState icon="📝" title="No sessions" description="Conversations will appear here when agents are used." />
+          <EmptyState icon={<EmptySessions />} title="No sessions" description="Conversations will appear here when agents are used." />
         )}
       </div>
     </div>
