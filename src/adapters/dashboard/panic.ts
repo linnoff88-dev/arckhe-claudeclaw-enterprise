@@ -5,9 +5,7 @@ import {
   releasePanic,
   forceReleasePanic,
 } from '../../lib/state/panic-state-repo.js';
-import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
-
-let _panicPrincipal: TokenPrincipal | null = null;
+import { authenticateDashboardToken, extractBearerToken } from '../../lib/auth/dashboard-auth.js';
 
 export function buildPanicRouter(): Hono {
   const router = new Hono();
@@ -16,7 +14,10 @@ export function buildPanicRouter(): Hono {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    _panicPrincipal = principal;
+    // Panic acquire/restore/force-release is a security-critical control.
+    if (principal.role !== 'admin') {
+      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    }
     await next();
   });
 

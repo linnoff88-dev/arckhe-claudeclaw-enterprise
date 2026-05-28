@@ -9,6 +9,10 @@ export function buildDlpRouter(): Hono {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    // DLP/exfil pattern inspection is admin-only.
+    if (principal.role !== 'admin') {
+      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    }
     await next();
   });
 

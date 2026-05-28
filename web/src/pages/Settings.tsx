@@ -4,8 +4,11 @@ import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { Modal } from '../components/Modal';
+import { Select } from '../components/Select';
 import { toast } from '../components/Toast';
 import { setTheme, themePreference } from '../lib/theme';
+
+type Role = 'viewer' | 'operator' | 'admin';
 
 interface TierInfo {
   tier: number;
@@ -19,29 +22,67 @@ interface TokenInfo {
   createdAt: string;
   lastUsedAt: string;
   active: boolean;
+  role: Role;
+  expiresAt: string | null;
+}
+
+const ROLE_OPTIONS: { value: Role; label: string }[] = [
+  { value: 'viewer', label: 'Viewer — read-only' },
+  { value: 'operator', label: 'Operator — day-to-day mutations' },
+  { value: 'admin', label: 'Admin — full control' },
+];
+
+const EXPIRY_OPTIONS: { value: string; label: string }[] = [
+  { value: '0', label: 'Never expires' },
+  { value: '30', label: '30 days' },
+  { value: '90', label: '90 days' },
+  { value: '365', label: '1 year' },
+];
+
+const ROLE_BADGE: Record<Role, 'success' | 'info' | 'default'> = {
+  admin: 'success',
+  operator: 'info',
+  viewer: 'default',
+};
+
+function formatExpiry(expiresAt: string | null): { text: string; expired: boolean } {
+  if (!expiresAt) return { text: 'Never', expired: false };
+  const ts = Date.parse(expiresAt);
+  if (!Number.isFinite(ts)) return { text: 'Never', expired: false };
+  if (ts <= Date.now()) return { text: 'Expired', expired: true };
+  return { text: new Date(ts).toLocaleDateString(), expired: false };
 }
 
 export function Settings() {
   const [tier, setTierInfo] = useState<TierInfo | null>(null);
   const [costToday, setCostToday] = useState<number>(0);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
+  const [myRole, setMyRole] = useState<Role>('viewer');
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [newLabel, setNewLabel] = useState('');
+  const [newRole, setNewRole] = useState<Role>('operator');
+  const [newExpiry, setNewExpiry] = useState('0');
   const [newToken, setNewToken] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [currentTheme, setCurrentTheme] = useState(themePreference.value);
 
+  const isAdmin = myRole === 'admin';
+
   function load() {
-    Promise.all([
+    // Each call is independent so an admin-only 403 on /tokens (for a
+    // viewer/operator) doesn't blank the rest of the page.
+    Promise.allSettled([
       api.get<TierInfo>('/tier'),
       api.get<{ costUsd: number }>('/cost-today'),
+      api.get<{ role: Role }>('/whoami'),
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
-    ]).then(([t, c, tk]) => {
-      setTierInfo(t);
-      setCostToday(c.costUsd);
-      setTokens(tk.tokens);
-    }).catch(() => {}).finally(() => setLoading(false));
+    ]).then(([t, c, who, tk]) => {
+      if (t.status === 'fulfilled') setTierInfo(t.value);
+      if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
+      if (who.status === 'fulfilled') setMyRole(who.value.role);
+      if (tk.status === 'fulfilled') setTokens(tk.value.tokens);
+    }).finally(() => setLoading(false));
   }
 
   useEffect(() => { load(); }, []);
@@ -50,7 +91,12 @@ export function Settings() {
     if (!newLabel.trim()) return;
     setCreating(true);
     try {
-      const res = await api.post<{ token: string; hashPrefix: string }>('/tokens', { label: newLabel.trim() });
+      const expiresInDays = Number(newExpiry);
+      const res = await api.post<{ token: string; hashPrefix: string }>('/tokens', {
+        label: newLabel.trim(),
+        role: newRole,
+        ...(expiresInDays > 0 ? { expiresInDays } : {}),
+      });
       setNewToken(res.token);
       load();
     } catch (err) {
@@ -106,7 +152,7 @@ export function Settings() {
         <div class="space-y-6 max-w-2xl">
           <div class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Account</h2>
-            <div class="grid grid-cols-2 gap-4">
+            <div class="grid grid-cols-3 gap-4">
               <div>
                 <p class="text-caption text-muted">Tier</p>
                 <p class="text-body font-medium text-primary">{tier?.label ?? 'Standard'}</p>
@@ -114,6 +160,10 @@ export function Settings() {
               <div>
                 <p class="text-caption text-muted">Region</p>
                 <p class="text-body font-medium text-primary">us-east-1</p>
+              </div>
+              <div>
+                <p class="text-caption text-muted">Your access</p>
+                <Badge variant={ROLE_BADGE[myRole]} class="mt-0.5">{myRole}</Badge>
               </div>
             </div>
           </div>
@@ -136,37 +186,48 @@ export function Settings() {
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-heading-sm font-semibold">API Access</h2>
-              <Button variant="primary" size="sm" onClick={() => { setCreateOpen(true); setNewLabel(''); setNewToken(null); }}>
-                Create Token
-              </Button>
+              {isAdmin && (
+                <Button variant="primary" size="sm" onClick={() => { setCreateOpen(true); setNewLabel(''); setNewRole('operator'); setNewExpiry('0'); setNewToken(null); }}>
+                  Create Token
+                </Button>
+              )}
             </div>
-            {tokens.length === 0 ? (
+            {!isAdmin ? (
+              <p class="text-body-sm text-muted">Token management requires an admin token. Your current access is <span class="font-medium text-secondary">{myRole}</span>.</p>
+            ) : tokens.length === 0 ? (
               <p class="text-body-sm text-muted">No tokens configured. Create one to enable API access.</p>
             ) : (
               <table class="w-full text-left">
                 <thead>
                   <tr class="border-b border-border">
                     <th class="py-2 text-caption text-muted font-medium">Label</th>
+                    <th class="py-2 text-caption text-muted font-medium">Role</th>
                     <th class="py-2 text-caption text-muted font-medium">Created</th>
                     <th class="py-2 text-caption text-muted font-medium">Last Used</th>
+                    <th class="py-2 text-caption text-muted font-medium">Expires</th>
                     <th class="py-2 text-caption text-muted font-medium">Status</th>
                     <th class="py-2"></th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border">
-                  {tokens.map((t) => (
-                    <tr key={t.hashPrefix}>
-                      <td class="py-2 text-body-sm text-primary">{t.label}</td>
-                      <td class="py-2 text-body-sm text-secondary">{new Date(t.createdAt).toLocaleDateString()}</td>
-                      <td class="py-2 text-body-sm text-secondary">{new Date(t.lastUsedAt).toLocaleDateString()}</td>
-                      <td class="py-2"><Badge variant={t.active ? 'success' : 'danger'}>{t.active ? 'Active' : 'Revoked'}</Badge></td>
-                      <td class="py-2">
-                        {t.active && (
-                          <button onClick={() => revokeToken(t.hashPrefix)} class="text-caption text-danger hover:underline">Revoke</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {tokens.map((t) => {
+                    const exp = formatExpiry(t.expiresAt);
+                    return (
+                      <tr key={t.hashPrefix}>
+                        <td class="py-2 text-body-sm text-primary">{t.label}</td>
+                        <td class="py-2"><Badge variant={ROLE_BADGE[t.role]}>{t.role}</Badge></td>
+                        <td class="py-2 text-body-sm text-secondary">{new Date(t.createdAt).toLocaleDateString()}</td>
+                        <td class="py-2 text-body-sm text-secondary">{new Date(t.lastUsedAt).toLocaleDateString()}</td>
+                        <td class={`py-2 text-body-sm ${exp.expired ? 'text-danger' : 'text-secondary'}`}>{exp.text}</td>
+                        <td class="py-2"><Badge variant={t.active ? 'success' : 'danger'}>{t.active ? 'Active' : 'Revoked'}</Badge></td>
+                        <td class="py-2">
+                          {t.active && (
+                            <button onClick={() => revokeToken(t.hashPrefix)} class="text-caption text-danger hover:underline">Revoke</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -237,6 +298,21 @@ export function Settings() {
                   autoFocus
                 />
               </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Role</label>
+                  <Select value={newRole} onChange={(v) => setNewRole(v as Role)} options={ROLE_OPTIONS} class="w-full" />
+                </div>
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Expiry</label>
+                  <Select value={newExpiry} onChange={setNewExpiry} options={EXPIRY_OPTIONS} class="w-full" />
+                </div>
+              </div>
+              <p class="text-caption text-muted">
+                {newRole === 'viewer' && 'Read-only access to all dashboard data.'}
+                {newRole === 'operator' && 'Can run day-to-day mutations, but not flip kill switches or manage tokens.'}
+                {newRole === 'admin' && 'Full control, including kill switches, panic, and token management.'}
+              </p>
               <div class="flex gap-3 justify-end">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
                 <Button loading={creating} onClick={createToken}>Create</Button>

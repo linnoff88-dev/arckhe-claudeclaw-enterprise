@@ -28,6 +28,8 @@ import {
   listTokens,
   revokeToken,
   hashToken,
+  isTokenRole,
+  type TokenRole,
 } from '../../lib/state/tokens-repo.js';
 import { ddb } from '../../lib/state/ddb.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
@@ -104,25 +106,43 @@ const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
  * but capped so the header can't be used to smuggle structure into
  * downstream queries.
  */
+type DashboardCtx = {
+  req: { header: (name: string) => string | undefined };
+  get: (key: 'principal') => TokenPrincipal | undefined;
+};
+
 function operatorIdentity(c: { req: { header: (name: string) => string | undefined } }): string {
   const raw = (c.req.header('x-dashboard-user') ?? '').trim();
   if (!raw) return 'dashboard:anonymous';
   return `dashboard:${raw.replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64)}`;
 }
 
-function dashboardIdentity(_c: { req: { header: (name: string) => string | undefined } }): string {
-  const p = getPrincipal();
+function dashboardIdentity(c: DashboardCtx): string {
+  const p = getPrincipal(c);
   if (p) return `dashboard:${p.tokenHash}`;
-  const auth = _c.req.header('authorization') ?? '';
+  const auth = c.req.header('authorization') ?? '';
   const token = auth.replace(/^Bearer\s+/i, '');
   if (!token) return 'dashboard:unknown';
   const hash = createHash('sha256').update(token).digest('hex');
   return `dashboard:${hash}`;
 }
 
-function dashboardOperatorLabel(): string | undefined {
-  const p = getPrincipal();
-  return p?.label;
+export const ROLE_RANK: Record<TokenRole, number> = { viewer: 0, operator: 1, admin: 2 };
+
+/**
+ * Minimum role required for a request. Reads are viewer; routine mutations
+ * are operator; security-sensitive surfaces (token management, flipping
+ * kill switches) require admin. Panic + DLP live in their own routers and
+ * are admin-gated there.
+ */
+export function requiredRole(method: string, subPath: string): TokenRole {
+  if (subPath === '/whoami') return 'viewer';
+  if (subPath.startsWith('/tokens')) return 'admin';
+  if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
+  // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
+  if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
+  if (method === 'GET') return 'viewer';
+  return 'operator';
 }
 
 function safeDashboardChatId(input: string | undefined): string {
@@ -154,14 +174,14 @@ function extractDescription(agentId: string, systemPrompt: string): string {
 
 const KILL_SWITCH_NAMES: readonly KillSwitchName[] = ALL_KILL_SWITCHES;
 
-let _principal: TokenPrincipal | null = null;
-
-function getPrincipal(): TokenPrincipal | null {
-  return _principal;
+function getPrincipal(c: DashboardCtx): TokenPrincipal | null {
+  return c.get('principal') ?? null;
 }
 
-export function buildDashboardRouter(): Hono {
-  const router = new Hono();
+type DashboardEnv = { Variables: { principal: TokenPrincipal } };
+
+export function buildDashboardRouter(): Hono<DashboardEnv> {
+  const router = new Hono<DashboardEnv>();
 
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
@@ -169,7 +189,9 @@ export function buildDashboardRouter(): Hono {
     if (!principal) {
       return c.json({ error: 'unauthorized' }, 401);
     }
-    _principal = principal;
+    // Per-request principal (not a module global) so concurrent requests
+    // can't clobber each other's identity for audit attribution.
+    c.set('principal', principal);
     // dashboard_read_disabled: gate read endpoints only, leave POST
     // (which includes the kill-switch toggle itself) reachable so we can
     // turn the switch off again.
@@ -182,7 +204,26 @@ export function buildDashboardRouter(): Hono {
         );
       }
     }
+    // Role enforcement. subPath strips the /api mount prefix.
+    const subPath = c.req.path.replace(/^\/api/, '');
+    const need = requiredRole(c.req.method, subPath);
+    if (ROLE_RANK[principal.role] < ROLE_RANK[need]) {
+      return c.json(
+        { error: 'forbidden', requiredRole: need, yourRole: principal.role },
+        403,
+      );
+    }
     await next();
+  });
+
+  router.get('/whoami', (c) => {
+    const p = getPrincipal(c);
+    return c.json({
+      role: p?.role ?? 'viewer',
+      label: p?.label ?? null,
+      hashPrefix: p?.hashPrefix16 ?? null,
+      expiresAt: p?.expiresAt ?? null,
+    });
   });
 
   router.get('/agents', async (c) => {
@@ -977,19 +1018,33 @@ export function buildDashboardRouter(): Hono {
         lastUsedAt: t.lastUsedAt,
         createdBy: t.createdBy,
         active: t.active,
+        role: t.role,
+        expiresAt: t.expiresAt ?? null,
       })),
     });
   });
 
   router.post('/tokens', async (c) => {
-    const body = await c.req.json<{ label?: string }>().catch(() => null);
+    const body = await c.req
+      .json<{ label?: string; role?: TokenRole; expiresInDays?: number }>()
+      .catch(() => null);
     if (!body?.label) return c.json({ error: 'label_required' }, 400);
+    if (body.role !== undefined && !isTokenRole(body.role)) {
+      return c.json({ error: 'invalid_role', valid: ['viewer', 'operator', 'admin'] }, 400);
+    }
+    const role: TokenRole = body.role ?? 'operator';
+    const expiresInDays =
+      typeof body.expiresInDays === 'number' && body.expiresInDays > 0
+        ? Math.min(3650, Math.floor(body.expiresInDays))
+        : undefined;
     const identity = dashboardIdentity(c);
-    const { raw, record } = await createToken(body.label, identity);
+    const { raw, record } = await createToken(body.label, identity, role, expiresInDays);
     return c.json({
       token: raw,
       hashPrefix: record.tokenHash.slice(0, 16),
       label: record.label,
+      role: record.role,
+      expiresAt: record.expiresAt ?? null,
     }, 201);
   });
 

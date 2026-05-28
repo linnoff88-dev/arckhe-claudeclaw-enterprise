@@ -11,9 +11,7 @@ import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
 import { getChannel } from '../../lib/warroom/events.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
-import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
-
-let _warroomPrincipal: TokenPrincipal | null = null;
+import { authenticateDashboardToken, extractBearerToken } from '../../lib/auth/dashboard-auth.js';
 
 export function buildWarroomRouter(): Hono {
   const router = new Hono();
@@ -22,7 +20,6 @@ export function buildWarroomRouter(): Hono {
     const raw = extractBearerToken(c.req.header('authorization'), c.req.query('token'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    _warroomPrincipal = principal;
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
     await next();
