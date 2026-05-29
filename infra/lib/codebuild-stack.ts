@@ -131,15 +131,18 @@ export class CodeBuildStack extends Stack {
         owner: props.githubOwner,
         repo: props.githubRepo,
         branchOrRef: branch,
-        // Auto-trigger a build on every push to the target branch. An EMPTY
-        // webhookFilters array does NOT enable a webhook (CDK only turns the
-        // webhook on when there's at least one filter group), which is why
-        // pushes were not firing builds. We must set webhook:true and supply
-        // a real filter group. Webhook creation uses the account-level GitHub
-        // source credential (a PERSONAL_ACCESS_TOKEN already imported here).
+        // Auto-deploy on tagged releases only, NOT on every push to main.
+        // A tag push arrives as an EVENT=PUSH with HEAD_REF refs/tags/<tag>;
+        // andTagIs() matches that ref. The pattern below matches v-prefixed
+        // semver tags (v1.2.3, v2.0.0-rc1, ...). Broaden to '.*' to fire on
+        // any tag, or change the prefix to match your release convention.
+        //
+        // Note: an EMPTY webhookFilters array does NOT enable a webhook (CDK
+        // only turns it on with at least one filter group). Webhook creation
+        // uses the account-level GitHub PERSONAL_ACCESS_TOKEN source credential.
         webhook: true,
         webhookFilters: [
-          FilterGroup.inEventOf(EventAction.PUSH).andBranchIs(branch),
+          FilterGroup.inEventOf(EventAction.PUSH).andTagIs('v.*'),
         ],
       }),
       buildSpec: BuildSpec.fromSourceFilename('buildspec.yml'),
