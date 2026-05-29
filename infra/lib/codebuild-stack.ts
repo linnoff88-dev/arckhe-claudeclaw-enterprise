@@ -13,6 +13,8 @@ import {
   BuildSpec,
   LinuxBuildImage,
   BuildEnvironmentVariableType,
+  FilterGroup,
+  EventAction,
 } from 'aws-cdk-lib/aws-codebuild';
 import {
   Role,
@@ -129,7 +131,16 @@ export class CodeBuildStack extends Stack {
         owner: props.githubOwner,
         repo: props.githubRepo,
         branchOrRef: branch,
-        webhookFilters: [],
+        // Auto-trigger a build on every push to the target branch. An EMPTY
+        // webhookFilters array does NOT enable a webhook (CDK only turns the
+        // webhook on when there's at least one filter group), which is why
+        // pushes were not firing builds. We must set webhook:true and supply
+        // a real filter group. Webhook creation uses the account-level GitHub
+        // source credential (a PERSONAL_ACCESS_TOKEN already imported here).
+        webhook: true,
+        webhookFilters: [
+          FilterGroup.inEventOf(EventAction.PUSH).andBranchIs(branch),
+        ],
       }),
       buildSpec: BuildSpec.fromSourceFilename('buildspec.yml'),
     });
