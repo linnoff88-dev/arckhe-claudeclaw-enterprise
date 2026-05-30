@@ -87,7 +87,15 @@ export interface AuditEvent {
     | 'cost_cap_blocked'
     // v5.6: track progress
     | 'v5_track_item_started'
-    | 'v5_track_item_completed';
+    | 'v5_track_item_completed'
+    // v5.7: auth + token lifecycle + guardrail
+    | 'token_created'
+    | 'token_revoked'
+    | 'auth_failure'
+    | 'guardrail_intervention'
+    // v5.7: audit self-silence marker — emitted when a non-allowlisted
+    // event is dropped while audit_log_disabled is active.
+    | 'audit_suppressed';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */
@@ -108,17 +116,54 @@ export interface AuditEvent {
   operatorLabel?: string;
 }
 
+/**
+ * Actions that MUST be written durably even when the 'audit_log_disabled'
+ * kill switch is active. An attacker who trips that switch must not be able
+ * to hide that panic was engaged/restored/force-released, that auth attempts
+ * failed, or that other writes were being suppressed. Keep this list tight —
+ * it is the set of break-glass-proof security events.
+ */
+const ALWAYS_AUDITED_ACTIONS: ReadonlySet<AuditEvent['action']> = new Set([
+  'panic_triggered',
+  'panic_restored',
+  'panic_repaired',
+  'panic_force_released',
+  'auth_failure',
+  'audit_suppressed',
+]);
+
+// Dedupe window for the 'audit_suppressed' marker so a flood of dropped
+// events while the switch is on produces at most one marker per window
+// instead of spamming the immutable trail.
+const SUPPRESSION_MARKER_WINDOW_MS = 60_000;
+let _lastSuppressionMarkerAt = 0;
+
 export async function writeAudit(event: AuditEvent): Promise<void> {
-  // Break-glass: dropping audit writes is itself an auditable action, so
-  // we record the disable to stdout but skip the durable write.
-  const killed = await isKillSwitchActive('audit_log_disabled').catch(() => ({
-    active: false,
-  }));
+  // Break-glass: dropping audit writes is itself an auditable action.
+  const alwaysAudit = ALWAYS_AUDITED_ACTIONS.has(event.action);
+  const killed = alwaysAudit
+    ? { active: false }
+    : await isKillSwitchActive('audit_log_disabled').catch(() => ({
+        active: false,
+      }));
   if (killed.active) {
     logger.warn(
       { action: event.action, agentId: event.agentId },
       'audit_log_disabled kill switch active; dropping audit write',
     );
+    // Emit a durable, deduped suppression marker so the immutable trail
+    // still records that suppression happened. The marker itself is on the
+    // always-audited allowlist, so this recursion terminates after one hop.
+    const now = Date.now();
+    if (now - _lastSuppressionMarkerAt >= SUPPRESSION_MARKER_WINDOW_MS) {
+      _lastSuppressionMarkerAt = now;
+      void writeAudit({
+        action: 'audit_suppressed',
+        agentId: event.agentId,
+        result: 'blocked',
+        detail: { suppressedAction: event.action },
+      });
+    }
     return;
   }
 

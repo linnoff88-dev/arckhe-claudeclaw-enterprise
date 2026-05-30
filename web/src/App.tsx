@@ -84,7 +84,7 @@ function AppShell() {
             <Route path="/sessions" component={Sessions} />
             <Route path="/usage" component={Usage} />
             <Route path="/audit" component={AuditLog} />
-            <Route path="/kill-switches" component={KillSwitches} />
+            <Route path="/kill-switches"><RequireRole need="admin"><KillSwitches /></RequireRole></Route>
             <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>
             <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
             <Route path="/vectors" component={Vectors} />

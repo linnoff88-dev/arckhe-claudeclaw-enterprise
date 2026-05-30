@@ -22,6 +22,17 @@ describe('AuditEvent action union', () => {
     expect(events.length).toBe(10);
   });
 
+  it('accepts the v5.7 auth/token/guardrail/suppression actions', () => {
+    const events: AuditEvent[] = [
+      { action: 'token_created' },
+      { action: 'token_revoked' },
+      { action: 'auth_failure', result: 'blocked' },
+      { action: 'guardrail_intervention' },
+      { action: 'audit_suppressed', detail: { suppressedAction: 'agent_turn' } },
+    ];
+    expect(events.length).toBe(5);
+  });
+
   it('carries userId as top-level field', () => {
     const e: AuditEvent = {
       action: 'agent_turn',

@@ -1,9 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { ALL_KILL_SWITCHES, type KillSwitchName } from './kill-switches-repo.js';
+import { ALL_KILL_SWITCHES, KILL_SWITCH_META, type KillSwitchName } from './kill-switches-repo.js';
 
 describe('kill switches inventory', () => {
-  it('exports all 33 named switches (19 pre-v5.6 + 14 v5.6)', () => {
-    expect(ALL_KILL_SWITCHES.length).toBe(33);
+  it('exports all 35 named switches (19 pre-v5.6 + 14 v5.6 + 2 v5.7)', () => {
+    expect(ALL_KILL_SWITCHES.length).toBe(35);
+  });
+
+  it('includes the v5.7 incident switches', () => {
+    const v57: KillSwitchName[] = ['telegram_signature_check_disabled', 'sessions_frozen'];
+    for (const s of v57) {
+      expect(ALL_KILL_SWITCHES).toContain(s);
+    }
+  });
+
+  it('has META for every switch', () => {
+    for (const s of ALL_KILL_SWITCHES) {
+      expect(KILL_SWITCH_META[s]).toBeDefined();
+      expect(KILL_SWITCH_META[s].description.length).toBeGreaterThan(0);
+    }
   });
 
   it('includes document_gen_disabled (C1)', () => {

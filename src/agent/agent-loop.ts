@@ -33,6 +33,7 @@ import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
+import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
 
 
 const TOOL_TURN_LIMIT = 5;
@@ -153,6 +154,59 @@ function buildUserContent(
   // Bedrock requires text last when mixed with media; describe-then-text works fine.
   blocks.push({ text: userText || 'What can you tell me about this?' });
   return blocks;
+}
+
+/**
+ * DLP egress scan over the assistant's final reply before it leaves the
+ * system. scanForExfil() internally respects the exfil_guard_disabled kill
+ * switch (returns no matches when tripped) and audits block hits + oversized
+ * payloads, so this just acts on the result. On a block-severity match the
+ * offending spans are redacted out of the returned text rather than withheld
+ * wholesale, so the user still gets a usable reply. Warn-severity matches are
+ * logged only. Never throws — a scan failure must not drop the turn.
+ */
+async function scanOutboundReply(
+  text: string,
+  ctx: { agentId: string; chatId: string },
+): Promise<string> {
+  if (!text) return text;
+  try {
+    const result = await scanForExfil(text);
+    if (result.matches.length === 0) return text;
+
+    if (result.blocked) {
+      // scanForExfil already wrote the exfil_blocked audit event; redact the
+      // matched secrets out of the outbound text using the active pattern set.
+      const patterns = await getActivePatterns().catch(() => undefined);
+      const redacted = redactMatches(text, patterns);
+      logger.warn(
+        {
+          agentId: ctx.agentId,
+          chatId: ctx.chatId,
+          patterns: result.matches.map((m) => m.patternId),
+        },
+        'exfil: blocked-severity match in outbound reply, redacting',
+      );
+      return redacted;
+    }
+
+    // Warn-only: surface in logs but let the reply through unchanged.
+    logger.warn(
+      {
+        agentId: ctx.agentId,
+        chatId: ctx.chatId,
+        patterns: result.matches.map((m) => m.patternId),
+      },
+      'exfil: warn-severity match in outbound reply',
+    );
+    return text;
+  } catch (err) {
+    logger.error(
+      { agentId: ctx.agentId, chatId: ctx.chatId, err: truncateForLog(String(err), 200) },
+      'exfil: outbound scan failed, passing reply through',
+    );
+    return text;
+  }
 }
 
 export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
@@ -307,8 +361,12 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       ...(req.userId ? { userId: req.userId } : {}),
       result: 'ok',
     });
+    const safeText = await scanOutboundReply(initial.text, {
+      agentId: req.agentId,
+      chatId: req.chatId,
+    });
     return {
-      text: initial.text,
+      text: safeText,
       modelId: initial.modelId,
       costUsd: initial.costUsd,
       latencyMs,
@@ -465,8 +523,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     result: 'ok',
   });
 
+  const safeText = await scanOutboundReply(finalText, {
+    agentId: req.agentId,
+    chatId: req.chatId,
+  });
+
   return {
-    text: finalText,
+    text: safeText,
     modelId,
     costUsd,
     latencyMs,

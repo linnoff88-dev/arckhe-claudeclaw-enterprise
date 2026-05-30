@@ -36,6 +36,8 @@
  *   chaos_bedrock_throttle_sonnet  — inject synthetic throttle on Sonnet
  *   chaos_bedrock_throttle_haiku   — inject synthetic throttle on Haiku
  *   chaos_secrets_throttle         — inject synthetic throttle on SecretsManager
+ *   telegram_signature_check_disabled — skip Telegram webhook signature verification (break-glass only)
+ *   sessions_frozen                — block new agent turns from being processed
  */
 
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
@@ -84,7 +86,11 @@ export type KillSwitchName =
   | 'chaos_bedrock_throttle_opus'
   | 'chaos_bedrock_throttle_sonnet'
   | 'chaos_bedrock_throttle_haiku'
-  | 'chaos_secrets_throttle';
+  | 'chaos_secrets_throttle'
+  // integration signature verification
+  | 'telegram_signature_check_disabled'
+  // session processing
+  | 'sessions_frozen';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -120,6 +126,8 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'chaos_bedrock_throttle_sonnet',
   'chaos_bedrock_throttle_haiku',
   'chaos_secrets_throttle',
+  'telegram_signature_check_disabled',
+  'sessions_frozen',
 ];
 
 interface CacheEntry {
@@ -215,9 +223,11 @@ export const KILL_SWITCH_META: Record<KillSwitchName, KillSwitchMeta> = {
   memory_context_v2_disabled: { description: 'Fall back to v4 memory context retrieval path.', category: 'Agent Behavior' },
   hooks_disabled: { description: 'Skip all hook dispatch for agent events.', category: 'Agent Behavior' },
   skills_disabled: { description: 'Skip all skill invocations during agent turns.', category: 'Agent Behavior' },
+  sessions_frozen: { description: 'Block new agent turns from being processed.', category: 'Agent Behavior' },
   telegram_posting: { description: 'Block outbound Telegram message sends.', category: 'Integrations' },
   slack_posting: { description: 'Block outbound Slack message sends.', category: 'Integrations' },
   slack_signature_check_disabled: { description: 'Skip HMAC verification on Slack webhooks. Break-glass only.', category: 'Integrations' },
+  telegram_signature_check_disabled: { description: 'Skip signature verification on Telegram webhooks. Break-glass only.', category: 'Integrations' },
   media_upload_disabled: { description: 'Refuse Telegram media downloads and processing.', category: 'Integrations' },
   image_gen_disabled: { description: 'Disable image generation add-on.', category: 'Integrations' },
   tts_disabled: { description: 'Disable text-to-speech add-on.', category: 'Integrations' },

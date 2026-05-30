@@ -32,6 +32,7 @@ import {
   type TokenRole,
 } from '../../lib/state/tokens-repo.js';
 import { ddb } from '../../lib/state/ddb.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
 import {
@@ -187,6 +188,26 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) {
+      // M8: every failed dashboard auth is an always-audited security event.
+      // Never log the token value; capture path + source IP for triage.
+      const sourceIp =
+        c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+        c.req.header('x-real-ip') ??
+        null;
+      logger.warn(
+        { path: c.req.path, method: c.req.method, sourceIp },
+        'dashboard auth failure',
+      );
+      void writeAudit({
+        action: 'auth_failure',
+        surface: 'dashboard',
+        result: 'blocked',
+        detail: {
+          path: c.req.path,
+          method: c.req.method,
+          ...(sourceIp ? { sourceIp } : {}),
+        },
+      });
       return c.json({ error: 'unauthorized' }, 401);
     }
     // Per-request principal (not a module global) so concurrent requests
@@ -1039,6 +1060,22 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         : undefined;
     const identity = dashboardIdentity(c);
     const { raw, record } = await createToken(body.label, identity, role, expiresInDays);
+    // A4: audit token creation. Record the label/role/hashPrefix only —
+    // never the raw token value.
+    const principal = getPrincipal(c);
+    void writeAudit({
+      action: 'token_created',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: principal?.label ?? 'dashboard',
+      detail: {
+        label: record.label,
+        role: record.role,
+        hashPrefix: record.tokenHash.slice(0, 16),
+        ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+      },
+    });
     return c.json({
       token: raw,
       hashPrefix: record.tokenHash.slice(0, 16),
@@ -1054,6 +1091,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const match = tokens.find((t) => t.tokenHash.startsWith(prefix));
     if (!match) return c.json({ error: 'token_not_found' }, 404);
     const ok = await revokeToken(match.tokenHash);
+    // A4: audit token revocation. Label/role/hashPrefix only, no token value.
+    const principal = getPrincipal(c);
+    void writeAudit({
+      action: 'token_revoked',
+      surface: 'dashboard',
+      result: ok ? 'ok' : 'error',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: principal?.label ?? 'dashboard',
+      detail: {
+        label: match.label,
+        role: match.role,
+        hashPrefix: match.tokenHash.slice(0, 16),
+      },
+    });
     return c.json({ ok, hashPrefix: prefix });
   });
 
@@ -1154,17 +1205,37 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         400,
       );
     }
+    // C1: attribution comes from the authenticated principal, never the
+    // client. Capture the prior value so the audit records old -> new.
+    const principal = getPrincipal(c);
+    const operatorLabel = principal?.label ?? 'dashboard';
+    const newValue = Boolean(body.active);
+    const before = await isKillSwitchActive(body.name);
     await setKillSwitch(
       body.name,
-      Boolean(body.active),
+      newValue,
       body.reason ?? 'set via dashboard API',
-      'dashboard',
+      operatorLabel,
     );
     logger.warn(
-      { switch: body.name, active: body.active, reason: body.reason },
+      { switch: body.name, active: newValue, reason: body.reason, operatorLabel },
       'kill switch set',
     );
-    return c.json({ ok: true, name: body.name, active: Boolean(body.active) });
+    // C2: durable audit of which switch flipped, by whom, old -> new.
+    void writeAudit({
+      action: 'kill_switch_set',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel,
+      detail: {
+        switch: body.name,
+        oldValue: before.active,
+        newValue,
+        ...(body.reason ? { reason: body.reason } : {}),
+      },
+    });
+    return c.json({ ok: true, name: body.name, active: newValue });
   });
 
   return router;

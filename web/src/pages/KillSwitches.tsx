@@ -11,6 +11,7 @@ interface KillSwitch {
   reason?: string;
   description?: string;
   category?: string;
+  setBy?: string;
 }
 
 type ToggleState = 'idle' | 'pending' | 'propagating';
@@ -137,6 +138,9 @@ export function KillSwitches() {
                       </p>
                       {s.active && s.reason && (
                         <p class="text-caption text-danger mb-3 italic">Reason: {s.reason}</p>
+                      )}
+                      {s.setBy && (
+                        <p class="text-caption text-muted mb-3">Set by {s.setBy}</p>
                       )}
                       {state === 'propagating' && (
                         <div class={`text-caption mb-3 font-medium ${isEmergency ? 'text-warning' : 'text-muted'}`}>

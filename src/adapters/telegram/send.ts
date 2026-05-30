@@ -8,6 +8,7 @@
 
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { getAgent } from '../../lib/state/agents-repo.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 
 interface TokenMap {
   [agentId: string]: string;
@@ -116,6 +117,14 @@ export async function sendMessage(
   if (!token) {
     return { ok: false, error: `no Telegram token for agent '${agentId}'` };
   }
+  const posting = await isKillSwitchActive('telegram_posting');
+  if (posting.active) {
+    logger.warn(
+      { agentId, chatId },
+      'telegram_posting kill switch active; skipping sendMessage',
+    );
+    return { ok: false, error: 'telegram_posting kill switch active' };
+  }
   const body: Record<string, unknown> = { chat_id: chatId, text };
   if (options.replyToMessageId) body.reply_to_message_id = options.replyToMessageId;
   if (options.parseMode) body.parse_mode = options.parseMode;
@@ -199,6 +208,14 @@ export async function sendVoice(
   const token = getBotToken(agentId);
   if (!token) {
     return { ok: false, error: `no Telegram token for agent '${agentId}'` };
+  }
+  const posting = await isKillSwitchActive('telegram_posting');
+  if (posting.active) {
+    logger.warn(
+      { agentId, chatId },
+      'telegram_posting kill switch active; skipping sendVoice',
+    );
+    return { ok: false, error: 'telegram_posting kill switch active' };
   }
   const fd = new FormData();
   fd.append('chat_id', String(chatId));

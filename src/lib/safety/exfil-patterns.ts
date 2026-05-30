@@ -24,7 +24,7 @@ export const BUILTIN_PATTERNS: ExfilPattern[] = [
     id: 'aws_secret_key',
     name: 'AWS Secret Key',
     regex: '[A-Za-z0-9/+=]{40}',
-    severity: 'warn',
+    severity: 'block',
     enabled: true,
   },
   {

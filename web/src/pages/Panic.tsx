@@ -14,6 +14,9 @@ interface PanicState {
   triggeredBy?: string;
   reason?: string;
   snapshot?: Record<string, boolean>;
+  releasedAt?: string;
+  releasedBy?: string;
+  forceReleased?: boolean;
 }
 
 type Action = 'engage' | 'restore' | 'force';
@@ -129,6 +132,13 @@ export function Panic() {
             Engaging panic immediately trips every kill switch and blocks all agent activity. Use it only for an active
             incident. The current switch state is snapshotted so it can be restored afterward.
           </p>
+          {(state?.releasedBy || state?.releasedAt) && (
+            <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-body-sm mb-6 max-w-lg">
+              <dt class="text-muted">{state?.forceReleased ? 'Force released by' : 'Released by'}</dt>
+              <dd class="text-primary">{state?.releasedBy || 'n/a'}</dd>
+              <dt class="text-muted">Released at</dt><dd class="text-primary">{fmt(state?.releasedAt)}</dd>
+            </dl>
+          )}
           <Button variant="danger" onClick={() => setAction('engage')}>Engage panic</Button>
         </div>
       )}
