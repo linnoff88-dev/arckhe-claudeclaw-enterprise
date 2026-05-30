@@ -39,4 +39,9 @@ describe('requiredRole', () => {
     expect(requiredRole('DELETE', '/export')).toBe('admin');
     expect(requiredRole('GET', '/export')).toBe('viewer');
   });
+
+  it('lets a viewer reach the Jarvis voice + manifest paths', () => {
+    expect(requiredRole('GET', '/jarvis/voice')).toBe('viewer');
+    expect(requiredRole('GET', '/jarvis/manifest')).toBe('viewer');
+  });
 });

@@ -73,6 +73,11 @@ describe('env.ts', () => {
       BEDROCK_EMBED_MODEL: 'amazon.titan-embed-text-v2:0',
       BEDROCK_GUARDRAIL_VERSION: 'DRAFT',
       CONFIG_CACHE_TTL_SECONDS: 300,
+      NOVA_SONIC_MODEL: 'amazon.nova-2-sonic-v1:0',
+      JARVIS_MAX_SESSION_SECONDS: 420,
+      JARVIS_VOICE_ID: 'Tiffany',
+      JARVIS_MAX_CONCURRENT_SESSIONS: 5,
+      NOVA_HTTP2_TIMEOUT_MS: 470_000,
     };
 
     it('returns false when neither Bedrock nor surface is set', () => {

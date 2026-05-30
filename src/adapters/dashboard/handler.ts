@@ -151,6 +151,11 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
+  // Jarvis read-only co-pilot — viewer can use voice + read the manifest. The
+  // /api/jarvis sub-router does its own auth + fail-closed isJarvisEnabled gate;
+  // these entries codify the role matrix (Reference Contracts C, JARVIS-PLAN §5).
+  if (subPath === '/jarvis/voice') return 'viewer';
+  if (subPath === '/jarvis/manifest') return 'viewer';
   if (method === 'GET') return 'viewer';
   return 'operator';
 }
@@ -1333,7 +1338,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   return router;
 }
 
-interface DDBRow {
+export interface DDBRow {
   [k: string]: unknown;
 }
 
@@ -1382,7 +1387,7 @@ async function collectAllPages(
   return out;
 }
 
-interface AgentHealth {
+export interface AgentHealth {
   lastMessageAt: string | null;
   messagesLast24h: number;
   errorsLast24h: number;
@@ -1396,7 +1401,7 @@ interface AgentHealth {
  * Reads token-usage (volume + latency) and the audit-log GSI (errors).
  * Both reads fail soft so one bad partition does not break the rollup.
  */
-async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
+export async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
   const now = Date.now();
   const today = new Date().toISOString().slice(0, 10);
   const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
@@ -1478,7 +1483,7 @@ async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
   };
 }
 
-async function collectAcrossDays(
+export async function collectAcrossDays(
   table: string,
   days: number,
   buildExpr: (day: string) => {
