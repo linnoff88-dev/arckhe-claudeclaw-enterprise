@@ -1,22 +1,34 @@
 /**
- * Nova 2 Sonic bidirectional-stream wrapper — TYPES ONLY at Phase 0.
+ * Nova 2 Sonic bidirectional-stream wrapper (JARVIS-PLAN.md 01 + §1c).
  *
- * The implementation (a dedicated HTTP/2 client via NodeHttp2Handler, the
- * async-generator input pipe, the event parser, and barge-in handling) lands
- * in Phase 1. Phase 0 ships only the public interface so the relay and tests
- * can compile against a stable shape.
+ * Owns a dedicated HTTP/2 client (the existing Converse client is HTTP/1.1),
+ * an async-generator input pipe fed by a backpressure-aware queue, and the
+ * output event loop. One wrapper == one bidirectional stream == one session.
  *
- * Verified AWS facts (JARVIS-PLAN.md §1c — do NOT regress):
- *   - model: amazon.nova-2-sonic-v1:0 (v1 is legacy/EOL 2026-09-14).
- *   - API: InvokeModelWithBidirectionalStream over HTTP/2; IAM action is
- *     bedrock:InvokeModel (there is NO *WithBidirectionalStream action).
- *   - the stream HARD-CLOSES at 8 minutes → JARVIS_MAX_SESSION_SECONDS < 480.
+ * Verified AWS facts (§1c — do NOT regress):
+ *   - model amazon.nova-2-sonic-v1:0; API InvokeModelWithBidirectionalStream
+ *     over HTTP/2; IAM action bedrock:InvokeModel (no *BidirectionalStream).
+ *   - the stream HARD-CLOSES at 8 min; the HTTP/2 timeout aligns to < 480s.
  *   - audio: input 16kHz PCM in ≥32ms frames; output 24kHz PCM.
- *   - Nova 2 input events: sessionStart, promptStart, contentStart, audioInput,
- *     contentEnd, promptEnd, sessionEnd (NOT the Converse-style contentBlock*).
- *     // SCHEMA-TBD: verify exact field casing against the live SDK before
- *     // coding the parser (Phase 1 pre-blocker).
+ *   - Nova 2 events: sessionStart → promptStart → contentStart → audioInput →
+ *     contentEnd → promptEnd → sessionEnd (+ toolUse/toolResult), NOT the
+ *     Converse-style contentBlock* names.
+ *
+ * // SCHEMA-TBD: the exact event field CASING lives inside the chunk bytes
+ * (JSON), not the SDK types — confirm it against a live staging stream-open
+ * before production. The parser below is intentionally defensive
+ * (optional-chaining + first-key dispatch) so a casing surprise degrades to a
+ * dropped frame rather than a crash.
  */
+
+import { randomUUID } from 'node:crypto';
+import {
+  BedrockRuntimeClient,
+  InvokeModelWithBidirectionalStreamCommand,
+  type InvokeModelWithBidirectionalStreamInput,
+} from '@aws-sdk/client-bedrock-runtime';
+import { NodeHttp2Handler } from '@smithy/node-http-handler';
+import { logger } from '../../observability/logger.js';
 
 export interface NovaSonicCallbacks {
   onAudioOut(base64Pcm24k: string): void;
@@ -46,12 +58,267 @@ export interface NovaSonicSession {
   readonly isActive: boolean;
 }
 
-/**
- * Open a Nova 2 Sonic bidirectional session. Phase 1 implementation.
- */
+// ── Lazy HTTP/2 client ──────────────────────────────────────────────
+let _novaClient: BedrockRuntimeClient | null = null;
+function novaSonicBedrockClient(region: string): BedrockRuntimeClient {
+  if (!_novaClient) {
+    const timeout = Number(process.env.NOVA_HTTP2_TIMEOUT_MS ?? 470_000);
+    _novaClient = new BedrockRuntimeClient({
+      region,
+      requestHandler: new NodeHttp2Handler({
+        requestTimeout: timeout,
+        sessionTimeout: timeout,
+        disableConcurrentStreams: false,
+        maxConcurrentStreams: 20,
+      }),
+    });
+  }
+  return _novaClient;
+}
+
+/** Test seam: inject a fake client (the mock-stream test sets this). */
+let _clientOverride: BedrockRuntimeClient | null = null;
+export function __setNovaClientForTest(c: BedrockRuntimeClient | null): void {
+  _clientOverride = c;
+}
+
+// ── Backpressure-aware input queue ──────────────────────────────────
+type InputEvent = Record<string, unknown>;
+
+class AsyncQueue<T> {
+  private queue: T[] = [];
+  private waiting: Array<(r: IteratorResult<T, undefined>) => void> = [];
+  private closed = false;
+
+  push(item: T): void {
+    if (this.closed) return;
+    const w = this.waiting.shift();
+    if (w) w({ value: item, done: false });
+    else this.queue.push(item);
+  }
+
+  get depth(): number {
+    return this.queue.length;
+  }
+
+  close(): void {
+    this.closed = true;
+    let w: ((r: IteratorResult<T, undefined>) => void) | undefined;
+    while ((w = this.waiting.shift())) w({ value: undefined, done: true });
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T, undefined> {
+    return {
+      next: (): Promise<IteratorResult<T, undefined>> => {
+        if (this.queue.length) return Promise.resolve({ value: this.queue.shift() as T, done: false });
+        if (this.closed) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => this.waiting.push(resolve));
+      },
+    };
+  }
+}
+
+// Drop audio frames if the queue backs up beyond ~1s of 20ms frames so a slow
+// stream cannot grow memory unbounded (a counter surfaces the drops).
+const MAX_QUEUE_DEPTH = 50;
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const wrap = (event: InputEvent): InvokeModelWithBidirectionalStreamInput =>
+  ({ chunk: { bytes: enc.encode(JSON.stringify({ event })) } }) as InvokeModelWithBidirectionalStreamInput;
+
 export function createNovaSonicSession(
-  _opts: NovaSonicSessionOptions,
-  _callbacks: NovaSonicCallbacks,
+  opts: NovaSonicSessionOptions,
+  callbacks: NovaSonicCallbacks,
 ): NovaSonicSession {
-  throw new Error('createNovaSonicSession is not implemented until Jarvis Phase 1 (voice).');
+  const promptName = randomUUID();
+  const audioContentName = randomUUID();
+  const queue = new AsyncQueue<InputEvent>();
+  let active = true;
+  let droppedFrames = 0;
+  let barInterrupted = false;
+
+  // ── input event builders (SCHEMA-TBD casing) ──────────────────────
+  const sessionStart: InputEvent = {
+    sessionStart: {
+      inferenceConfiguration: { maxTokens: opts.maxTokens ?? 1024, topP: 0.9, temperature: 0.7 },
+    },
+  };
+  const promptStart: InputEvent = {
+    promptStart: {
+      promptName,
+      textOutputConfiguration: { mediaType: 'text/plain' },
+      audioOutputConfiguration: {
+        mediaType: 'audio/lpcm',
+        sampleRateHertz: 24000,
+        sampleSizeBits: 16,
+        channelCount: 1,
+        voiceId: opts.voiceId ?? 'Tiffany',
+        encoding: 'base64',
+        audioType: 'SPEECH',
+      },
+      toolUseOutputConfiguration: { mediaType: 'application/json' },
+      toolConfiguration: {
+        tools: opts.tools.map((t) => ({
+          toolSpec: { name: t.name, description: t.description, inputSchema: { json: t.inputSchema } },
+        })),
+      },
+    },
+  };
+  const sysContentName = randomUUID();
+  const systemContentStart: InputEvent = {
+    contentStart: { promptName, contentName: sysContentName, type: 'TEXT', role: 'SYSTEM', textInputConfiguration: { mediaType: 'text/plain' } },
+  };
+  const systemTextInput: InputEvent = { textInput: { promptName, contentName: sysContentName, content: opts.systemPrompt } };
+  const systemContentEnd: InputEvent = { contentEnd: { promptName, contentName: sysContentName } };
+  const audioContentStart: InputEvent = {
+    contentStart: {
+      promptName,
+      contentName: audioContentName,
+      type: 'AUDIO',
+      role: 'USER',
+      audioInputConfiguration: { mediaType: 'audio/lpcm', sampleRateHertz: 16000, sampleSizeBits: 16, channelCount: 1, audioType: 'SPEECH', encoding: 'base64' },
+    },
+  };
+
+  async function* inputGenerator(): AsyncGenerator<InvokeModelWithBidirectionalStreamInput> {
+    yield wrap(sessionStart);
+    yield wrap(promptStart);
+    yield wrap(systemContentStart);
+    yield wrap(systemTextInput);
+    yield wrap(systemContentEnd);
+    yield wrap(audioContentStart);
+    for await (const ev of queue) {
+      yield wrap(ev);
+    }
+  }
+
+  // ── output dispatch ───────────────────────────────────────────────
+  const pendingTool: { toolUseId?: string; toolName?: string; content: string } = { content: '' };
+
+  function dispatch(event: Record<string, unknown>): void {
+    const e = event as Record<string, Record<string, unknown> | undefined>;
+    if (e.audioOutput) {
+      const content = e.audioOutput.content;
+      if (typeof content === 'string') callbacks.onAudioOut(content);
+      return;
+    }
+    if (e.textOutput) {
+      const content = String(e.textOutput.content ?? '');
+      const role = (e.textOutput.role === 'USER' ? 'USER' : 'ASSISTANT') as 'USER' | 'ASSISTANT';
+      // Barge-in: Nova marks an interrupted assistant turn; forward once.
+      if (/interrupted/i.test(content) && !barInterrupted) {
+        barInterrupted = true;
+        callbacks.onBargeIn();
+      }
+      callbacks.onTextTranscript(content, role);
+      return;
+    }
+    if (e.toolUse) {
+      const tu = e.toolUse;
+      if (tu.toolUseId) pendingTool.toolUseId = String(tu.toolUseId);
+      if (tu.toolName) pendingTool.toolName = String(tu.toolName);
+      if (tu.content !== undefined) pendingTool.content += typeof tu.content === 'string' ? tu.content : JSON.stringify(tu.content);
+      return;
+    }
+    if (e.contentEnd) {
+      const type = String((e.contentEnd as { type?: string }).type ?? '');
+      if (type === 'TOOL' && pendingTool.toolUseId && pendingTool.toolName) {
+        void finishToolUse();
+      }
+      return;
+    }
+    if (e.completionEnd) {
+      callbacks.onTextTranscript('', 'ASSISTANT'); // marks end-of-turn for speaking_stop
+      return;
+    }
+  }
+
+  async function finishToolUse(): Promise<void> {
+    const id = pendingTool.toolUseId!;
+    const name = pendingTool.toolName!;
+    let input: Record<string, unknown> = {};
+    try {
+      input = pendingTool.content ? (JSON.parse(pendingTool.content) as Record<string, unknown>) : {};
+    } catch {
+      input = {};
+    }
+    pendingTool.toolUseId = undefined;
+    pendingTool.toolName = undefined;
+    pendingTool.content = '';
+    let result: Record<string, unknown>;
+    try {
+      result = await callbacks.onToolUse(id, name, input);
+    } catch (err) {
+      result = { error: err instanceof Error ? err.message : String(err) };
+    }
+    // Feed the result back into the stream (contentStart TOOL → toolResult → contentEnd).
+    const toolContentName = randomUUID();
+    queue.push({ contentStart: { promptName, contentName: toolContentName, type: 'TOOL', role: 'TOOL', toolResultInputConfiguration: { toolUseId: id, type: 'TEXT', textInputConfiguration: { mediaType: 'application/json' } } } });
+    queue.push({ toolResult: { promptName, contentName: toolContentName, content: JSON.stringify(result) } });
+    queue.push({ contentEnd: { promptName, contentName: toolContentName } });
+  }
+
+  // ── open the stream + run the output loop ─────────────────────────
+  const outputDone = (async () => {
+    try {
+      const client = _clientOverride ?? novaSonicBedrockClient(opts.region);
+      const resp = await client.send(
+        new InvokeModelWithBidirectionalStreamCommand({ modelId: opts.modelId, body: inputGenerator() }),
+      );
+      const body = resp.body;
+      if (!body) return;
+      for await (const out of body as AsyncIterable<{ chunk?: { bytes?: Uint8Array } } & Record<string, unknown>>) {
+        if (out.modelStreamErrorException || out.internalServerException || out.validationException || out.throttlingException) {
+          callbacks.onError(new Error('nova stream error'));
+          continue;
+        }
+        const bytes = out.chunk?.bytes;
+        if (!bytes) continue;
+        try {
+          const parsed = JSON.parse(dec.decode(bytes)) as { event?: Record<string, unknown> };
+          dispatch(parsed.event ?? (parsed as Record<string, unknown>));
+        } catch {
+          /* unparseable frame — skip (SCHEMA-TBD tolerance) */
+        }
+      }
+    } catch (err) {
+      if (active) callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      active = false;
+      callbacks.onClose();
+    }
+  })();
+
+  return {
+    pushAudio(base64Pcm16k: string): void {
+      if (!active) return;
+      if (queue.depth >= MAX_QUEUE_DEPTH) {
+        droppedFrames += 1;
+        if (droppedFrames % 50 === 1) logger.warn({ droppedFrames }, 'nova-sonic input queue saturated — dropping audio');
+        return;
+      }
+      queue.push({ audioInput: { promptName, contentName: audioContentName, content: base64Pcm16k } });
+    },
+    async stop(): Promise<void> {
+      if (!active) {
+        await Promise.race([outputDone, delay(5000)]);
+        return;
+      }
+      active = false;
+      queue.push({ contentEnd: { promptName, contentName: audioContentName } });
+      queue.push({ promptEnd: { promptName } });
+      queue.push({ sessionEnd: {} });
+      queue.close();
+      // Bound the drain so a stuck completion event cannot hang shutdown.
+      await Promise.race([outputDone, delay(5000)]);
+    },
+    get isActive(): boolean {
+      return active;
+    },
+  };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
