@@ -296,6 +296,9 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_COMPACTION_EVENTS: RESOURCE_NAMES.ddb.compactionEvents,
         TABLE_QUEUE_LEASE: RESOURCE_NAMES.ddb.queueLease,
         TABLE_IDENTITIES: RESOURCE_NAMES.ddb.identities,
+        TABLE_RUNTIME_CONFIG: RESOURCE_NAMES.ddb.runtimeConfig,
+        TABLE_RATE_LIMITS: RESOURCE_NAMES.ddb.rateLimits,
+        TABLE_AGENTS: RESOURCE_NAMES.ddb.agents,
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy
         // DDB-polling tick in src/agent/scheduler.ts.

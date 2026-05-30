@@ -33,6 +33,7 @@ import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
+import { getEffectiveCostCap } from '../lib/state/cost-cap-repo.js';
 import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
 
 
@@ -211,6 +212,35 @@ async function scanOutboundReply(
 
 export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
   const surface = req.surface ?? 'system';
+
+  // Sessions frozen: short-circuit the turn before any Bedrock work. This is a
+  // maintenance freeze that blocks new agent turns from being processed. The
+  // switch check fails open internally (isKillSwitchActive returns inactive on
+  // DDB error), so a transient DDB blip never bricks turn processing.
+  const frozen = await isKillSwitchActive('sessions_frozen');
+  if (frozen.active) {
+    void writeAudit({
+      action: 'kill_switch_blocked',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      detail: { switch: 'sessions_frozen', reason: frozen.reason },
+      result: 'blocked',
+    });
+    const refusal =
+      'Sessions are temporarily frozen for maintenance. Your message was not processed. Please try again shortly.';
+    if (req.onChunk) req.onChunk(refusal);
+    return {
+      text: refusal,
+      modelId: '',
+      costUsd: 0,
+      latencyMs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      toolCallCount: 0,
+    };
+  }
+
   const agent = await loadAgent(req.agentId);
   const modelId = req.modelOverride || agent.model || pickDefaultModel(process.env);
   if (!modelId) {
@@ -238,7 +268,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   // top of the turn so we never start a request we know we have to drop.
   const costCap = await isKillSwitchActive('cost_cap_per_day');
   if (costCap.active) {
-    const capUsd = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+    const capUsd = await getEffectiveCostCap();
     const spendUsd = await getDailyCostUsd();
     if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
       void writeAudit({

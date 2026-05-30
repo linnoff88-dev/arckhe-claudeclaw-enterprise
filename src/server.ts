@@ -22,6 +22,8 @@ import { buildStatusRouter } from './adapters/status/handler.js';
 import { buildPanicRouter } from './adapters/dashboard/panic.js';
 import { buildDlpRouter } from './adapters/dashboard/dlp.js';
 import { buildWarroomRouter } from './adapters/dashboard/warroom.js';
+import { buildCostCapRouter } from './adapters/dashboard/cost-cap.js';
+import { buildRateLimitsRouter } from './adapters/dashboard/rate-limits.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -52,6 +54,8 @@ export function buildApp(env: Env): Hono {
   // v5.6 routes mounted before /api catch-all so specific paths match first
   app.route('/api/panic', buildPanicRouter());
   app.route('/api/dlp', buildDlpRouter());
+  app.route('/api/cost-cap', buildCostCapRouter());
+  app.route('/api/rate-limits', buildRateLimitsRouter());
   app.route('/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());

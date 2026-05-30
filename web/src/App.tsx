@@ -19,6 +19,7 @@ import { AuditLog } from './pages/AuditLog';
 import { KillSwitches } from './pages/KillSwitches';
 import { DLP } from './pages/DLP';
 import { Panic } from './pages/Panic';
+import { RateLimits } from './pages/RateLimits';
 import { Vectors } from './pages/Vectors';
 import { Missions } from './pages/Missions';
 import { Memories } from './pages/Memories';
@@ -87,6 +88,7 @@ function AppShell() {
             <Route path="/kill-switches"><RequireRole need="admin"><KillSwitches /></RequireRole></Route>
             <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>
             <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
+            <Route path="/rate-limits"><RequireRole need="admin"><RateLimits /></RequireRole></Route>
             <Route path="/vectors" component={Vectors} />
             <Route path="/missions" component={Missions} />
             <Route path="/memories" component={Memories} />

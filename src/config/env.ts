@@ -96,6 +96,8 @@ const envSchema = z.object({
   TABLE_QUEUE_LEASE: z.string().optional(),
   TABLE_IDENTITIES: z.string().optional(),
   TABLE_AGENTS: z.string().optional(),
+  TABLE_RUNTIME_CONFIG: z.string().optional(),
+  TABLE_RATE_LIMITS: z.string().optional(),
 
   // ── Dashboard access ───────────────────────────────────────────
   CCE_DASHBOARD_URL: z.string().optional(),

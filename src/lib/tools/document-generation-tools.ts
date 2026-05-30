@@ -28,6 +28,7 @@ import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
 import { getDailyCostUsd } from '../usage/token-tracker.js';
+import { getEffectiveCostCap } from '../state/cost-cap-repo.js';
 import { captureAwsClient } from '../observability/xray.js';
 import {
   validateDocumentSpec,
@@ -121,7 +122,7 @@ registerIfConfigured(
         // to walk past the cap between turn-level checks.
         const costCapped = await isKillSwitchActive('cost_cap_per_day');
         if (costCapped.active) {
-          const capUsd = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+          const capUsd = await getEffectiveCostCap();
           const spend = await getDailyCostUsd();
           if (Number.isFinite(capUsd) && spend >= capUsd) {
             return {

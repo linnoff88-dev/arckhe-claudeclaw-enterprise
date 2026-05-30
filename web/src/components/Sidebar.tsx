@@ -72,6 +72,10 @@ const NAV_ITEMS: NavItem[] = [
     icon: <Icon><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></Icon>,
   },
   {
+    href: '/rate-limits', label: 'Rate Limits', section: 'Security', minRole: 'admin',
+    icon: <Icon><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /><line x1="2" y1="12" x2="6" y2="12" /></Icon>,
+  },
+  {
     href: '/vectors', label: 'Knowledge', section: 'Advanced',
     icon: <Icon><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></Icon>,
   },

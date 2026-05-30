@@ -90,6 +90,12 @@ import {
 import { listAgents, getAgent } from '../../lib/state/agents-repo.js';
 import { redactAgent } from '../../lib/agents/types.js';
 import { listTemplates } from '../../lib/agents/templates.js';
+import {
+  getConfig,
+  setConfig,
+  getConfigCategory,
+} from '../../lib/state/runtime-config-repo.js';
+import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 
@@ -140,6 +146,8 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/whoami') return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
   if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
+  // Runtime config: reads stay viewer/operator; writes are admin-only.
+  if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
   if (method === 'GET') return 'viewer';
@@ -829,12 +837,77 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/tier', async (c) => {
+    // Daily cost cap is the effective value: a runtime-config override wins
+    // over the env default. getEffectiveCostCap fails open to the env default.
+    const dailyCostCapUsd = await getEffectiveCostCap();
     return c.json({
       tier: Number(process.env.CCE_TIER ?? '1'),
       label: process.env.CCE_TIER_LABEL ?? 'Standard',
       xrayEnabled: process.env.CCE_XRAY_ENABLED === '1',
-      dailyCostCapUsd: Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50'),
+      dailyCostCapUsd,
     });
+  });
+
+  // Runtime config (claudeclaw-runtime-config). Reads are operator-visible
+  // (default GET role), writes are admin-gated in requiredRole above. Values
+  // are plain tunables (cost cap, idle timeout) so they are safe to echo back.
+  router.get('/config', async (c) => {
+    const category = c.req.query('category');
+    if (category) {
+      const values = await getConfigCategory(category);
+      return c.json({ category, values });
+    }
+    // No category filter: aggregate the known runtime-config categories. New
+    // categories get added here as later increments home more keys in the table.
+    const categories = ['cost', 'sessions', 'rate_limits'];
+    const result: Record<string, Record<string, string>> = {};
+    await Promise.all(
+      categories.map(async (cat) => {
+        result[cat] = await getConfigCategory(cat);
+      }),
+    );
+    return c.json({ categories: result });
+  });
+
+  router.get('/config/:category', async (c) => {
+    const category = c.req.param('category');
+    const values = await getConfigCategory(category);
+    return c.json({ category, values });
+  });
+
+  router.post('/config/:category/:key', async (c) => {
+    const category = c.req.param('category');
+    const key = c.req.param('key');
+    const body = await c.req
+      .json<{ value?: string; reason?: string }>()
+      .catch(() => null);
+    if (!body || typeof body.value !== 'string') {
+      return c.json({ error: 'missing_value' }, 400);
+    }
+    const principal = getPrincipal(c);
+    const updatedBy = principal?.label ?? 'dashboard';
+    const before = await getConfig(category, key);
+    await setConfig(category, key, body.value, { updatedBy });
+    logger.warn(
+      { category, key, value: body.value, reason: body.reason, updatedBy },
+      'runtime config set',
+    );
+    // Durable audit: which key changed, by whom, old -> new value.
+    void writeAudit({
+      action: 'config_updated',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: updatedBy,
+      detail: {
+        category,
+        key,
+        oldValue: before ?? null,
+        newValue: body.value,
+        ...(body.reason ? { reason: body.reason } : {}),
+      },
+    });
+    return c.json({ ok: true, category, key, value: body.value });
   });
 
   router.get('/addons', async (c) => {

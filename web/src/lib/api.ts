@@ -49,6 +49,29 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
   return res.json() as Promise<T>;
 }
 
+// Effective daily cost cap plus where the value comes from (runtime override
+// vs the env default). Mirrors the GET /api/cost-cap response shape.
+export interface CostCap {
+  capUsd: number;
+  source: 'override' | 'default';
+}
+
+// Token-bucket policy and live usage for a rate-limit key. Mirrors the
+// /api/rate-limits/* response shapes.
+export interface RateLimitPolicy {
+  key: string;
+  limit: number;
+  windowSeconds: number;
+}
+
+export interface RateLimitUsage {
+  key: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  resetAt: string | null;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -58,4 +81,50 @@ export const api = {
   put: <T>(path: string, body: unknown, signal?: AbortSignal) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, signal),
   del: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'DELETE' }, signal),
+
+  // Generic runtime config key-value store backed by claudeclaw-runtime-config.
+  // Reads can be operator; writes are admin-gated by the backend.
+  config: {
+    get: (category: string, key: string, signal?: AbortSignal) =>
+      request<{ category: string; key: string; value: string | null }>(
+        `/config/${encodeURIComponent(category)}/${encodeURIComponent(key)}`,
+        {},
+        signal,
+      ),
+    list: (category: string, signal?: AbortSignal) =>
+      request<{ category: string; values: Record<string, string> }>(
+        `/config/${encodeURIComponent(category)}`,
+        {},
+        signal,
+      ),
+    set: (category: string, key: string, value: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/config/${encodeURIComponent(category)}/${encodeURIComponent(key)}`,
+        { method: 'POST', body: JSON.stringify({ value }) },
+        signal,
+      ),
+  },
+
+  // Daily cost cap. Reads are operator; writes are admin-gated by the backend.
+  costCap: {
+    get: (signal?: AbortSignal) => request<CostCap>('/cost-cap', {}, signal),
+    set: (capUsd: number, signal?: AbortSignal) =>
+      request<CostCap>('/cost-cap', { method: 'POST', body: JSON.stringify({ capUsd }) }, signal),
+  },
+
+  // Rate-limit policies and live usage backed by claudeclaw-rate-limits.
+  rateLimits: {
+    getPolicy: (key: string, signal?: AbortSignal) =>
+      request<RateLimitPolicy>(`/rate-limits/${encodeURIComponent(key)}/policy`, {}, signal),
+    setPolicy: (key: string, policy: { limit: number; windowSeconds: number }, signal?: AbortSignal) =>
+      request<RateLimitPolicy>(
+        `/rate-limits/${encodeURIComponent(key)}/policy`,
+        { method: 'POST', body: JSON.stringify(policy) },
+        signal,
+      ),
+    getUsage: (key: string, signal?: AbortSignal) =>
+      request<RateLimitUsage>(`/rate-limits/${encodeURIComponent(key)}/usage`, {}, signal),
+    reset: (key: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(`/rate-limits/${encodeURIComponent(key)}/reset`, { method: 'POST' }, signal),
+  },
 };

@@ -93,6 +93,9 @@ export interface AuditEvent {
     | 'token_revoked'
     | 'auth_failure'
     | 'guardrail_intervention'
+    // Increment 2: runtime-config bridge writes.
+    | 'config_updated'
+    | 'cost_cap_updated'
     // v5.7: audit self-silence marker — emitted when a non-allowlisted
     // event is dropped while audit_log_disabled is active.
     | 'audit_suppressed';
