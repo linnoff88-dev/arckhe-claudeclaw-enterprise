@@ -299,6 +299,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_RUNTIME_CONFIG: RESOURCE_NAMES.ddb.runtimeConfig,
         TABLE_RATE_LIMITS: RESOURCE_NAMES.ddb.rateLimits,
         TABLE_AGENTS: RESOURCE_NAMES.ddb.agents,
+        // Jarvis voice co-pilot (Phase 1).
+        TABLE_JARVIS_TICKETS: RESOURCE_NAMES.ddb.jarvisTickets,
+        TABLE_JARVIS_LEASES: RESOURCE_NAMES.ddb.jarvisLeases,
+        TABLE_JARVIS_LEDGER: RESOURCE_NAMES.ddb.jarvisLedger,
+        TABLE_JARVIS_CANARY: RESOURCE_NAMES.ddb.jarvisCanary,
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy
         // DDB-polling tick in src/agent/scheduler.ts.

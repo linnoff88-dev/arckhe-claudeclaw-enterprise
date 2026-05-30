@@ -76,6 +76,14 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.rateLimitsTable.tableArn,
       props.dynamo.agentsTable.tableArn,
       props.dynamo.runtimeConfigTable.tableArn,
+      // Jarvis (Phase 1). Canary is read-mostly, but the admin-gated
+      // POST/DELETE /api/jarvis/canary endpoint runs as this same task role, so
+      // it is granted RW like the rest (the admin wall is the app-layer
+      // requiredRole check, consistent with every other dashboard write).
+      props.dynamo.jarvisTicketsTable.tableArn,
+      props.dynamo.jarvisLeasesTable.tableArn,
+      props.dynamo.jarvisLedgerTable.tableArn,
+      props.dynamo.jarvisCanaryTable.tableArn,
     ];
     const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
     const bucketArns = [
