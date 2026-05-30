@@ -31,6 +31,7 @@ import { HiveMind } from './pages/HiveMind';
 import { ScheduledTasks } from './pages/ScheduledTasks';
 import { WarRoom } from './pages/WarRoom';
 import { Settings } from './pages/Settings';
+import { Jarvis } from './routes/Jarvis';
 import { Login } from './pages/Login';
 import { NotFound } from './pages/NotFound';
 
@@ -104,6 +105,8 @@ function AppShell() {
             <Route path="/scheduled" component={ScheduledTasks} />
             <Route path="/warroom" component={WarRoom} />
             <Route path="/settings" component={Settings} />
+            {/* Jarvis gates itself via the fail-closed manifest; no RequireRole. */}
+            <Route path="/jarvis" component={Jarvis} />
             <Route component={NotFound} />
           </Switch>
           </ErrorBoundary>

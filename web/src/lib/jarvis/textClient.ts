@@ -1,0 +1,117 @@
+/**
+ * Phase 0 Jarvis text client. POSTs a prompt to the SSE endpoint
+ * `POST /api/jarvis/text-turn` and drives the shared signals: assistant
+ * `transcript` events become turns + caption, and `tool_call` events are
+ * dispatched to the browser tool registry (navigate updates wouter, etc.).
+ *
+ * Mirrors the streaming-consumption pattern in pages/Chat.tsx (fetch +
+ * ReadableStream reader) but parses Hono SSE blocks (`event:`/`data:`).
+ * Phase 1 replaces this with the WebSocket voice client; the signals stay.
+ */
+
+import { getToken } from '../api';
+import {
+  jarvisState,
+  jarvisCaption,
+  dispatchToolCall,
+  pushTurn,
+} from './tools';
+
+export async function runJarvisTextTurn(text: string): Promise<void> {
+  const prompt = text.trim();
+  if (!prompt) return;
+
+  jarvisState.value = 'thinking';
+  jarvisCaption.value = '';
+  pushTurn('user', prompt);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/jarvis/text-turn', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: prompt }),
+    });
+  } catch {
+    jarvisState.value = 'error';
+    jarvisCaption.value = 'Connection failed.';
+    return;
+  }
+
+  if (res.status === 503) {
+    jarvisState.value = 'disabled';
+    jarvisCaption.value = 'Jarvis is disabled.';
+    return;
+  }
+  if (!res.ok || !res.body) {
+    jarvisState.value = 'error';
+    jarvisCaption.value = 'Request failed.';
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        handleBlock(block);
+      }
+    }
+  } catch {
+    jarvisState.value = 'error';
+  }
+
+  if (jarvisState.value === 'thinking') jarvisState.value = 'idle';
+}
+
+function handleBlock(raw: string): void {
+  let event = 'message';
+  let data = '';
+  for (const line of raw.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) data += line.slice(5).trim();
+  }
+  if (!data && event === 'message') return;
+
+  switch (event) {
+    case 'transcript': {
+      try {
+        const t = JSON.parse(data) as { text: string; role: string; final: boolean };
+        if (t.text) {
+          jarvisCaption.value = t.text;
+          pushTurn('jarvis', t.text);
+        }
+      } catch {
+        /* ignore malformed frame */
+      }
+      break;
+    }
+    case 'tool_call': {
+      try {
+        const tc = JSON.parse(data) as { toolUseId: string; toolName: string; input?: Record<string, unknown> };
+        dispatchToolCall(tc.toolName, tc.input ?? {});
+      } catch {
+        /* ignore malformed frame */
+      }
+      break;
+    }
+    case 'error': {
+      jarvisState.value = 'error';
+      jarvisCaption.value = `Error: ${data}`;
+      break;
+    }
+    case 'done': {
+      jarvisState.value = data === 'error' ? 'error' : 'idle';
+      break;
+    }
+    default:
+      break;
+  }
+}
