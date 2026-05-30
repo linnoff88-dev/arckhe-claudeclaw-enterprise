@@ -137,6 +137,26 @@ export class IamStack extends Stack implements IamOutputs {
         ],
       }),
     );
+    // Jarvis voice co-pilot (Nova 2 Sonic) — a SEPARATE statement so it can be
+    // revoked independently of the text models (JARVIS-PLAN.md §5 / 03-security).
+    // The bidirectional InvokeModelWithBidirectionalStream operation requires the
+    // `bedrock:InvokeModel` action — there is NO `*WithBidirectionalStream` IAM
+    // action (§1c). Scoped to Nova Sonic (v1 legacy + the nova-2 target) across
+    // its In-Region homes only: us-east-1, us-west-2, eu-north-1, ap-northeast-1
+    // (NOT us-east-2 — Nova Sonic is not offered there).
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'BedrockBidirectionalStream',
+        effect: Effect.ALLOW,
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:us-west-2::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:ap-northeast-1::foundation-model/amazon.nova*sonic*',
+        ],
+      }),
+    );
     this.taskRole.addToPolicy(
       new PolicyStatement({
         sid: 'BedrockListing',
