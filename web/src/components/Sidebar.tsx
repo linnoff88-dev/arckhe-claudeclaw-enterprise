@@ -76,6 +76,10 @@ const NAV_ITEMS: NavItem[] = [
     icon: <Icon><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /><line x1="2" y1="12" x2="6" y2="12" /></Icon>,
   },
   {
+    href: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator',
+    icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 12l2 2 4-4" /></Icon>,
+  },
+  {
     href: '/vectors', label: 'Knowledge', section: 'Advanced',
     icon: <Icon><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></Icon>,
   },

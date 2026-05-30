@@ -686,6 +686,108 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // ─── Read-only security posture reads (Tier B posture dashboard) ──
+    // The posture routers under /api/posture/* call describe / get / list
+    // APIs ONLY. No write paths. Most of these describe actions do not
+    // support resource-level scoping, so resources: ['*'] is required for
+    // the describe/list set. This statement is strictly READ-ONLY: it
+    // grants nothing that can mutate AWS state, and the readers fail soft
+    // (return an 'unknown'/amber card) when any of these is denied.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SecurityPostureReadOnly',
+        effect: Effect.ALLOW,
+        actions: [
+          // WAFv2 — which WebACL protects the ALB and its rules. The
+          // network reader discovers the ACL by listing then getting it
+          // (no compute->security cross-stack prop), so ListWebACLs is
+          // required alongside the get/resource lookups.
+          'wafv2:ListWebACLs',
+          'wafv2:GetWebACL',
+          'wafv2:ListResourcesForWebACL',
+          'wafv2:GetWebACLForResource',
+          // EC2 networking — VPC, subnets, SGs, endpoints, flow logs.
+          'ec2:DescribeVpcs',
+          'ec2:DescribeSubnets',
+          'ec2:DescribeSecurityGroups',
+          'ec2:DescribeVpcEndpoints',
+          'ec2:DescribeFlowLogs',
+          // GuardDuty — detector enablement + finding severity counts.
+          'guardduty:ListDetectors',
+          'guardduty:GetDetector',
+          'guardduty:ListFindings',
+          'guardduty:GetFindings',
+          // KMS — key rotation status + alias enumeration.
+          'kms:DescribeKey',
+          'kms:GetKeyRotationStatus',
+          'kms:ListAliases',
+          // Secrets Manager — metadata ONLY (name, last-rotated, ARN).
+          // The readers never call GetSecretValue here.
+          'secretsmanager:DescribeSecret',
+          'secretsmanager:ListSecrets',
+          // CloudTrail — trail config, logging status, event selectors.
+          'cloudtrail:DescribeTrails',
+          'cloudtrail:GetTrailStatus',
+          'cloudtrail:GetEventSelectors',
+          // DynamoDB — PITR / continuous-backups + table description.
+          'dynamodb:DescribeContinuousBackups',
+          'dynamodb:DescribeTable',
+          // S3 — bucket encryption, object lock, versioning posture.
+          's3:GetBucketEncryption',
+          's3:GetObjectLockConfiguration',
+          's3:GetBucketVersioning',
+          // CloudWatch — alarm + metric reads for observability cards.
+          'cloudwatch:DescribeAlarms',
+          'cloudwatch:GetMetricData',
+          'cloudwatch:GetMetricStatistics',
+        ],
+        // Describe/list actions above do not support resource-level
+        // scoping; '*' is acceptable for a clearly read-only posture set.
+        resources: ['*'],
+      }),
+    );
+
+    // Narrow IAM read scoped to the task role's OWN posture only. Lets the
+    // IAM posture card describe THIS role's inline + attached policies. The
+    // role ARN is self-referential; policy ARNs cannot be pre-known, so the
+    // GetPolicy / GetPolicyVersion pair stays at '*' (read-only, no mutate).
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'IamSelfPostureReadOnly',
+        effect: Effect.ALLOW,
+        actions: [
+          'iam:GetRole',
+          'iam:ListRolePolicies',
+          'iam:GetRolePolicy',
+          'iam:ListAttachedRolePolicies',
+        ],
+        resources: [this.taskRole.roleArn],
+      }),
+    );
+    // The IAM posture reader resolves its own role name via STS when the
+    // CCE_TASK_ROLE_NAME env var is not set. GetCallerIdentity returns only
+    // the caller's account/arn (no secret material); without it the IAM
+    // cards fail soft to 'unknown'.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'PostureCallerIdentity',
+        effect: Effect.ALLOW,
+        actions: ['sts:GetCallerIdentity'],
+        resources: ['*'],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'IamSelfPostureManagedPolicyRead',
+        effect: Effect.ALLOW,
+        actions: ['iam:GetPolicy', 'iam:GetPolicyVersion'],
+        // Managed-policy ARNs attached to the role are discovered at
+        // runtime via ListAttachedRolePolicies, so they cannot be
+        // enumerated here. Read-only describe of policy documents only.
+        resources: ['*'],
+      }),
+    );
+
     // Tier 2: Athena + Glue catalog reads
     if (props.tier >= 2) {
       this.taskRole.addToPolicy(

@@ -116,6 +116,21 @@ const envSchema = z.object({
   CCE_RESOURCE_PREFIX: z.string().optional(),
   CCE_COMPUTE_STACK: z.string().optional(),
 
+  // ── Tier B security-posture reads (/api/posture/*) ──────────────
+  // Deterministic identifiers the posture routers target with describe /
+  // get calls. All metadata only; no secret VALUES live here. When unset
+  // (e.g. local dev), the readers discover targets via list/describe or
+  // emit an 'unknown'/amber card.
+  CCE_CLOUDTRAIL_NAME: z.string().optional(),
+  CCE_KMS_DATA_KEY_ALIAS: z.string().optional(),
+  CCE_KMS_CURATED_KEY_ALIAS: z.string().optional(),
+  CCE_KMS_LOGS_KEY_ALIAS: z.string().optional(),
+  CCE_SECRET_SLACK_ARN: z.string().optional(),
+  CCE_SECRET_TELEGRAM_ARN: z.string().optional(),
+  CCE_SECRET_DASHBOARD_ARN: z.string().optional(),
+  CCE_SECRET_DB_ENCRYPTION_ARN: z.string().optional(),
+  CCE_SECRET_BEDROCK_GUARDRAILS_ARN: z.string().optional(),
+
   // ── Messaging (set by CDK outputs) ──────────────────────────────
   CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
   CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),

@@ -72,6 +72,21 @@ export interface RateLimitUsage {
   resetAt: string | null;
 }
 
+// A single read-only posture status card. Mirrors the PostureCard shape every
+// GET /api/posture/* router returns. status drives the colored dot; value is an
+// optional short metadata string (never a secret value).
+export interface PostureCard {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'crit' | 'unknown';
+  detail: string;
+  value?: string;
+}
+
+export interface PostureResponse {
+  cards: PostureCard[];
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -126,5 +141,16 @@ export const api = {
       request<RateLimitUsage>(`/rate-limits/${encodeURIComponent(key)}/usage`, {}, signal),
     reset: (key: string, signal?: AbortSignal) =>
       request<{ ok: true }>(`/rate-limits/${encodeURIComponent(key)}/reset`, { method: 'POST' }, signal),
+  },
+
+  // Read-only security posture. Every method is a GET that returns status cards
+  // describing AWS posture (network/WAF, encryption/secrets, IAM, observability).
+  // These fail soft on the backend, so a denied describe call returns an
+  // 'unknown' card rather than erroring the request.
+  posture: {
+    network: (signal?: AbortSignal) => request<PostureResponse>('/posture/network', {}, signal),
+    security: (signal?: AbortSignal) => request<PostureResponse>('/posture/security', {}, signal),
+    iam: (signal?: AbortSignal) => request<PostureResponse>('/posture/iam', {}, signal),
+    observability: (signal?: AbortSignal) => request<PostureResponse>('/posture/observability', {}, signal),
   },
 };

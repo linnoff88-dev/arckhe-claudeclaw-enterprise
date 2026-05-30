@@ -24,6 +24,10 @@ import { buildDlpRouter } from './adapters/dashboard/dlp.js';
 import { buildWarroomRouter } from './adapters/dashboard/warroom.js';
 import { buildCostCapRouter } from './adapters/dashboard/cost-cap.js';
 import { buildRateLimitsRouter } from './adapters/dashboard/rate-limits.js';
+import { buildNetworkPostureRouter } from './adapters/dashboard/posture-network.js';
+import { buildSecurityPostureRouter } from './adapters/dashboard/posture-security.js';
+import { buildIamPostureRouter } from './adapters/dashboard/posture-iam.js';
+import { buildObservabilityPostureRouter } from './adapters/dashboard/posture-observability.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -56,6 +60,12 @@ export function buildApp(env: Env): Hono {
   app.route('/api/dlp', buildDlpRouter());
   app.route('/api/cost-cap', buildCostCapRouter());
   app.route('/api/rate-limits', buildRateLimitsRouter());
+  // Tier B read-only posture: GET-only status cards. Mounted before the
+  // /api catch-all so the specific posture paths match first.
+  app.route('/api/posture/network', buildNetworkPostureRouter());
+  app.route('/api/posture/security', buildSecurityPostureRouter());
+  app.route('/api/posture/iam', buildIamPostureRouter());
+  app.route('/api/posture/observability', buildObservabilityPostureRouter());
   app.route('/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
