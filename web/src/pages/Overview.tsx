@@ -8,26 +8,28 @@ import { Button } from '../components/Button';
 import { Sparkline } from '../components/Sparkline';
 import { formatSessionId, formatRelativeTime } from '../lib/format';
 
-// Coarse health -> StatusDot status + badge variant for the agent-health rollup.
-const HEALTH_DOT: Record<AgentHealth['status'], 'healthy' | 'degraded' | 'error' | 'inactive'> = {
+// Per-agent status -> StatusDot status. Matches the backend healthy|idle|
+// degraded|error enum (no down/unknown — the backend never returns those).
+const HEALTH_DOT: Record<AgentHealth['status'], 'healthy' | 'idle' | 'degraded' | 'error'> = {
   healthy: 'healthy',
+  idle: 'idle',
   degraded: 'degraded',
-  down: 'error',
-  unknown: 'inactive',
+  error: 'error',
 };
 
 const HEALTH_BADGE: Record<AgentHealth['status'], { variant: 'success' | 'warning' | 'danger' | 'muted'; label: string }> = {
   healthy: { variant: 'success', label: 'Healthy' },
+  idle: { variant: 'muted', label: 'Idle' },
   degraded: { variant: 'warning', label: 'Degraded' },
-  down: { variant: 'danger', label: 'Down' },
-  unknown: { variant: 'muted', label: 'Unknown' },
+  error: { variant: 'danger', label: 'Error' },
 };
 
-const CANARY_BADGE: Record<NonNullable<AgentsHealthResponse['canary']>['status'], { variant: 'success' | 'warning' | 'danger' | 'muted'; label: string }> = {
-  ok: { variant: 'success', label: 'Canary OK' },
-  warn: { variant: 'warning', label: 'Canary warn' },
-  crit: { variant: 'danger', label: 'Canary critical' },
-  unknown: { variant: 'muted', label: 'Canary unknown' },
+// Overall rollup status -> pill dot color.
+const OVERALL_DOT: Record<AgentsHealthResponse['overall'], string> = {
+  healthy: 'bg-success',
+  idle: 'bg-gray-300 dark:bg-gray-600',
+  degraded: 'bg-warning',
+  error: 'bg-danger',
 };
 
 interface AgentSummary {
@@ -145,18 +147,24 @@ export function Overview() {
       {health && (
         <div class="flex flex-wrap items-center gap-2 mb-8">
           <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface border border-border text-caption">
-            <span class={`h-2 w-2 rounded-full ${health.alarms.inAlarm > 0 ? 'bg-danger' : health.alarms.unknown > 0 ? 'bg-gray-300 dark:bg-gray-600' : 'bg-success'}`} aria-hidden="true" />
+            <span class={`h-2 w-2 rounded-full ${OVERALL_DOT[health.overall ?? 'idle']}`} aria-hidden="true" />
             <span class="text-secondary">
-              {health.alarms.inAlarm > 0
-                ? `${health.alarms.inAlarm} alarm${health.alarms.inAlarm > 1 ? 's' : ''} firing`
-                : `${health.alarms.healthy} alarm${health.alarms.healthy === 1 ? '' : 's'} OK`}
-              {health.alarms.unknown > 0 ? `, ${health.alarms.unknown} unknown` : ''}
+              {(() => {
+                const c = health.counts;
+                const errorN = c?.error ?? 0;
+                const degradedN = c?.degraded ?? 0;
+                const healthyN = c?.healthy ?? 0;
+                const idleN = c?.idle ?? 0;
+                if (errorN > 0) return `${errorN} agent${errorN > 1 ? 's' : ''} in error`;
+                if (degradedN > 0) return `${degradedN} agent${degradedN > 1 ? 's' : ''} degraded`;
+                if (healthyN > 0) return `${healthyN} agent${healthyN === 1 ? '' : 's'} healthy`;
+                if (idleN > 0) return `${idleN} agent${idleN === 1 ? '' : 's'} idle`;
+                return 'No agents reporting';
+              })()}
             </span>
           </span>
-          <span title={health.canary.detail}>
-            <Badge variant={(CANARY_BADGE[health.canary.status] ?? CANARY_BADGE.unknown).variant}>
-              {(CANARY_BADGE[health.canary.status] ?? CANARY_BADGE.unknown).label}
-            </Badge>
+          <span class="text-caption text-muted">
+            {(health.totalMessages24h ?? 0).toLocaleString()} msg / {(health.totalErrors24h ?? 0).toLocaleString()} err (24h)
           </span>
           <Link href="/alerting" class="text-caption text-primary hover:underline ml-1">Configure alerts</Link>
         </div>
@@ -244,21 +252,23 @@ export function Overview() {
         </div>
       </div>
 
-      {health && health.agents.length > 0 && (
+      {health && (health.agents?.length ?? 0) > 0 && (
         <div class="mt-6 bg-surface border border-border rounded-xl">
           <div class="px-5 py-4 border-b border-border flex items-center justify-between">
             <h2 class="text-heading-sm font-semibold">Agent Health</h2>
             <Link href="/integrations" class="text-caption text-primary hover:underline">Integrations</Link>
           </div>
           <div class="divide-y divide-border">
-            {health.agents.map((a) => {
-              const badge = HEALTH_BADGE[a.status] ?? HEALTH_BADGE.unknown;
+            {(health.agents ?? []).map((a) => {
+              const badge = HEALTH_BADGE[a?.status] ?? HEALTH_BADGE.idle;
               return (
-                <div key={`${a.agentId}-${a.surface}`} class="px-5 py-3 flex items-center gap-3">
-                  <StatusDot status={HEALTH_DOT[a.status] ?? 'inactive'} />
+                <div key={a?.agentId} class="px-5 py-3 flex items-center gap-3">
+                  <StatusDot status={HEALTH_DOT[a?.status] ?? 'idle'} />
                   <div class="flex-1 min-w-0">
-                    <p class="text-body-sm font-medium text-primary truncate">{a.displayName}</p>
-                    <p class="text-overline text-muted">{a.surface} · {a.detail}</p>
+                    <p class="text-body-sm font-medium text-primary truncate font-mono">{a?.agentId ?? 'unknown'}</p>
+                    <p class="text-overline text-muted">
+                      {(a?.messagesLast24h ?? 0).toLocaleString()} msg · {(a?.errorsLast24h ?? 0).toLocaleString()} err · {Math.round(a?.avgLatencyMs ?? 0)}ms avg
+                    </p>
                   </div>
                   <Badge variant={badge.variant}>{badge.label}</Badge>
                 </div>

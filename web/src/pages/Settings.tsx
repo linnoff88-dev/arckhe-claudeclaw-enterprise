@@ -91,7 +91,7 @@ export function Settings() {
       if (tk.status === 'fulfilled') setTokens(tk.value.tokens);
       if (cap.status === 'fulfilled') {
         setCostCap(cap.value);
-        setCapInput(String(cap.value.capUsd));
+        setCapInput(String(cap.value.dailyCapUsd));
       }
       if (idle.status === 'fulfilled' && idle.value.value != null) {
         setIdleInput(idle.value.value);
@@ -109,7 +109,7 @@ export function Settings() {
     try {
       const updated = await api.costCap.set(next);
       setCostCap(updated);
-      setCapInput(String(updated.capUsd));
+      setCapInput(String(updated.dailyCapUsd));
       toast('Daily cost cap updated', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed', 'error');
@@ -180,7 +180,7 @@ export function Settings() {
 
   // Prefer the effective cap from the runtime-config backed /cost-cap endpoint;
   // fall back to the tier default if it has not resolved yet.
-  const effectiveCap = costCap?.capUsd ?? tier?.dailyCostCapUsd ?? 50;
+  const effectiveCap = costCap?.dailyCapUsd ?? tier?.dailyCostCapUsd ?? 50;
   const capPct = effectiveCap > 0 ? Math.min(100, Math.round((costToday / effectiveCap) * 100)) : 0;
 
   return (
@@ -223,8 +223,8 @@ export function Settings() {
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-heading-sm font-semibold">Daily Cost Cap</h2>
               {costCap && (
-                <Badge variant={costCap.source === 'override' ? 'info' : 'default'}>
-                  {costCap.source === 'override' ? 'Custom override' : 'Default'}
+                <Badge variant={costCap.source === 'runtime-config' ? 'info' : 'default'}>
+                  {costCap.source === 'runtime-config' ? 'Custom override' : 'Default'}
                 </Badge>
               )}
             </div>

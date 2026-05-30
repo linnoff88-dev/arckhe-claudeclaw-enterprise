@@ -50,10 +50,11 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
 }
 
 // Effective daily cost cap plus where the value comes from (runtime override
-// vs the env default). Mirrors the GET /api/cost-cap response shape.
+// vs the env default). Mirrors the GET /api/cost-cap response shape exactly:
+// { dailyCapUsd: number, source: 'runtime-config' | 'env-default' }.
 export interface CostCap {
-  capUsd: number;
-  source: 'override' | 'default';
+  dailyCapUsd: number;
+  source: 'runtime-config' | 'env-default';
 }
 
 // Token-bucket policy and live usage for a rate-limit key. Mirrors the
@@ -114,47 +115,73 @@ export interface AlertsListResponse {
   topicArn: string | null;
 }
 
-// Per-agent health rollup. Mirrors GET /api/agents/health. Each entry is one
-// agent surface with a coarse health status the Overview rollup aggregates.
+// Coarse per-agent health status. Mirrors the backend computeAgentHealth
+// status enum exactly. NOTE: 'down'/'unknown' are NOT returned by the backend.
+export type AgentHealthStatus = 'healthy' | 'idle' | 'degraded' | 'error';
+
+// Per-agent health rollup row. Mirrors one entry of GET /api/agents/health
+// `agents[]`. Activity / error signal over the rolling 24h window.
 export interface AgentHealth {
   agentId: string;
-  displayName: string;
-  surface: string;
-  status: 'healthy' | 'degraded' | 'down' | 'unknown';
+  lastMessageAt: string | null;
+  messagesLast24h: number;
+  errorsLast24h: number;
+  avgLatencyMs: number;
+  errorRate: number;
+  status: AgentHealthStatus;
+}
+
+// Full GET /api/agents/health response. There is NO top-level `alarms` and NO
+// `canary` key (those live on Security Posture > Observability). overall +
+// counts drive the Overview health pill; agents[] drives the health card.
+export interface AgentsHealthResponse {
+  generatedAt: string;
+  overall: AgentHealthStatus;
+  agentCount: number;
+  counts: { healthy: number; idle: number; degraded: number; error: number };
+  totalMessages24h: number;
+  totalErrors24h: number;
+  agents: AgentHealth[];
+}
+
+// Health of one connected surface probe. Mirrors SurfaceHealth in
+// src/lib/state/integrations-inventory.ts (status enum is ok|warn|unknown).
+export interface SurfaceHealth {
+  status: 'ok' | 'warn' | 'unknown';
   detail: string;
 }
 
-export interface AgentsHealthResponse {
-  agents: AgentHealth[];
-  // Coarse rollup signals surfaced as pills on the Overview page.
-  alarms: { healthy: number; inAlarm: number; unknown: number };
-  canary: { status: 'ok' | 'warn' | 'crit' | 'unknown'; detail: string };
-}
-
-// One row of the per-agent integration matrix. Mirrors GET /api/integrations.
-// verificationMode describes how inbound webhooks are authenticated; a
-// soft-bypass (signature check that fails open) is the risky case the UI flags.
-export interface IntegrationRow {
+// One row of the per-agent integration matrix. Mirrors GET /api/integrations
+// `entries[]` exactly. verificationMode is a boolean (signature/secret
+// verification ON); softBypassRisk is true when the surface would accept
+// unsigned/unverified inbound (the risk the UI flags).
+export interface IntegrationEntry {
+  surface: 'slack' | 'telegram';
   agentId: string;
-  surface: string;
-  displayName: string;
-  verificationMode: string;
-  softBypass: boolean;
-  webhook: {
-    status: 'healthy' | 'degraded' | 'down' | 'unknown';
-    detail: string;
-    pendingUpdates?: number;
-  };
+  verificationMode: boolean;
+  softBypassRisk: boolean;
+  health: SurfaceHealth;
 }
 
 export interface IntegrationsResponse {
-  integrations: IntegrationRow[];
+  generatedAt: string;
+  entries: IntegrationEntry[];
 }
 
-// Secrets-posture card for the Integrations page. Names + last-rotated only,
-// NEVER a secret value. Reuses the security posture card shape.
+// One secret's posture. Metadata only — NEVER a secret value. Mirrors GET
+// /api/integrations/secrets-posture `secrets[]` exactly.
+export interface SecretPosture {
+  id: string;
+  name: string;
+  lastRotated: string | null;
+  hasRotationSchedule: boolean;
+  status: 'ok' | 'warn' | 'crit' | 'unknown';
+  detail: string;
+}
+
 export interface SecretsPostureResponse {
-  cards: PostureCard[];
+  generatedAt: string;
+  secrets: SecretPosture[];
 }
 
 export const api = {
@@ -193,8 +220,12 @@ export const api = {
   // Daily cost cap. Reads are operator; writes are admin-gated by the backend.
   costCap: {
     get: (signal?: AbortSignal) => request<CostCap>('/cost-cap', {}, signal),
-    set: (capUsd: number, signal?: AbortSignal) =>
-      request<CostCap>('/cost-cap', { method: 'POST', body: JSON.stringify({ capUsd }) }, signal),
+    set: (dailyCapUsd: number, reason?: string, signal?: AbortSignal) =>
+      request<CostCap>(
+        '/cost-cap',
+        { method: 'POST', body: JSON.stringify({ dailyCapUsd, ...(reason ? { reason } : {}) }) },
+        signal,
+      ),
   },
 
   // Rate-limit policies and live usage backed by claudeclaw-rate-limits.
@@ -245,8 +276,9 @@ export const api = {
       ),
   },
 
-  // Per-agent health rollup plus the alarm/canary signals used by the Overview
-  // health pills. Read-only; fails soft on the backend.
+  // Per-agent health rollup (overall + counts + per-agent 24h activity) used by
+  // the Overview health pill and Agent Health card. Read-only; fails soft on
+  // the backend. No alarm/canary signals live here.
   agentsHealth: (signal?: AbortSignal) => request<AgentsHealthResponse>('/agents/health', {}, signal),
 
   // Per-agent integration matrix and the integrations secrets posture. Reads

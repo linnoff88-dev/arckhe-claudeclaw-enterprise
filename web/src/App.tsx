@@ -8,6 +8,7 @@ import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
 import { EmptyState } from './components/EmptyState';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 import { Overview } from './pages/Overview';
 import { Agents } from './pages/Agents';
@@ -79,6 +80,7 @@ function AppShell() {
       >
         <Header />
         <main id="main-content" class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
+          <ErrorBoundary>
           <Switch>
             <Route path="/" component={Overview} />
             <Route path="/agents" component={Agents} />
@@ -104,6 +106,7 @@ function AppShell() {
             <Route path="/settings" component={Settings} />
             <Route component={NotFound} />
           </Switch>
+          </ErrorBoundary>
         </main>
       </div>
       <ToastContainer />

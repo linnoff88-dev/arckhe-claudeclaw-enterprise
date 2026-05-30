@@ -69,7 +69,7 @@ export function Usage() {
   const avgCostPerSession = t && t.calls > 0 ? t.costUsd / t.calls : 0;
   const projectedMonthly = t ? (t.costUsd / days) * 30 : 0;
 
-  const cap = costCap?.capUsd ?? 0;
+  const cap = costCap?.dailyCapUsd ?? 0;
   const capPct = cap > 0 ? Math.min(100, Math.round((costToday / cap) * 100)) : 0;
   const overCap = cap > 0 && costToday >= cap;
 
@@ -133,7 +133,7 @@ export function Usage() {
           <div class="flex items-center gap-4 mb-3">
             <span class="text-body-sm text-primary font-medium">${costToday.toFixed(2)} today</span>
             <span class="text-body-sm text-muted">
-              of ${cap.toFixed(2)} {costCap.source === 'override' ? '(custom)' : '(default)'}
+              of ${cap.toFixed(2)} {costCap.source === 'runtime-config' ? '(custom)' : '(default)'}
             </span>
           </div>
           <div class="w-full h-2 bg-bg-elevated rounded-full overflow-hidden">
