@@ -24,6 +24,11 @@ export const BUILTIN_PATTERNS: ExfilPattern[] = [
     id: 'aws_secret_key',
     name: 'AWS Secret Key',
     regex: '[A-Za-z0-9/+=]{40}',
+    // 'warn' not 'block': this regex matches any 40-char base64/hex run,
+    // which collides with commit SHAs, SHA-256 digests, and base64 blobs.
+    // At 'block' severity the egress scanner would redact those legitimate
+    // technical replies. 'warn' still surfaces and audits the match without
+    // corrupting output. The AKIA-prefixed access-key pattern stays 'block'.
     severity: 'warn',
     enabled: true,
   },

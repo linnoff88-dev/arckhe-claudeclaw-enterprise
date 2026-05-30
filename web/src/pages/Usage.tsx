@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api } from '../lib/api';
+import { api, type CostCap } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { Select } from '../components/Select';
 import { Pagination } from '../components/Pagination';
@@ -40,9 +40,15 @@ export function Usage() {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
+  const [costCap, setCostCap] = useState<CostCap | null>(null);
+  const [costToday, setCostToday] = useState<number>(0);
 
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
+    // Effective daily cap and today's spend for the cap-vs-projection callout.
+    // Independent of the per-agent usage query so a failure never blanks it.
+    api.costCap.get().then(setCostCap).catch(() => {});
+    api.get<{ costUsd: number }>('/cost-today').then((d) => setCostToday(d.costUsd)).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -62,6 +68,10 @@ export function Usage() {
   const t = data?.totals;
   const avgCostPerSession = t && t.calls > 0 ? t.costUsd / t.calls : 0;
   const projectedMonthly = t ? (t.costUsd / days) * 30 : 0;
+
+  const cap = costCap?.dailyCapUsd ?? 0;
+  const capPct = cap > 0 ? Math.min(100, Math.round((costToday / cap) * 100)) : 0;
+  const overCap = cap > 0 && costToday >= cap;
 
   const stats = [
     { label: 'Total Spend', value: t ? `$${t.costUsd.toFixed(2)}` : '--' },
@@ -111,6 +121,29 @@ export function Usage() {
               </div>
             ))}
       </div>
+
+      {costCap && (
+        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-heading-sm font-semibold">Daily Cap</h2>
+            <span class={`text-caption font-medium ${overCap ? 'text-danger' : 'text-muted'}`}>
+              {overCap ? 'Cap reached' : `${capPct}% used`}
+            </span>
+          </div>
+          <div class="flex items-center gap-4 mb-3">
+            <span class="text-body-sm text-primary font-medium">${costToday.toFixed(2)} today</span>
+            <span class="text-body-sm text-muted">
+              of ${cap.toFixed(2)} {costCap.source === 'runtime-config' ? '(custom)' : '(default)'}
+            </span>
+          </div>
+          <div class="w-full h-2 bg-bg-elevated rounded-full overflow-hidden">
+            <div
+              class={`h-full rounded-full transition-all ${capPct > 80 ? 'bg-danger' : capPct > 50 ? 'bg-warning' : 'bg-success'}`}
+              style={{ width: `${capPct}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {t && (
         <div class="bg-primary/5 border border-primary/20 rounded-xl p-5 mb-8">

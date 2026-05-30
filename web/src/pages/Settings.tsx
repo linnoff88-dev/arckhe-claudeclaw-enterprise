@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api } from '../lib/api';
+import { api, type CostCap } from '../lib/api';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
@@ -66,6 +66,11 @@ export function Settings() {
   const [newToken, setNewToken] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [currentTheme, setCurrentTheme] = useState(themePreference.value);
+  const [costCap, setCostCap] = useState<CostCap | null>(null);
+  const [capInput, setCapInput] = useState('');
+  const [savingCap, setSavingCap] = useState(false);
+  const [idleInput, setIdleInput] = useState('');
+  const [savingIdle, setSavingIdle] = useState(false);
 
   const isAdmin = myRole === 'admin';
 
@@ -77,12 +82,55 @@ export function Settings() {
       api.get<{ costUsd: number }>('/cost-today'),
       api.get<{ role: Role }>('/whoami'),
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
-    ]).then(([t, c, who, tk]) => {
+      api.costCap.get(),
+      api.config.get('session', 'idle_minutes'),
+    ]).then(([t, c, who, tk, cap, idle]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
       if (tk.status === 'fulfilled') setTokens(tk.value.tokens);
+      if (cap.status === 'fulfilled') {
+        setCostCap(cap.value);
+        setCapInput(String(cap.value.dailyCapUsd));
+      }
+      if (idle.status === 'fulfilled' && idle.value.value != null) {
+        setIdleInput(idle.value.value);
+      }
     }).finally(() => setLoading(false));
+  }
+
+  async function saveCostCap() {
+    const next = Number(capInput);
+    if (!Number.isFinite(next) || next <= 0) {
+      toast('Enter a cost cap greater than zero', 'error');
+      return;
+    }
+    setSavingCap(true);
+    try {
+      const updated = await api.costCap.set(next);
+      setCostCap(updated);
+      setCapInput(String(updated.dailyCapUsd));
+      toast('Daily cost cap updated', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed', 'error');
+    }
+    setSavingCap(false);
+  }
+
+  async function saveIdleTimeout() {
+    const next = Number(idleInput);
+    if (!Number.isInteger(next) || next <= 0) {
+      toast('Enter an idle timeout in whole minutes', 'error');
+      return;
+    }
+    setSavingIdle(true);
+    try {
+      await api.config.set('session', 'idle_minutes', String(next));
+      toast('Session idle timeout updated', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed', 'error');
+    }
+    setSavingIdle(false);
   }
 
   useEffect(() => { load(); }, []);
@@ -130,7 +178,10 @@ export function Settings() {
       });
   }
 
-  const capPct = tier ? Math.min(100, Math.round((costToday / tier.dailyCostCapUsd) * 100)) : 0;
+  // Prefer the effective cap from the runtime-config backed /cost-cap endpoint;
+  // fall back to the tier default if it has not resolved yet.
+  const effectiveCap = costCap?.dailyCapUsd ?? tier?.dailyCostCapUsd ?? 50;
+  const capPct = effectiveCap > 0 ? Math.min(100, Math.round((costToday / effectiveCap) * 100)) : 0;
 
   return (
     <div>
@@ -169,10 +220,17 @@ export function Settings() {
           </div>
 
           <div class="bg-surface border border-border rounded-xl p-6">
-            <h2 class="text-heading-sm font-semibold mb-4">Daily Cost Cap</h2>
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-heading-sm font-semibold">Daily Cost Cap</h2>
+              {costCap && (
+                <Badge variant={costCap.source === 'runtime-config' ? 'info' : 'default'}>
+                  {costCap.source === 'runtime-config' ? 'Custom override' : 'Default'}
+                </Badge>
+              )}
+            </div>
             <div class="flex items-center gap-4 mb-3">
               <span class="text-body-sm text-primary font-medium">${costToday.toFixed(2)}</span>
-              <span class="text-body-sm text-muted">of ${tier?.dailyCostCapUsd?.toFixed(2) ?? '50.00'}</span>
+              <span class="text-body-sm text-muted">of ${effectiveCap.toFixed(2)}</span>
             </div>
             <div class="w-full h-2 bg-bg-elevated rounded-full overflow-hidden">
               <div
@@ -181,7 +239,49 @@ export function Settings() {
               />
             </div>
             <p class="text-caption text-muted mt-1">{capPct}% used</p>
+            {isAdmin && (
+              <div class="mt-4 pt-4 border-t border-border">
+                <label class="block text-caption text-secondary font-medium mb-1">Effective cap (USD / day)</label>
+                <div class="flex items-end gap-3">
+                  <div class="relative flex-1 max-w-[200px]">
+                    <span class="absolute left-3 top-1/2 -translate-y-1/2 text-body-sm text-muted">$</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      value={capInput}
+                      onInput={(e) => setCapInput((e.target as HTMLInputElement).value)}
+                      class="w-full bg-bg-elevated border border-border rounded-lg pl-7 pr-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                    />
+                  </div>
+                  <Button size="sm" loading={savingCap} onClick={saveCostCap}>Save</Button>
+                </div>
+                <p class="text-caption text-muted mt-2">Applies fleet-wide within ~30 seconds. Tier default is ${tier?.dailyCostCapUsd?.toFixed(2) ?? '50.00'}.</p>
+              </div>
+            )}
           </div>
+
+          {isAdmin && (
+            <div class="bg-surface border border-border rounded-xl p-6">
+              <h2 class="text-heading-sm font-semibold mb-4">Session Idle Timeout</h2>
+              <p class="text-body-sm text-secondary mb-4">Minutes a session can stay idle before it is closed. Applies fleet-wide within ~30 seconds.</p>
+              <div class="flex items-end gap-3">
+                <div class="max-w-[200px]">
+                  <label class="block text-caption text-secondary font-medium mb-1">Idle timeout (minutes)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={idleInput}
+                    onInput={(e) => setIdleInput((e.target as HTMLInputElement).value)}
+                    placeholder="e.g. 30"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <Button size="sm" loading={savingIdle} onClick={saveIdleTimeout}>Save</Button>
+              </div>
+            </div>
+          )}
 
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">

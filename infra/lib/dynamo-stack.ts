@@ -55,6 +55,8 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly rateLimitsTable: Table;
   public readonly agentsTable: Table;
   public readonly dashboardTokensTable: Table;
+  /** Generic key-value runtime config (daily cost cap, idle timeout, ...). */
+  public readonly runtimeConfigTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -363,6 +365,16 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       sortKey: { name: 'SK', type: AttributeType.STRING },
     });
 
+    // ── runtime_config: generic key-value runtime config ─────────
+    // Home for daily cost cap, session idle timeout, and future tunables.
+    // Mirrors the kill-switches table construct exactly (PK + SK, no TTL).
+    this.runtimeConfigTable = new Table(this, 'RuntimeConfigTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.runtimeConfig,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -390,6 +402,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       RateLimits: this.rateLimitsTable,
       Agents: this.agentsTable,
       DashboardTokens: this.dashboardTokensTable,
+      RuntimeConfig: this.runtimeConfigTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });

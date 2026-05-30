@@ -9,6 +9,7 @@
 
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { markdownToMrkdwn } from './mrkdwn.js';
+import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 
 function botToken(): string | undefined {
   return process.env.SLACK_BOT_TOKEN || undefined;
@@ -35,6 +36,14 @@ export async function postMessage(
   const token = opts.tokenOverride || botToken();
   if (!token || token === 'REPLACE_ME') {
     return { ok: false, error: 'slack token not configured' };
+  }
+  const posting = await isKillSwitchActive('slack_posting');
+  if (posting.active) {
+    logger.warn(
+      { channel, reason: posting.reason },
+      'slack_posting kill switch active; skipping postMessage',
+    );
+    return { ok: false, error: 'slack_posting kill switch active' };
   }
   const body: Record<string, unknown> = {
     channel,
@@ -80,6 +89,14 @@ export async function updateMessage(
   const token = tokenOverride || botToken();
   if (!token || token === 'REPLACE_ME') return { ok: false, error: 'no token' };
   if (!text) return { ok: false, error: 'empty text' };
+  const posting = await isKillSwitchActive('slack_posting');
+  if (posting.active) {
+    logger.warn(
+      { channel, reason: posting.reason },
+      'slack_posting kill switch active; skipping updateMessage',
+    );
+    return { ok: false, error: 'slack_posting kill switch active' };
+  }
   try {
     const r = await fetch('https://slack.com/api/chat.update', {
       method: 'POST',

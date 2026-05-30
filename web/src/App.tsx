@@ -8,6 +8,7 @@ import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
 import { EmptyState } from './components/EmptyState';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 import { Overview } from './pages/Overview';
 import { Agents } from './pages/Agents';
@@ -19,6 +20,10 @@ import { AuditLog } from './pages/AuditLog';
 import { KillSwitches } from './pages/KillSwitches';
 import { DLP } from './pages/DLP';
 import { Panic } from './pages/Panic';
+import { RateLimits } from './pages/RateLimits';
+import { SecurityPosture } from './pages/SecurityPosture';
+import { Alerting } from './pages/Alerting';
+import { Integrations } from './pages/Integrations';
 import { Vectors } from './pages/Vectors';
 import { Missions } from './pages/Missions';
 import { Memories } from './pages/Memories';
@@ -75,6 +80,7 @@ function AppShell() {
       >
         <Header />
         <main id="main-content" class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
+          <ErrorBoundary>
           <Switch>
             <Route path="/" component={Overview} />
             <Route path="/agents" component={Agents} />
@@ -84,9 +90,13 @@ function AppShell() {
             <Route path="/sessions" component={Sessions} />
             <Route path="/usage" component={Usage} />
             <Route path="/audit" component={AuditLog} />
-            <Route path="/kill-switches" component={KillSwitches} />
+            <Route path="/kill-switches"><RequireRole need="admin"><KillSwitches /></RequireRole></Route>
             <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>
             <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
+            <Route path="/rate-limits"><RequireRole need="admin"><RateLimits /></RequireRole></Route>
+            <Route path="/security-posture"><RequireRole need="operator"><SecurityPosture /></RequireRole></Route>
+            <Route path="/alerting"><RequireRole need="admin"><Alerting /></RequireRole></Route>
+            <Route path="/integrations"><RequireRole need="operator"><Integrations /></RequireRole></Route>
             <Route path="/vectors" component={Vectors} />
             <Route path="/missions" component={Missions} />
             <Route path="/memories" component={Memories} />
@@ -96,6 +106,7 @@ function AppShell() {
             <Route path="/settings" component={Settings} />
             <Route component={NotFound} />
           </Switch>
+          </ErrorBoundary>
         </main>
       </div>
       <ToastContainer />

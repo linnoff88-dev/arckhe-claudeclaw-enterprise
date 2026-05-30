@@ -24,6 +24,7 @@ import {
   knownAgents,
 } from './send.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
+import { verifyTelegramSecret } from './verify.js';
 import { synthesize } from '../../lib/polly/synth.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
@@ -51,13 +52,38 @@ export function buildTelegramRouter(): Hono {
     const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
     const providedSecret = c.req.header('x-telegram-bot-api-secret-token');
 
-    if (
-      expectedSecret &&
-      expectedSecret !== 'REPLACE_ME' &&
-      providedSecret !== expectedSecret
-    ) {
-      logger.warn({ botAgentId }, 'telegram webhook secret mismatch');
-      return c.json({ error: 'unauthorized' }, 401);
+    if (expectedSecret && expectedSecret !== 'REPLACE_ME') {
+      const sigCheckDisabled = await isKillSwitchActive(
+        'telegram_signature_check_disabled',
+      );
+      if (sigCheckDisabled.active) {
+        logger.warn(
+          { botAgentId },
+          'telegram webhook signature verification bypassed via kill switch',
+        );
+      } else if (!verifyTelegramSecret(providedSecret, expectedSecret)) {
+        logger.warn({ botAgentId }, 'telegram webhook secret mismatch');
+        return c.json({ error: 'unauthorized' }, 401);
+      }
+    } else {
+      // No usable secret configured: fail CLOSED to match the Slack handler.
+      // A missing/REPLACE_ME secret must NOT silently accept unsigned
+      // webhooks. Break-glass only via the kill switch.
+      const sigCheckDisabled = await isKillSwitchActive(
+        'telegram_signature_check_disabled',
+      );
+      if (sigCheckDisabled.active) {
+        logger.warn(
+          { botAgentId, reason: sigCheckDisabled.reason },
+          'telegram_signature_check_disabled kill switch active; accepting unverified request',
+        );
+      } else {
+        logger.warn(
+          { botAgentId },
+          'telegram webhook secret not configured; rejecting unsigned request (set TELEGRAM_WEBHOOK_SECRET or the telegram_signature_check_disabled kill switch to break glass)',
+        );
+        return c.json({ error: 'unauthorized', reason: 'no_secret' }, 401);
+      }
     }
 
     const update = await c.req.json<TelegramUpdate>().catch(() => null);

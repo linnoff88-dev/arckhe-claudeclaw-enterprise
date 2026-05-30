@@ -1,0 +1,67 @@
+import { Hono } from 'hono';
+import { getEffectiveCostCap, setDailyCostCap } from '../../lib/state/cost-cap-repo.js';
+import { getConfig } from '../../lib/state/runtime-config-repo.js';
+import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
+
+type CostCapEnv = { Variables: { principal: TokenPrincipal } };
+
+// viewer < operator < admin. Reads need operator; writes need admin.
+const ROLE_RANK: Record<TokenPrincipal['role'], number> = { viewer: 0, operator: 1, admin: 2 };
+
+export function buildCostCapRouter(): Hono<CostCapEnv> {
+  const router = new Hono<CostCapEnv>();
+
+  // Authenticate every request; per-route role gating happens below.
+  router.use('*', async (c, next) => {
+    const raw = extractBearerToken(c.req.header('authorization'));
+    const principal = await authenticateDashboardToken(raw);
+    if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    c.set('principal', principal);
+    await next();
+  });
+
+  // Effective daily cost cap + where it came from. Operator-readable.
+  router.get('/', async (c) => {
+    const principal = c.get('principal');
+    if (ROLE_RANK[principal.role] < ROLE_RANK.operator) {
+      return c.json({ error: 'forbidden', requiredRole: 'operator', yourRole: principal.role }, 403);
+    }
+    const override = await getConfig('cost', 'daily_cap_usd');
+    const dailyCapUsd = await getEffectiveCostCap();
+    return c.json({
+      dailyCapUsd,
+      source: override !== undefined && Number.isFinite(Number(override)) ? 'runtime-config' : 'env-default',
+    });
+  });
+
+  // Set the daily cost cap. Admin-only.
+  router.post('/', async (c) => {
+    const principal = c.get('principal');
+    if (principal.role !== 'admin') {
+      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    }
+    const body = await c.req
+      .json<{ dailyCapUsd?: number; reason?: string }>()
+      .catch(() => ({} as { dailyCapUsd?: number; reason?: string }));
+    const dailyCapUsd = Number(body.dailyCapUsd);
+    if (!Number.isFinite(dailyCapUsd) || dailyCapUsd < 0) {
+      return c.json({ error: 'dailyCapUsd must be a non-negative number' }, 400);
+    }
+
+    await setDailyCostCap(dailyCapUsd, { updatedBy: principal.label });
+
+    void writeAudit({
+      action: 'cost_cap_updated',
+      detail: { dailyCapUsd, reason: body.reason ?? undefined },
+      userId: principal.hashPrefix16 ?? 'dashboard',
+      operatorLabel: principal.label ?? undefined,
+      surface: 'dashboard',
+      result: 'ok',
+    });
+
+    return c.json({ ok: true, dailyCapUsd, source: 'runtime-config' });
+  });
+
+  return router;
+}

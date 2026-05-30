@@ -3,11 +3,20 @@ import { api } from '../lib/api';
 
 interface Notification {
   id: string;
-  type: 'kill_switch' | 'cost_warning' | 'health_change';
+  type: 'kill_switch' | 'cost_warning' | 'health_change' | 'auth_anomaly';
   title: string;
   detail: string;
   ts: string;
 }
+
+// Left accent stripe + icon tint per notification type. Unknown types fall back
+// to a neutral accent so a new backend type still renders cleanly.
+const TYPE_ACCENT: Record<Notification['type'], string> = {
+  kill_switch: 'border-l-2 border-l-danger',
+  cost_warning: 'border-l-2 border-l-warning',
+  auth_anomaly: 'border-l-2 border-l-danger',
+  health_change: 'border-l-2 border-l-warning',
+};
 
 export function NotificationBell() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -20,7 +29,7 @@ export function NotificationBell() {
 
   const load = useCallback(async () => {
     try {
-      const res = await api.get('/notifications');
+      const res = await api.get<{ notifications: Notification[] }>('/notifications');
       setNotifications(res.notifications ?? []);
     } catch { /* endpoint may not exist yet */ }
   }, []);
@@ -79,7 +88,7 @@ export function NotificationBell() {
             notifications.map((n) => (
               <div
                 key={n.id}
-                class={`p-3 border-b border-border last:border-b-0 ${acknowledged.has(n.id) ? 'opacity-50' : ''}`}
+                class={`p-3 border-b border-border last:border-b-0 ${TYPE_ACCENT[n.type] ?? 'border-l-2 border-l-accent'} ${acknowledged.has(n.id) ? 'opacity-50' : ''}`}
               >
                 <div class="flex items-start justify-between gap-2">
                   <div>

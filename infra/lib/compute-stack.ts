@@ -296,6 +296,9 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_COMPACTION_EVENTS: RESOURCE_NAMES.ddb.compactionEvents,
         TABLE_QUEUE_LEASE: RESOURCE_NAMES.ddb.queueLease,
         TABLE_IDENTITIES: RESOURCE_NAMES.ddb.identities,
+        TABLE_RUNTIME_CONFIG: RESOURCE_NAMES.ddb.runtimeConfig,
+        TABLE_RATE_LIMITS: RESOURCE_NAMES.ddb.rateLimits,
+        TABLE_AGENTS: RESOURCE_NAMES.ddb.agents,
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy
         // DDB-polling tick in src/agent/scheduler.ts.
@@ -309,6 +312,34 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // reads CFN stack events for this stack.
         CCE_RESOURCE_PREFIX: APP,
         CCE_COMPUTE_STACK: this.stackName,
+        // Ops alert SNS topic ARN. The topic itself is owned by
+        // observability-stack (RESOURCE_NAMES.alertTopic), but that stack
+        // synthesizes AFTER compute, so we cannot take it as a prop without
+        // reordering the app graph. The topic name is deterministic, so we
+        // rebuild the ARN here from account + region exactly the way the
+        // SNS publish IAM policy already targets claudeclaw-* topics. The
+        // alert-recipient console uses this to Subscribe / Unsubscribe an
+        // operator email on the existing topic; no new topic is created.
+        CCE_ALERT_TOPIC_ARN: `arn:aws:sns:${region}:${account}:${RESOURCE_NAMES.alertTopic}`,
+        // ── Tier B security-posture reads (/api/posture/*) ──────────
+        // Identifiers the posture routers use to target describe / get
+        // calls. All metadata only; no secret VALUES are exposed here.
+        // The CloudTrail trail name is deterministic from constants.
+        CCE_CLOUDTRAIL_NAME: RESOURCE_NAMES.cloudTrailName,
+        // KMS key alias names (deterministic). The KMS posture card uses
+        // ListAliases + GetKeyRotationStatus; these aliases let it map a
+        // green/amber/red rotation card to each of our CMKs by name.
+        CCE_KMS_DATA_KEY_ALIAS: RESOURCE_NAMES.dataKeyAlias,
+        CCE_KMS_CURATED_KEY_ALIAS: RESOURCE_NAMES.curatedKeyAlias,
+        CCE_KMS_LOGS_KEY_ALIAS: RESOURCE_NAMES.logsKeyAlias,
+        // Secret ARNs (metadata target for secretsmanager:DescribeSecret).
+        // The posture reader returns name + last-rotated + ARN suffix only,
+        // never a secret value.
+        CCE_SECRET_SLACK_ARN: props.secrets.slackSecret.secretArn,
+        CCE_SECRET_TELEGRAM_ARN: props.secrets.telegramSecret.secretArn,
+        CCE_SECRET_DASHBOARD_ARN: props.secrets.dashboardSecret.secretArn,
+        CCE_SECRET_DB_ENCRYPTION_ARN: props.secrets.dbEncryptionSecret.secretArn,
+        CCE_SECRET_BEDROCK_GUARDRAILS_ARN: props.secrets.bedrockGuardrailsSecret.secretArn,
       },
       secrets: {
         SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),

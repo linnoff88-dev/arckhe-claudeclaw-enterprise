@@ -33,6 +33,9 @@ import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
+import { getEffectiveCostCap } from '../lib/state/cost-cap-repo.js';
+import { checkAndConsume } from '../lib/state/rate-limits-repo.js';
+import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
 
 
 const TOOL_TURN_LIMIT = 5;
@@ -155,8 +158,124 @@ function buildUserContent(
   return blocks;
 }
 
+/**
+ * DLP egress scan over the assistant's final reply before it leaves the
+ * system. scanForExfil() internally respects the exfil_guard_disabled kill
+ * switch (returns no matches when tripped) and audits block hits + oversized
+ * payloads, so this just acts on the result. On a block-severity match the
+ * offending spans are redacted out of the returned text rather than withheld
+ * wholesale, so the user still gets a usable reply. Warn-severity matches are
+ * logged only. Never throws — a scan failure must not drop the turn.
+ */
+async function scanOutboundReply(
+  text: string,
+  ctx: { agentId: string; chatId: string },
+): Promise<string> {
+  if (!text) return text;
+  try {
+    const result = await scanForExfil(text);
+    if (result.matches.length === 0) return text;
+
+    if (result.blocked) {
+      // scanForExfil already wrote the exfil_blocked audit event; redact the
+      // matched secrets out of the outbound text using the active pattern set.
+      const patterns = await getActivePatterns().catch(() => undefined);
+      const redacted = redactMatches(text, patterns);
+      logger.warn(
+        {
+          agentId: ctx.agentId,
+          chatId: ctx.chatId,
+          patterns: result.matches.map((m) => m.patternId),
+        },
+        'exfil: blocked-severity match in outbound reply, redacting',
+      );
+      return redacted;
+    }
+
+    // Warn-only: surface in logs but let the reply through unchanged.
+    logger.warn(
+      {
+        agentId: ctx.agentId,
+        chatId: ctx.chatId,
+        patterns: result.matches.map((m) => m.patternId),
+      },
+      'exfil: warn-severity match in outbound reply',
+    );
+    return text;
+  } catch (err) {
+    logger.error(
+      { agentId: ctx.agentId, chatId: ctx.chatId, err: truncateForLog(String(err), 200) },
+      'exfil: outbound scan failed, passing reply through',
+    );
+    return text;
+  }
+}
+
 export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
   const surface = req.surface ?? 'system';
+
+  // Sessions frozen: short-circuit the turn before any Bedrock work. This is a
+  // maintenance freeze that blocks new agent turns from being processed. The
+  // switch check fails open internally (isKillSwitchActive returns inactive on
+  // DDB error), so a transient DDB blip never bricks turn processing.
+  const frozen = await isKillSwitchActive('sessions_frozen');
+  if (frozen.active) {
+    void writeAudit({
+      action: 'kill_switch_blocked',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      detail: { switch: 'sessions_frozen', reason: frozen.reason },
+      result: 'blocked',
+    });
+    const refusal =
+      'Sessions are temporarily frozen for maintenance. Your message was not processed. Please try again shortly.';
+    if (req.onChunk) req.onChunk(refusal);
+    return {
+      text: refusal,
+      modelId: '',
+      costUsd: 0,
+      latencyMs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      toolCallCount: 0,
+    };
+  }
+
+  // Per-identity rate limit. Consume one token from the caller's window before
+  // any Bedrock work. Enforcement is opt-in: checkAndConsume uses the explicit
+  // policy (unconfigured -> unlimited) and fails open on DDB error, so this
+  // never blocks traffic unless an operator has set a policy. Prefer the user
+  // identity; fall back to the agent so system turns share an agent bucket.
+  const rlIdentity = req.userId ? `user#${req.userId}` : `agent#${req.agentId}`;
+  const rl = await checkAndConsume(rlIdentity).catch(() => ({
+    allowed: true,
+    remaining: 0,
+    resetAt: 0,
+  }));
+  if (!rl.allowed) {
+    void writeAudit({
+      action: 'rate_limited',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      detail: { identity: rlIdentity, resetAt: rl.resetAt },
+      result: 'blocked',
+    });
+    const refusal =
+      'You have reached the request rate limit. Please wait a moment and try again.';
+    if (req.onChunk) req.onChunk(refusal);
+    return {
+      text: refusal,
+      modelId: '',
+      costUsd: 0,
+      latencyMs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      toolCallCount: 0,
+    };
+  }
+
   const agent = await loadAgent(req.agentId);
   const modelId = req.modelOverride || agent.model || pickDefaultModel(process.env);
   if (!modelId) {
@@ -184,7 +303,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   // top of the turn so we never start a request we know we have to drop.
   const costCap = await isKillSwitchActive('cost_cap_per_day');
   if (costCap.active) {
-    const capUsd = Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50');
+    const capUsd = await getEffectiveCostCap();
     const spendUsd = await getDailyCostUsd();
     if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
       void writeAudit({
@@ -307,8 +426,12 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       ...(req.userId ? { userId: req.userId } : {}),
       result: 'ok',
     });
+    const safeText = await scanOutboundReply(initial.text, {
+      agentId: req.agentId,
+      chatId: req.chatId,
+    });
     return {
-      text: initial.text,
+      text: safeText,
       modelId: initial.modelId,
       costUsd: initial.costUsd,
       latencyMs,
@@ -465,8 +588,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     result: 'ok',
   });
 
+  const safeText = await scanOutboundReply(finalText, {
+    agentId: req.agentId,
+    chatId: req.chatId,
+  });
+
   return {
-    text: finalText,
+    text: safeText,
     modelId,
     costUsd,
     latencyMs,

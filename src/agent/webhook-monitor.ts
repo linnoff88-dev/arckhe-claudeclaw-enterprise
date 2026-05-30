@@ -10,7 +10,7 @@
 
 import { logger } from '../observability/logger.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
-import { getBotToken } from '../adapters/telegram/send.js';
+import { getBotToken, knownAgents } from '../adapters/telegram/send.js';
 
 const CHECK_INTERVAL_MS = 2 * 60 * 1000;
 const ALERT_CHAT_ID = process.env.CCE_OPERATOR_TELEGRAM_CHAT_ID ?? '';
@@ -42,14 +42,16 @@ export function stopWebhookMonitor(): void {
   }
 }
 
-interface WebhookInfo {
+export interface WebhookInfo {
   url: string;
   pending_update_count: number;
   last_error_date?: number;
   last_error_message?: string;
 }
 
-async function getWebhookInfo(botToken: string): Promise<WebhookInfo | null> {
+// Exported so the integrations inventory (src/lib/state/integrations-inventory.ts)
+// can reuse the exact same Telegram probe instead of duplicating the fetch.
+export async function getWebhookInfo(botToken: string): Promise<WebhookInfo | null> {
   try {
     const resp = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`, {
       signal: AbortSignal.timeout(10_000),
@@ -61,7 +63,7 @@ async function getWebhookInfo(botToken: string): Promise<WebhookInfo | null> {
   }
 }
 
-async function syntheticWebhookTest(webhookUrl: string, secret: string): Promise<{ ok: boolean; status: number }> {
+export async function syntheticWebhookTest(webhookUrl: string, secret: string): Promise<{ ok: boolean; status: number }> {
   try {
     const resp = await fetch(webhookUrl, {
       method: 'POST',
@@ -94,55 +96,78 @@ async function alertOperator(botToken: string, message: string): Promise<void> {
   }
 }
 
+/**
+ * Probe a single agent's Telegram webhook. Returns the detected problems
+ * (empty array means healthy) plus the webhook URL for alert context.
+ * Pure read against the Telegram API; never throws.
+ */
+async function probeAgentWebhook(
+  botToken: string,
+): Promise<{ problems: string[]; url: string } | null> {
+  const info = await getWebhookInfo(botToken);
+  if (!info) return null;
+
+  const problems: string[] = [];
+
+  if (info.last_error_message) {
+    const errorAge = info.last_error_date
+      ? Math.floor(Date.now() / 1000) - info.last_error_date
+      : 999;
+    if (errorAge < 300) {
+      problems.push(`Webhook error (${errorAge}s ago): ${info.last_error_message}`);
+    }
+  }
+
+  if (info.pending_update_count > 5) {
+    problems.push(`${info.pending_update_count} pending updates (messages stuck)`);
+  }
+
+  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET ?? '';
+  if (info.url && webhookSecret) {
+    const probe = await syntheticWebhookTest(info.url, webhookSecret);
+    if (!probe.ok) {
+      problems.push(`Synthetic webhook POST returned ${probe.status} (expected 200)`);
+    }
+  }
+
+  return { problems, url: info.url };
+}
+
 async function tick(): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const botToken = getBotToken('main');
-    if (!botToken) { running = false; return; }
+    // Probe every connected agent's bot, not just 'main'. knownAgents()
+    // returns the static TELEGRAM_TOKENS_JSON ids; we always include 'main'
+    // as a fallback so a single-bot deploy without the map still works.
+    const agentIds = Array.from(new Set(['main', ...knownAgents()]));
 
-    const info = await getWebhookInfo(botToken);
-    if (!info) {
-      logger.warn({}, 'webhook monitor: getWebhookInfo failed');
-      running = false;
-      return;
-    }
+    for (const agentId of agentIds) {
+      const botToken = getBotToken(agentId);
+      if (!botToken) continue;
 
-    const problems: string[] = [];
-
-    if (info.last_error_message) {
-      const errorAge = info.last_error_date
-        ? Math.floor(Date.now() / 1000) - info.last_error_date
-        : 999;
-      if (errorAge < 300) {
-        problems.push(`Webhook error (${errorAge}s ago): ${info.last_error_message}`);
+      const result = await probeAgentWebhook(botToken);
+      if (!result) {
+        logger.warn({ agentId }, 'webhook monitor: getWebhookInfo failed');
+        continue;
       }
-    }
 
-    if (info.pending_update_count > 5) {
-      problems.push(`${info.pending_update_count} pending updates (messages stuck)`);
-    }
-
-    const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET ?? '';
-    if (info.url && webhookSecret) {
-      const probe = await syntheticWebhookTest(info.url, webhookSecret);
-      if (!probe.ok) {
-        problems.push(`Synthetic webhook POST returned ${probe.status} (expected 200)`);
+      if (result.problems.length > 0) {
+        const msg = `[WEBHOOK ALERT] agent=${agentId}\n${result.problems.join('\n')}\n\nURL: ${result.url}`;
+        logger.error(
+          { agentId, problems: result.problems, url: result.url },
+          'webhook monitor: issues detected',
+        );
+        void writeAudit({
+          action: 'canary_fired',
+          surface: 'system',
+          detail: { monitor: 'webhook', agentId, problems: result.problems },
+          result: 'error',
+        });
+        await alertOperator(botToken, msg);
+      } else {
+        logger.debug({ agentId, url: result.url }, 'webhook monitor: healthy');
       }
-    }
-
-    if (problems.length > 0) {
-      const msg = `[WEBHOOK ALERT]\n${problems.join('\n')}\n\nURL: ${info.url}`;
-      logger.error({ problems, url: info.url }, 'webhook monitor: issues detected');
-      void writeAudit({
-        action: 'canary_fired',
-        surface: 'system',
-        detail: { monitor: 'webhook', problems },
-        result: 'error',
-      });
-      await alertOperator(botToken, msg);
-    } else {
-      logger.debug({ url: info.url, pending: info.pending_update_count }, 'webhook monitor: healthy');
     }
   } catch (err) {
     logger.error({ err: err instanceof Error ? err.message : String(err) }, 'webhook monitor tick failed');

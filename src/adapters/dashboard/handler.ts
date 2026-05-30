@@ -32,6 +32,7 @@ import {
   type TokenRole,
 } from '../../lib/state/tokens-repo.js';
 import { ddb } from '../../lib/state/ddb.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
 import {
@@ -89,6 +90,13 @@ import {
 import { listAgents, getAgent } from '../../lib/state/agents-repo.js';
 import { redactAgent } from '../../lib/agents/types.js';
 import { listTemplates } from '../../lib/agents/templates.js';
+import {
+  getConfig,
+  setConfig,
+  getConfigCategory,
+} from '../../lib/state/runtime-config-repo.js';
+import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
+import { assembleStatusData, type AlarmRow } from '../status/data.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 
@@ -139,6 +147,8 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/whoami') return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
   if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
+  // Runtime config: reads stay viewer/operator; writes are admin-only.
+  if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
   if (method === 'GET') return 'viewer';
@@ -187,6 +197,26 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) {
+      // M8: every failed dashboard auth is an always-audited security event.
+      // Never log the token value; capture path + source IP for triage.
+      const sourceIp =
+        c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+        c.req.header('x-real-ip') ??
+        null;
+      logger.warn(
+        { path: c.req.path, method: c.req.method, sourceIp },
+        'dashboard auth failure',
+      );
+      void writeAudit({
+        action: 'auth_failure',
+        surface: 'dashboard',
+        result: 'blocked',
+        detail: {
+          path: c.req.path,
+          method: c.req.method,
+          ...(sourceIp ? { sourceIp } : {}),
+        },
+      });
       return c.json({ error: 'unauthorized' }, 401);
     }
     // Per-request principal (not a module global) so concurrent requests
@@ -271,78 +301,56 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ agents });
   });
 
-  router.get('/agents/:agentId/health', async (c) => {
-    const agentId = c.req.param('agentId');
-    const now = Date.now();
-    const today = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
+  // Aggregate rollup across every known agent. Must be registered before
+  // the parametric /agents/:agentId/health so the literal segment wins.
+  // Reuses computeAgentHealth (the same per-agent read) plus the existing
+  // agent loader; stays a read.
+  router.get('/agents/health', async (c) => {
+    const [builtinIds, dbAgents] = await Promise.all([
+      listKnownAgentsAsync(),
+      listAgents(),
+    ]);
+    const ids = new Set<string>(builtinIds);
+    for (const a of dbAgents) ids.add(a.agentId);
 
-    let messagesLast24h = 0;
-    let totalLatency = 0;
-    let lastMessageAt: string | null = null;
+    const agents = await Promise.all(
+      Array.from(ids).map(async (agentId) => {
+        const h = await computeAgentHealth(agentId);
+        return { agentId, ...h };
+      }),
+    );
 
-    for (const day of [today, yesterday]) {
-      let startKey: Record<string, unknown> | undefined;
-      do {
-        const out = await ddb().send(
-          new QueryCommand({
-            TableName: TABLE_TOKEN_USAGE,
-            KeyConditionExpression: 'PK = :pk',
-            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-            ProjectionExpression: 'ts, latencyMs',
-            ExclusiveStartKey: startKey,
-          }),
-        );
-        for (const item of out.Items ?? []) {
-          const ts = String(item.ts ?? '');
-          const rowTime = new Date(ts).getTime();
-          if (now - rowTime > 86400000) continue;
-          messagesLast24h += 1;
-          totalLatency += Number(item.latencyMs ?? 0);
-          if (!lastMessageAt || ts > lastMessageAt) lastMessageAt = ts;
-        }
-        startKey = out.LastEvaluatedKey;
-      } while (startKey);
+    // Compact rollup the Overview card can render without re-fetching
+    // per-agent detail. Worst individual status drives `overall`.
+    const counts = { healthy: 0, idle: 0, degraded: 0, error: 0 };
+    let totalMessages24h = 0;
+    let totalErrors24h = 0;
+    for (const a of agents) {
+      counts[a.status] += 1;
+      totalMessages24h += a.messagesLast24h;
+      totalErrors24h += a.errorsLast24h;
     }
-
-    let errorsLast24h = 0;
-    try {
-      const errOut = await ddb().send(
-        new QueryCommand({
-          TableName: TABLE_AUDIT_LOG,
-          IndexName: 'GSI1',
-          KeyConditionExpression: 'GSI1PK = :pk',
-          ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
-          FilterExpression: '#a = :act',
-          ExpressionAttributeNames: { '#a': 'action' },
-          ScanIndexForward: false,
-          Limit: 200,
-        }),
-      );
-      for (const item of errOut.Items ?? []) {
-        if (String(item.action) !== 'agent_turn_error' && String(item.result) !== 'error') continue;
-        const ts = String(item.ts ?? '');
-        if (now - new Date(ts).getTime() <= 86400000) errorsLast24h += 1;
-      }
-    } catch { /* GSI may not exist */ }
-
-    const errorRate = messagesLast24h > 0 ? errorsLast24h / messagesLast24h : 0;
-    const avgLatencyMs = messagesLast24h > 0 ? Math.round(totalLatency / messagesLast24h) : 0;
-
-    let status: 'healthy' | 'idle' | 'degraded' | 'error';
-    if (messagesLast24h === 0 && errorsLast24h === 0) status = 'idle';
-    else if (errorRate > 0.2) status = 'error';
-    else if (errorRate >= 0.05) status = 'degraded';
-    else status = 'healthy';
+    let overall: 'healthy' | 'idle' | 'degraded' | 'error';
+    if (counts.error > 0) overall = 'error';
+    else if (counts.degraded > 0) overall = 'degraded';
+    else if (counts.healthy > 0) overall = 'healthy';
+    else overall = 'idle';
 
     return c.json({
-      lastMessageAt,
-      messagesLast24h,
-      errorsLast24h,
-      avgLatencyMs,
-      errorRate: Math.round(errorRate * 100) / 100,
-      status,
+      generatedAt: new Date().toISOString(),
+      overall,
+      agentCount: agents.length,
+      counts,
+      totalMessages24h,
+      totalErrors24h,
+      agents,
     });
+  });
+
+  router.get('/agents/:agentId/health', async (c) => {
+    const agentId = c.req.param('agentId');
+    const health = await computeAgentHealth(agentId);
+    return c.json(health);
   });
 
   router.get('/agents/:agentId/file', async (c) => {
@@ -808,12 +816,77 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/tier', async (c) => {
+    // Daily cost cap is the effective value: a runtime-config override wins
+    // over the env default. getEffectiveCostCap fails open to the env default.
+    const dailyCostCapUsd = await getEffectiveCostCap();
     return c.json({
       tier: Number(process.env.CCE_TIER ?? '1'),
       label: process.env.CCE_TIER_LABEL ?? 'Standard',
       xrayEnabled: process.env.CCE_XRAY_ENABLED === '1',
-      dailyCostCapUsd: Number(process.env.CCE_DAILY_COST_CAP_USD ?? '50'),
+      dailyCostCapUsd,
     });
+  });
+
+  // Runtime config (claudeclaw-runtime-config). Reads are operator-visible
+  // (default GET role), writes are admin-gated in requiredRole above. Values
+  // are plain tunables (cost cap, idle timeout) so they are safe to echo back.
+  router.get('/config', async (c) => {
+    const category = c.req.query('category');
+    if (category) {
+      const values = await getConfigCategory(category);
+      return c.json({ category, values });
+    }
+    // No category filter: aggregate the known runtime-config categories. New
+    // categories get added here as later increments home more keys in the table.
+    const categories = ['cost', 'sessions', 'rate_limits'];
+    const result: Record<string, Record<string, string>> = {};
+    await Promise.all(
+      categories.map(async (cat) => {
+        result[cat] = await getConfigCategory(cat);
+      }),
+    );
+    return c.json({ categories: result });
+  });
+
+  router.get('/config/:category', async (c) => {
+    const category = c.req.param('category');
+    const values = await getConfigCategory(category);
+    return c.json({ category, values });
+  });
+
+  router.post('/config/:category/:key', async (c) => {
+    const category = c.req.param('category');
+    const key = c.req.param('key');
+    const body = await c.req
+      .json<{ value?: string; reason?: string }>()
+      .catch(() => null);
+    if (!body || typeof body.value !== 'string') {
+      return c.json({ error: 'missing_value' }, 400);
+    }
+    const principal = getPrincipal(c);
+    const updatedBy = principal?.label ?? 'dashboard';
+    const before = await getConfig(category, key);
+    await setConfig(category, key, body.value, { updatedBy });
+    logger.warn(
+      { category, key, value: body.value, reason: body.reason, updatedBy },
+      'runtime config set',
+    );
+    // Durable audit: which key changed, by whom, old -> new value.
+    void writeAudit({
+      action: 'config_updated',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: updatedBy,
+      detail: {
+        category,
+        key,
+        oldValue: before ?? null,
+        newValue: body.value,
+        ...(body.reason ? { reason: body.reason } : {}),
+      },
+    });
+    return c.json({ ok: true, category, key, value: body.value });
   });
 
   router.get('/addons', async (c) => {
@@ -1005,6 +1078,46 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       });
     }
 
+    // Reuse the status assembler (CloudWatch DescribeAlarms, prefix-scoped,
+    // fail-soft) instead of issuing our own SDK call. Any alarm in ALARM
+    // is a health_change. This is the same read /api/posture/observability
+    // and the status page rely on, so no duplicate describe call shape.
+    try {
+      const status = await assembleStatusData();
+      const firing = status.alarms.filter((a: AlarmRow) => a.state === 'ALARM');
+      for (const a of firing) {
+        notifications.push({
+          id: `alarm-${a.name}`,
+          type: 'health_change',
+          title: `Alarm firing: ${a.name}`,
+          detail: a.reason ?? 'CloudWatch alarm is in ALARM state',
+          ts: a.updatedAt ?? new Date().toISOString(),
+        });
+      }
+
+      // Best-effort auth-anomaly signal. We do not have a cheap dedicated
+      // counter at request time, so we derive it from the dashboard auth
+      // failure alarm when it is firing (the AuthFailedAlarm wired to the
+      // ops topic). This keeps the read to the single alarm describe above.
+      const authAlarm = firing.find((a: AlarmRow) => /auth/i.test(a.name));
+      if (authAlarm) {
+        notifications.push({
+          id: 'auth-anomaly',
+          type: 'auth_anomaly',
+          title: 'Elevated dashboard auth failures',
+          detail:
+            authAlarm.reason ??
+            'Dashboard authentication failures crossed the alert threshold',
+          ts: authAlarm.updatedAt ?? new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'notifications: alarm read failed',
+      );
+    }
+
     return c.json({ notifications });
   });
 
@@ -1039,6 +1152,22 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         : undefined;
     const identity = dashboardIdentity(c);
     const { raw, record } = await createToken(body.label, identity, role, expiresInDays);
+    // A4: audit token creation. Record the label/role/hashPrefix only —
+    // never the raw token value.
+    const principal = getPrincipal(c);
+    void writeAudit({
+      action: 'token_created',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: principal?.label ?? 'dashboard',
+      detail: {
+        label: record.label,
+        role: record.role,
+        hashPrefix: record.tokenHash.slice(0, 16),
+        ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+      },
+    });
     return c.json({
       token: raw,
       hashPrefix: record.tokenHash.slice(0, 16),
@@ -1054,6 +1183,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const match = tokens.find((t) => t.tokenHash.startsWith(prefix));
     if (!match) return c.json({ error: 'token_not_found' }, 404);
     const ok = await revokeToken(match.tokenHash);
+    // A4: audit token revocation. Label/role/hashPrefix only, no token value.
+    const principal = getPrincipal(c);
+    void writeAudit({
+      action: 'token_revoked',
+      surface: 'dashboard',
+      result: ok ? 'ok' : 'error',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel: principal?.label ?? 'dashboard',
+      detail: {
+        label: match.label,
+        role: match.role,
+        hashPrefix: match.tokenHash.slice(0, 16),
+      },
+    });
     return c.json({ ok, hashPrefix: prefix });
   });
 
@@ -1154,17 +1297,37 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         400,
       );
     }
+    // C1: attribution comes from the authenticated principal, never the
+    // client. Capture the prior value so the audit records old -> new.
+    const principal = getPrincipal(c);
+    const operatorLabel = principal?.label ?? 'dashboard';
+    const newValue = Boolean(body.active);
+    const before = await isKillSwitchActive(body.name);
     await setKillSwitch(
       body.name,
-      Boolean(body.active),
+      newValue,
       body.reason ?? 'set via dashboard API',
-      'dashboard',
+      operatorLabel,
     );
     logger.warn(
-      { switch: body.name, active: body.active, reason: body.reason },
+      { switch: body.name, active: newValue, reason: body.reason, operatorLabel },
       'kill switch set',
     );
-    return c.json({ ok: true, name: body.name, active: Boolean(body.active) });
+    // C2: durable audit of which switch flipped, by whom, old -> new.
+    void writeAudit({
+      action: 'kill_switch_set',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: principal?.hashPrefix16 ?? 'dashboard',
+      operatorLabel,
+      detail: {
+        switch: body.name,
+        oldValue: before.active,
+        newValue,
+        ...(body.reason ? { reason: body.reason } : {}),
+      },
+    });
+    return c.json({ ok: true, name: body.name, active: newValue });
   });
 
   return router;
@@ -1217,6 +1380,102 @@ async function collectAllPages(
     }
   }
   return out;
+}
+
+interface AgentHealth {
+  lastMessageAt: string | null;
+  messagesLast24h: number;
+  errorsLast24h: number;
+  avgLatencyMs: number;
+  errorRate: number;
+  status: 'healthy' | 'idle' | 'degraded' | 'error';
+}
+
+/**
+ * Per-agent last-activity / error signal over the rolling 24h window.
+ * Reads token-usage (volume + latency) and the audit-log GSI (errors).
+ * Both reads fail soft so one bad partition does not break the rollup.
+ */
+async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
+  const now = Date.now();
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
+
+  let messagesLast24h = 0;
+  let totalLatency = 0;
+  let lastMessageAt: string | null = null;
+
+  for (const day of [today, yesterday]) {
+    let startKey: Record<string, unknown> | undefined;
+    try {
+      do {
+        const out = await ddb().send(
+          new QueryCommand({
+            TableName: TABLE_TOKEN_USAGE,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+            ProjectionExpression: 'ts, latencyMs',
+            ExclusiveStartKey: startKey,
+          }),
+        );
+        for (const item of out.Items ?? []) {
+          const ts = String(item.ts ?? '');
+          const rowTime = new Date(ts).getTime();
+          if (now - rowTime > 86400000) continue;
+          messagesLast24h += 1;
+          totalLatency += Number(item.latencyMs ?? 0);
+          if (!lastMessageAt || ts > lastMessageAt) lastMessageAt = ts;
+        }
+        startKey = out.LastEvaluatedKey;
+      } while (startKey);
+    } catch (err) {
+      logger.warn(
+        { agentId, day, errMessage: err instanceof Error ? err.message : String(err) },
+        'agent-health usage read failed',
+      );
+    }
+  }
+
+  let errorsLast24h = 0;
+  try {
+    const errOut = await ddb().send(
+      new QueryCommand({
+        TableName: TABLE_AUDIT_LOG,
+        IndexName: 'GSI1',
+        KeyConditionExpression: 'GSI1PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
+        // No server-side FilterExpression: the row-level filter below counts
+        // agent_turn_error OR result==='error', which a single action= filter
+        // could not express. (A prior version referenced an undefined :act and
+        // the whole query was rejected, silently leaving errorsLast24h at 0.)
+        ScanIndexForward: false,
+        Limit: 200,
+      }),
+    );
+    for (const item of errOut.Items ?? []) {
+      if (String(item.action) !== 'agent_turn_error' && String(item.result) !== 'error') continue;
+      const ts = String(item.ts ?? '');
+      if (now - new Date(ts).getTime() <= 86400000) errorsLast24h += 1;
+    }
+  } catch { /* GSI may not exist */ }
+
+  const errorRate = messagesLast24h > 0 ? errorsLast24h / messagesLast24h : 0;
+  const avgLatencyMs = messagesLast24h > 0 ? Math.round(totalLatency / messagesLast24h) : 0;
+
+  let status: AgentHealth['status'];
+  if (messagesLast24h === 0 && errorsLast24h === 0) status = 'idle';
+  else if (errorRate > 0.2) status = 'error';
+  else if (errorRate >= 0.05) status = 'degraded';
+  else status = 'healthy';
+
+  return {
+    lastMessageAt,
+    messagesLast24h,
+    errorsLast24h,
+    avgLatencyMs,
+    errorRate: Math.round(errorRate * 100) / 100,
+    status,
+  };
 }
 
 async function collectAcrossDays(

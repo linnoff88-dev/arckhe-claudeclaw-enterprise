@@ -92,6 +92,7 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       rateLimits: `${app}-rate-limits`,
       agents: `${app}-agents`,
       dashboardTokens: `${app}-dashboard-tokens`,
+      runtimeConfig: `${app}-runtime-config`,
     },
 
     // ECS / compute

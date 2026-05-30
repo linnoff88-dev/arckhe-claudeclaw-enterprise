@@ -60,7 +60,7 @@ const NAV_ITEMS: NavItem[] = [
     icon: <Icon><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" /></Icon>,
   },
   {
-    href: '/kill-switches', label: 'Kill Switches', section: 'Security',
+    href: '/kill-switches', label: 'Kill Switches', section: 'Security', minRole: 'admin',
     icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><line x1="8" y1="11" x2="16" y2="11" /></Icon>,
   },
   {
@@ -70,6 +70,22 @@ const NAV_ITEMS: NavItem[] = [
   {
     href: '/panic', label: 'Panic', section: 'Security', minRole: 'admin',
     icon: <Icon><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></Icon>,
+  },
+  {
+    href: '/rate-limits', label: 'Rate Limits', section: 'Security', minRole: 'admin',
+    icon: <Icon><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /><line x1="2" y1="12" x2="6" y2="12" /></Icon>,
+  },
+  {
+    href: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator',
+    icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 12l2 2 4-4" /></Icon>,
+  },
+  {
+    href: '/alerting', label: 'Alerting', section: 'Security', minRole: 'admin',
+    icon: <Icon><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></Icon>,
+  },
+  {
+    href: '/integrations', label: 'Integrations', section: 'Security', minRole: 'operator',
+    icon: <Icon><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></Icon>,
   },
   {
     href: '/vectors', label: 'Knowledge', section: 'Advanced',

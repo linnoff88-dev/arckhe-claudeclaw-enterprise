@@ -49,6 +49,141 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
   return res.json() as Promise<T>;
 }
 
+// Effective daily cost cap plus where the value comes from (runtime override
+// vs the env default). Mirrors the GET /api/cost-cap response shape exactly:
+// { dailyCapUsd: number, source: 'runtime-config' | 'env-default' }.
+export interface CostCap {
+  dailyCapUsd: number;
+  source: 'runtime-config' | 'env-default';
+}
+
+// Token-bucket policy and live usage for a rate-limit key. Mirrors the
+// /api/rate-limits/* response shapes.
+export interface RateLimitPolicy {
+  key: string;
+  limit: number;
+  windowSeconds: number;
+}
+
+export interface RateLimitUsage {
+  key: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  resetAt: string | null;
+}
+
+// A single read-only posture status card. Mirrors the PostureCard shape every
+// GET /api/posture/* router returns. status drives the colored dot; value is an
+// optional short metadata string (never a secret value).
+export interface PostureCard {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'crit' | 'unknown';
+  detail: string;
+  value?: string;
+}
+
+export interface PostureResponse {
+  cards: PostureCard[];
+}
+
+// An alert-email recipient and its SNS subscription state. Mirrors the
+// GET /api/alerts/subscriptions response. status follows the SNS subscription
+// lifecycle: 'PendingConfirmation' until the user clicks the AWS confirmation
+// email, then 'Confirmed'. subscriptionArn is null while pending.
+export interface AlertSubscription {
+  email: string;
+  status: 'PendingConfirmation' | 'Confirmed' | 'Unknown';
+  subscriptionArn: string | null;
+}
+
+// A configured CloudWatch alarm / alert type rendered read-only on the
+// Alerting page. status mirrors the CloudWatch alarm state.
+export interface AlertAlarm {
+  id: string;
+  label: string;
+  description: string;
+  status: 'ok' | 'alarm' | 'insufficient' | 'unknown';
+  metric?: string;
+  threshold?: string;
+}
+
+export interface AlertsListResponse {
+  subscriptions: AlertSubscription[];
+  alarms: AlertAlarm[];
+  topicArn: string | null;
+}
+
+// Coarse per-agent health status. Mirrors the backend computeAgentHealth
+// status enum exactly. NOTE: 'down'/'unknown' are NOT returned by the backend.
+export type AgentHealthStatus = 'healthy' | 'idle' | 'degraded' | 'error';
+
+// Per-agent health rollup row. Mirrors one entry of GET /api/agents/health
+// `agents[]`. Activity / error signal over the rolling 24h window.
+export interface AgentHealth {
+  agentId: string;
+  lastMessageAt: string | null;
+  messagesLast24h: number;
+  errorsLast24h: number;
+  avgLatencyMs: number;
+  errorRate: number;
+  status: AgentHealthStatus;
+}
+
+// Full GET /api/agents/health response. There is NO top-level `alarms` and NO
+// `canary` key (those live on Security Posture > Observability). overall +
+// counts drive the Overview health pill; agents[] drives the health card.
+export interface AgentsHealthResponse {
+  generatedAt: string;
+  overall: AgentHealthStatus;
+  agentCount: number;
+  counts: { healthy: number; idle: number; degraded: number; error: number };
+  totalMessages24h: number;
+  totalErrors24h: number;
+  agents: AgentHealth[];
+}
+
+// Health of one connected surface probe. Mirrors SurfaceHealth in
+// src/lib/state/integrations-inventory.ts (status enum is ok|warn|unknown).
+export interface SurfaceHealth {
+  status: 'ok' | 'warn' | 'unknown';
+  detail: string;
+}
+
+// One row of the per-agent integration matrix. Mirrors GET /api/integrations
+// `entries[]` exactly. verificationMode is a boolean (signature/secret
+// verification ON); softBypassRisk is true when the surface would accept
+// unsigned/unverified inbound (the risk the UI flags).
+export interface IntegrationEntry {
+  surface: 'slack' | 'telegram';
+  agentId: string;
+  verificationMode: boolean;
+  softBypassRisk: boolean;
+  health: SurfaceHealth;
+}
+
+export interface IntegrationsResponse {
+  generatedAt: string;
+  entries: IntegrationEntry[];
+}
+
+// One secret's posture. Metadata only — NEVER a secret value. Mirrors GET
+// /api/integrations/secrets-posture `secrets[]` exactly.
+export interface SecretPosture {
+  id: string;
+  name: string;
+  lastRotated: string | null;
+  hasRotationSchedule: boolean;
+  status: 'ok' | 'warn' | 'crit' | 'unknown';
+  detail: string;
+}
+
+export interface SecretsPostureResponse {
+  generatedAt: string;
+  secrets: SecretPosture[];
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -58,4 +193,100 @@ export const api = {
   put: <T>(path: string, body: unknown, signal?: AbortSignal) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, signal),
   del: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'DELETE' }, signal),
+
+  // Generic runtime config key-value store backed by claudeclaw-runtime-config.
+  // Reads can be operator; writes are admin-gated by the backend.
+  config: {
+    get: (category: string, key: string, signal?: AbortSignal) =>
+      request<{ category: string; key: string; value: string | null }>(
+        `/config/${encodeURIComponent(category)}/${encodeURIComponent(key)}`,
+        {},
+        signal,
+      ),
+    list: (category: string, signal?: AbortSignal) =>
+      request<{ category: string; values: Record<string, string> }>(
+        `/config/${encodeURIComponent(category)}`,
+        {},
+        signal,
+      ),
+    set: (category: string, key: string, value: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/config/${encodeURIComponent(category)}/${encodeURIComponent(key)}`,
+        { method: 'POST', body: JSON.stringify({ value }) },
+        signal,
+      ),
+  },
+
+  // Daily cost cap. Reads are operator; writes are admin-gated by the backend.
+  costCap: {
+    get: (signal?: AbortSignal) => request<CostCap>('/cost-cap', {}, signal),
+    set: (dailyCapUsd: number, reason?: string, signal?: AbortSignal) =>
+      request<CostCap>(
+        '/cost-cap',
+        { method: 'POST', body: JSON.stringify({ dailyCapUsd, ...(reason ? { reason } : {}) }) },
+        signal,
+      ),
+  },
+
+  // Rate-limit policies and live usage backed by claudeclaw-rate-limits.
+  rateLimits: {
+    getPolicy: (key: string, signal?: AbortSignal) =>
+      request<RateLimitPolicy>(`/rate-limits/${encodeURIComponent(key)}/policy`, {}, signal),
+    setPolicy: (key: string, policy: { limit: number; windowSeconds: number }, signal?: AbortSignal) =>
+      request<RateLimitPolicy>(
+        `/rate-limits/${encodeURIComponent(key)}/policy`,
+        { method: 'POST', body: JSON.stringify(policy) },
+        signal,
+      ),
+    getUsage: (key: string, signal?: AbortSignal) =>
+      request<RateLimitUsage>(`/rate-limits/${encodeURIComponent(key)}/usage`, {}, signal),
+    reset: (key: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(`/rate-limits/${encodeURIComponent(key)}/reset`, { method: 'POST' }, signal),
+  },
+
+  // Read-only security posture. Every method is a GET that returns status cards
+  // describing AWS posture (network/WAF, encryption/secrets, IAM, observability).
+  // These fail soft on the backend, so a denied describe call returns an
+  // 'unknown' card rather than erroring the request.
+  posture: {
+    network: (signal?: AbortSignal) => request<PostureResponse>('/posture/network', {}, signal),
+    security: (signal?: AbortSignal) => request<PostureResponse>('/posture/security', {}, signal),
+    iam: (signal?: AbortSignal) => request<PostureResponse>('/posture/iam', {}, signal),
+    observability: (signal?: AbortSignal) => request<PostureResponse>('/posture/observability', {}, signal),
+  },
+
+  // Ops alert recipients (SNS email subscriptions on the existing ops-alerts
+  // topic) plus the configured CloudWatch alarms. Reads are operator; subscribe
+  // and remove are admin-gated by the backend. Subscribing fires an AWS-native
+  // SNS confirmation email; the subscription stays PendingConfirmation until
+  // the recipient clicks the link.
+  alerts: {
+    list: (signal?: AbortSignal) => request<AlertsListResponse>('/alerts/subscriptions', {}, signal),
+    subscribe: (email: string, signal?: AbortSignal) =>
+      request<AlertSubscription>(
+        '/alerts/subscribe',
+        { method: 'POST', body: JSON.stringify({ email }) },
+        signal,
+      ),
+    remove: (email: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/alerts/subscriptions/${encodeURIComponent(email)}`,
+        { method: 'DELETE' },
+        signal,
+      ),
+  },
+
+  // Per-agent health rollup (overall + counts + per-agent 24h activity) used by
+  // the Overview health pill and Agent Health card. Read-only; fails soft on
+  // the backend. No alarm/canary signals live here.
+  agentsHealth: (signal?: AbortSignal) => request<AgentsHealthResponse>('/agents/health', {}, signal),
+
+  // Per-agent integration matrix and the integrations secrets posture. Reads
+  // are operator. Secrets posture returns names + last-rotated only, never a
+  // secret value.
+  integrations: {
+    list: (signal?: AbortSignal) => request<IntegrationsResponse>('/integrations', {}, signal),
+    secretsPosture: (signal?: AbortSignal) =>
+      request<SecretsPostureResponse>('/integrations/secrets-posture', {}, signal),
+  },
 };

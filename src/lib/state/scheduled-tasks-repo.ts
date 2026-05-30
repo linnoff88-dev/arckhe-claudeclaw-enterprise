@@ -21,8 +21,12 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
+import { getSchedulerMinIntervalSec } from './rate-limits-repo.js';
 
 const TABLE = process.env.TABLE_SCHEDULED_TASKS ?? 'claudeclaw-scheduled-tasks';
+
+/** Hard floor on recurrence; the configured scheduler limit overrides upward. */
+const MIN_INTERVAL_SEC_FALLBACK = 60;
 
 export type ScheduledTaskStatus = 'active' | 'done' | 'cancelled';
 
@@ -60,8 +64,14 @@ export async function createScheduledTask(args: {
   createdBy?: 'user' | 'agent' | 'system';
   description?: string;
 }): Promise<ScheduledTask> {
-  if (args.intervalSec !== undefined && args.intervalSec < 60) {
-    throw new Error('intervalSec must be >= 60 (rate limiting)');
+  if (args.intervalSec !== undefined) {
+    // The minimum recurrence interval is configurable per-scheduler via the
+    // rate-limits policy (POLICY#scheduler). Falls back to the historical
+    // 60s floor, and fails open to it if the policy read errors.
+    const minInterval = await getSchedulerMinIntervalSec(MIN_INTERVAL_SEC_FALLBACK);
+    if (args.intervalSec < minInterval) {
+      throw new Error(`intervalSec must be >= ${minInterval} (rate limiting)`);
+    }
   }
   const id = randomUUID();
   const createdAt = new Date().toISOString();

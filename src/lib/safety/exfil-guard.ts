@@ -110,6 +110,17 @@ export async function scanForExfil(text: string): Promise<ExfilScanResult> {
   const truncated = text.length > MAX_PAYLOAD;
   const payload = truncated ? text.slice(0, MAX_PAYLOAD) : text;
 
+  // Oversized payloads are scanned up to MAX_PAYLOAD; anything past the cap
+  // is silently dropped from inspection. Audit it so a deliberately bloated
+  // payload used to push secrets past the scan window is not invisible.
+  if (truncated) {
+    void writeAudit({
+      action: 'exfil_payload_too_large',
+      detail: { totalBytes: text.length, scannedBytes: payload.length, capBytes: MAX_PAYLOAD },
+      result: 'ok',
+    });
+  }
+
   const effective = await getEffectivePatterns();
   const compiledPatterns = effective
     .filter((p) => !disabledPatterns.has(p.id))

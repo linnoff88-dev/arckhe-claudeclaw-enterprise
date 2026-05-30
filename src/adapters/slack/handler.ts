@@ -70,7 +70,11 @@ export function buildSlackRouter(): Hono {
         return c.json({ error: 'unauthorized', reason: v.reason }, 401);
       }
     } else {
-      logger.warn({}, 'slack signing secret not configured; accepting unsigned');
+      logger.warn(
+        {},
+        'slack signing secret not configured; rejecting unsigned request (set SLACK_SIGNING_SECRET or the slack_signature_check_disabled kill switch to break glass)',
+      );
+      return c.json({ error: 'unauthorized', reason: 'no_secret' }, 401);
     }
 
     let payload: SlackInbound;
@@ -127,7 +131,13 @@ export function buildSlackRouter(): Hono {
       );
     } else if (signingSecret && signingSecret !== 'REPLACE_ME') {
       const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
-      if (!v.ok) return c.json({ error: 'unauthorized' }, 401);
+      if (!v.ok) return c.json({ error: 'unauthorized', reason: v.reason }, 401);
+    } else {
+      logger.warn(
+        {},
+        'slack signing secret not configured; rejecting unsigned slash command (set SLACK_SIGNING_SECRET or the slack_signature_check_disabled kill switch to break glass)',
+      );
+      return c.json({ error: 'unauthorized', reason: 'no_secret' }, 401);
     }
     // Slash commands come as form-encoded
     const params = new URLSearchParams(rawBody);
@@ -188,7 +198,13 @@ export function buildSlackRouter(): Hono {
       );
     } else if (signingSecret && signingSecret !== 'REPLACE_ME') {
       const v = verifySlackSignature(rawBody, signature, timestamp, signingSecret);
-      if (!v.ok) return c.json({ error: 'unauthorized' }, 401);
+      if (!v.ok) return c.json({ error: 'unauthorized', reason: v.reason }, 401);
+    } else {
+      logger.warn(
+        {},
+        'slack signing secret not configured; rejecting unsigned interactive payload (set SLACK_SIGNING_SECRET or the slack_signature_check_disabled kill switch to break glass)',
+      );
+      return c.json({ error: 'unauthorized', reason: 'no_secret' }, 401);
     }
 
     const payload = parseInteractivePayload(rawBody);
