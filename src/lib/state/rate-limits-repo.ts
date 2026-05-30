@@ -304,7 +304,12 @@ export async function getSchedulerMinIntervalSec(
 export function invalidateRateLimitCache(scope?: string): void {
   if (scope) {
     policyCache.delete(scope);
-    enforcedCache.delete(scope);
+    // Identity-keyed enforced entries (e.g. 'user#abc') derive from the
+    // default-scope policy, so a scoped invalidation must clear the WHOLE
+    // enforced cache, mirroring setPolicy's enforcedCache.clear(). A single
+    // enforcedCache.delete(scope) would leave derived entries enforcing the
+    // old limit on peer tasks for up to the cache TTL.
+    enforcedCache.clear();
   } else {
     policyCache.clear();
     enforcedCache.clear();

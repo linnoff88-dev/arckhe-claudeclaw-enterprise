@@ -132,8 +132,6 @@ const envSchema = z.object({
   CCE_SECRET_BEDROCK_GUARDRAILS_ARN: z.string().optional(),
 
   // ── Messaging (set by CDK outputs) ──────────────────────────────
-  CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
-  CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),
   INGEST_QUEUE_URL: z.string().optional(),
   // Config-invalidation SNS topic ARN (set by compute-stack from
   // RESOURCE_NAMES.configInvalidationTopic). Each task subscribes an

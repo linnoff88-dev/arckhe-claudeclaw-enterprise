@@ -50,7 +50,9 @@ async function fanOutSwitches(
   const results = await Promise.allSettled(
     ALL_KILL_SWITCHES.map((name) => {
       const value = typeof target === 'function' ? target(name, snapshot) : target;
-      return setKillSwitch(name, value, note, actor);
+      // publish:false: skip the 35 per-switch SNS publishes; broadcastFullInvalidation
+      // sends one 'all' message that clears every peer's caches in a single round-trip.
+      return setKillSwitch(name, value, note, actor, { publish: false });
     }),
   );
 

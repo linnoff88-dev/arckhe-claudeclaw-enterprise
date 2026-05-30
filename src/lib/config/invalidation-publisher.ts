@@ -14,8 +14,7 @@
  * logged at warn and swallowed so a write never fails or stalls on it.
  *
  * Message contract (publisher and the SQS listener must agree, tiny JSON):
- *   { "kind": "kill_switch" | "runtime_config" | "cost_cap" | "rate_limit"
- *             | "agent" | "all",
+ *   { "kind": "kill_switch" | "runtime_config" | "rate_limit" | "all",
  *     "key"?: string,
  *     "origin": "<per-process-id>" }
  *
@@ -27,6 +26,7 @@
 import { randomUUID } from 'node:crypto';
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns';
 import { logger } from '../../observability/logger.js';
+import { captureAwsClient } from '../observability/xray.js';
 
 const REGION = process.env.AWS_REGION ?? 'us-east-1';
 
@@ -37,13 +37,16 @@ const REGION = process.env.AWS_REGION ?? 'us-east-1';
  */
 export const ORIGIN_ID: string = randomUUID();
 
-/** Kinds of config cache a write can invalidate. "all" clears everything. */
+/**
+ * Kinds of config cache a write can invalidate. "all" clears everything.
+ * Only kinds an actual writer publishes are listed: the daily cost cap rides
+ * the 'runtime_config' clear (it lives in the runtime-config table), and agent
+ * config still propagates via the 30s poll until a writer publishes 'agent'.
+ */
 export type InvalidationKind =
   | 'kill_switch'
   | 'runtime_config'
-  | 'cost_cap'
   | 'rate_limit'
-  | 'agent'
   | 'all';
 
 export interface InvalidationMessage {
@@ -54,7 +57,9 @@ export interface InvalidationMessage {
 
 let _sns: SNSClient | null = null;
 function sns(): SNSClient {
-  if (!_sns) _sns = new SNSClient({ region: REGION });
+  // captureAwsClient so the SNS Publish leg shows up as an X-Ray subsegment at
+  // Tier 2+ (no-op when X-Ray is off), matching the listener's wrapped clients.
+  if (!_sns) _sns = captureAwsClient(new SNSClient({ region: REGION }));
   return _sns;
 }
 
