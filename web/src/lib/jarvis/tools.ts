@@ -14,7 +14,14 @@
 
 import { signal } from '@preact/signals';
 
-export type JarvisSessionState = 'idle' | 'connecting' | 'thinking' | 'speaking' | 'error' | 'disabled';
+export type JarvisSessionState =
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'error'
+  | 'disabled';
 
 export interface JarvisTurn {
   id: string;
@@ -56,6 +63,10 @@ export const jarvisNavHistory = signal<JarvisNavEvent[]>([]);
 export const jarvisHighlight = signal<string | null>(null);
 export const jarvisManifest = signal<JarvisManifest | null>(null);
 export const jarvisEnabled = signal<boolean>(true);
+// Voice-specific (Phase 1).
+export const jarvisVoiceEnabled = signal<boolean>(true);
+export const jarvisPushToTalk = signal<boolean>(localStorage.getItem('cce_jarvis_ptm') === 'true');
+export const jarvisMicPermission = signal<'unknown' | 'granted' | 'denied' | 'unavailable'>('unknown');
 
 // ── Navigation binding (wouter setLocation, registered by the page) ──
 let navigateFn: ((route: string) => void) | null = null;

@@ -16,6 +16,7 @@ import {
   jarvisNavHistory,
   jarvisManifest,
   jarvisEnabled,
+  jarvisPushToTalk,
   registerNavigate,
   loadJarvisManifest,
   type JarvisSessionState,
@@ -25,6 +26,7 @@ import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 const STATE_LABEL: Record<JarvisSessionState, string> = {
   idle: 'Ready',
   connecting: 'Connecting',
+  listening: 'Listening',
   thinking: 'Thinking…',
   speaking: 'Speaking',
   error: 'Error',
@@ -106,6 +108,25 @@ export function Jarvis() {
           {caption}
         </p>
       )}
+
+      <section class="bg-surface border border-border rounded-xl p-5 flex items-center justify-between gap-4">
+        <div>
+          <h2 class="text-heading-sm text-primary">Voice</h2>
+          <p class="text-body-sm text-muted">Tap the glowing mic at the bottom-left to talk. Or just type above.</p>
+        </div>
+        <label class="flex items-center gap-2 text-body-sm text-secondary cursor-pointer">
+          <input
+            type="checkbox"
+            checked={jarvisPushToTalk.value}
+            onChange={(e) => {
+              const on = (e.target as HTMLInputElement).checked;
+              jarvisPushToTalk.value = on;
+              localStorage.setItem('cce_jarvis_ptm', String(on));
+            }}
+          />
+          Push-to-talk
+        </label>
+      </section>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section class="lg:col-span-2 bg-surface border border-border rounded-xl p-5">

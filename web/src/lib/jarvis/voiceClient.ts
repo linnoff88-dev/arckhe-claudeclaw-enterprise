@@ -1,0 +1,285 @@
+/**
+ * Jarvis voice client (Phase 1). Mints a scoped WS ticket over authenticated
+ * HTTPS, opens the relay socket with ONLY the ticket in the subprotocol (never
+ * the raw token, H10), captures the mic via an AudioWorklet at 16kHz, plays
+ * back 24kHz PCM, handles barge-in, and drives the audio-reactive glow engine.
+ * The canonical ws-schema is mirrored from the server.
+ */
+
+import { getToken } from '../api';
+import workletUrl from './audio-worklet.js?url';
+import {
+  jarvisState,
+  jarvisCaption,
+  jarvisVoiceEnabled,
+  jarvisMicPermission,
+  dispatchToolCall,
+  pushTurn,
+  type JarvisSessionState,
+} from './tools';
+import { GlowEngine } from './glowEngine';
+
+function setState(s: JarvisSessionState): void {
+  jarvisState.value = s;
+}
+
+export class VoiceClient {
+  private ws: WebSocket | null = null;
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+  private worklet: AudioWorkletNode | null = null;
+  private playbackGain: GainNode | null = null;
+  private playbackUntil = 0;
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private glow = new GlowEngine();
+  private reconnectAttempts = 0;
+  private closing = false;
+  private listening = false;
+
+  async connect(): Promise<void> {
+    this.closing = false;
+    setState('connecting');
+    this.glow.setState('connecting');
+    let ticket: string;
+    try {
+      const res = await fetch('/api/jarvis/ws-ticket', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+      });
+      if (res.status === 503) {
+        jarvisVoiceEnabled.value = false;
+        setState('disabled');
+        return;
+      }
+      if (!res.ok) throw new Error(`ticket ${res.status}`);
+      ticket = ((await res.json()) as { ticket: string }).ticket;
+    } catch {
+      setState('error');
+      jarvisCaption.value = 'Could not start a voice session.';
+      return;
+    }
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${location.host}/api/jarvis/voice`;
+    const ws = new WebSocket(url, [ticket]);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onmessage = (e) => this.handleMessage(e.data);
+    ws.onclose = (e) => this.onClose(e.code);
+    ws.onerror = () => {
+      /* close handler runs next */
+    };
+  }
+
+  disconnect(): void {
+    this.closing = true;
+    this.stopListening();
+    this.glow.dispose();
+    try {
+      this.ws?.close(1000, 'client');
+    } catch {
+      /* already closing */
+    }
+    this.ws = null;
+    void this.ctx?.close();
+    this.ctx = null;
+    setState('idle');
+  }
+
+  // ── mic capture ───────────────────────────────────────────────────
+  async startListening(): Promise<void> {
+    if (this.listening) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      jarvisMicPermission.value = 'unavailable';
+      return;
+    }
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch {
+      jarvisMicPermission.value = 'denied';
+      return;
+    }
+    jarvisMicPermission.value = 'granted';
+    await this.initAudio();
+    this.listening = true;
+    setState('listening');
+    this.glow.setState('listening');
+  }
+
+  stopListening(): void {
+    this.listening = false;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    try {
+      this.source?.disconnect();
+      this.worklet?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    this.source = null;
+    this.worklet = null;
+  }
+
+  private async initAudio(): Promise<void> {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      await this.ctx.audioWorklet.addModule(workletUrl);
+      this.playbackGain = this.ctx.createGain();
+      this.playbackGain.connect(this.ctx.destination);
+      this.glow.attachOutput(this.playbackGain);
+    }
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    if (!this.stream) return;
+    this.source = this.ctx.createMediaStreamSource(this.stream);
+    this.worklet = new AudioWorkletNode(this.ctx, 'jarvis-capture');
+    this.source.connect(this.worklet); // capture path
+    this.glow.attachInput(this.source); // parallel tap (must NOT disconnect source)
+    this.worklet.port.onmessage = (e: MessageEvent) => {
+      const data = e.data as { type?: string; buffer?: ArrayBuffer };
+      if (data.type === 'audio' && data.buffer) this.send({ type: 'audio_in', b64: toBase64(data.buffer) });
+    };
+  }
+
+  // ── playback (24kHz PCM) ──────────────────────────────────────────
+  private playback(b64: string): void {
+    if (!this.ctx || !this.playbackGain) return;
+    const bytes = fromBase64(b64);
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    const buf = this.ctx.createBuffer(1, pcm.length, 24000);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.playbackGain);
+    const now = this.ctx.currentTime;
+    const start = Math.max(now, this.playbackUntil);
+    src.start(start);
+    this.playbackUntil = start + buf.duration;
+    this.activeSources.add(src);
+    src.onended = () => this.activeSources.delete(src);
+  }
+
+  bargein(): void {
+    for (const s of this.activeSources) {
+      try {
+        s.stop();
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.activeSources.clear();
+    this.playbackUntil = 0;
+    this.send({ type: 'barge_in' });
+    setState('listening');
+    this.glow.setState('listening');
+  }
+
+  // ── messages ──────────────────────────────────────────────────────
+  private send(msg: unknown): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  private handleMessage(raw: string | ArrayBuffer): void {
+    let msg: { type?: string; [k: string]: unknown };
+    try {
+      msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case 'session_ready':
+        this.reconnectAttempts = 0;
+        void this.startListening();
+        break;
+      case 'audio_out':
+        setState('speaking');
+        this.glow.setState('speaking');
+        this.playback(String(msg.b64 ?? ''));
+        break;
+      case 'transcript': {
+        const text = String(msg.text ?? '');
+        const role = msg.role === 'user' ? 'user' : 'jarvis';
+        jarvisCaption.value = text;
+        if (text) pushTurn(role, text);
+        break;
+      }
+      case 'tool_call': {
+        const toolUseId = String(msg.toolUseId ?? '');
+        const r = dispatchToolCall(String(msg.toolName ?? ''), (msg.input as Record<string, unknown>) ?? {});
+        this.send({ type: 'tool_result', toolUseId, ok: r.ok, result: r.result ?? {} });
+        break;
+      }
+      case 'speaking_stop':
+        if (this.listening) {
+          setState('listening');
+          this.glow.setState('listening');
+        }
+        break;
+      case 'barge_in_ack':
+        setState('listening');
+        this.glow.setState('listening');
+        break;
+      case 'error':
+        jarvisCaption.value = `Error: ${String(msg.message ?? msg.code ?? 'stream')}`;
+        break;
+      default:
+        break;
+    }
+  }
+
+  private onClose(code: number): void {
+    this.stopListening();
+    this.glow.setState('idle');
+    if (this.closing) {
+      setState('idle');
+      return;
+    }
+    if (code === 4012) {
+      // Voice disabled mid-session — fall back to the Phase-0 text path.
+      jarvisVoiceEnabled.value = false;
+      setState('idle');
+      jarvisCaption.value = 'Voice is disabled. You can still type to Jarvis.';
+      return;
+    }
+    if (code === 4000) {
+      setState('idle');
+      jarvisCaption.value = 'Jarvis is active in another tab.';
+      return;
+    }
+    if (code === 4011 || code === 4003) {
+      setState('disabled');
+      return;
+    }
+    // Transient: exponential backoff reconnect, max 3.
+    if (this.reconnectAttempts < 3) {
+      const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 10000);
+      this.reconnectAttempts += 1;
+      setState('connecting');
+      setTimeout(() => void this.connect(), delay);
+    } else {
+      setState('error');
+      jarvisCaption.value = 'Voice connection lost.';
+    }
+  }
+}
+
+// ── base64 helpers ──────────────────────────────────────────────────
+function toBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}

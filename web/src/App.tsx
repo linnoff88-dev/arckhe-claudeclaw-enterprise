@@ -6,6 +6,7 @@ import './lib/theme';
 import { Sidebar, sidebarCollapsed } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ToastContainer } from './components/Toast';
+import { JarvisWidget } from './components/JarvisWidget';
 import { EmptyState } from './components/EmptyState';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -113,6 +114,7 @@ function AppShell() {
         </main>
       </div>
       <ToastContainer />
+      <JarvisWidget />
       {showOnboarding && <OnboardingWizard onComplete={() => setShowOnboarding(false)} />}
     </div>
   );

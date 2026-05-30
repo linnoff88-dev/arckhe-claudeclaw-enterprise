@@ -1,0 +1,112 @@
+/* Jarvis glowing-HUD tokens + motion (06/07). The reactive vars
+   (--jarvis-level / -amp / -peak / -band-*) are written on <html> by the glow
+   engine every frame; everything here just reads them. No animated box-shadow —
+   bloom is an opacity cross-fade on a pseudo-element. */
+:root {
+  --jarvis-blue: #2bd2ff;
+  --jarvis-blue-bright: #7fe9ff;
+  --jarvis-blue-deep: #0a84c8;
+  --jarvis-blue-ink: #061826;
+  --jarvis-purple: #8b5cff;
+  --jarvis-amber: #ff9e3d;
+  --jarvis-void: #04070d;
+  --jarvis-text: #ddf4ff;
+  --jarvis-text-mono: #8fe3ff;
+  --jarvis-glass: rgba(6, 24, 38, 0.55);
+  --jarvis-glass-border: rgba(43, 210, 255, 0.28);
+
+  /* reactive (defaults; engine overwrites) */
+  --jarvis-level: 0;
+  --jarvis-amp: 0;
+  --jarvis-peak: 0;
+}
+
+@keyframes jarvis-breath {
+  0%, 100% { transform: scale(1); opacity: 0.6; }
+  50% { transform: scale(1.06); opacity: 0.95; }
+}
+@keyframes jarvis-scan { to { transform: rotate(360deg); } }
+@keyframes jarvis-ripple { 0% { transform: scale(0.6); opacity: 0.7; } 100% { transform: scale(2.4); opacity: 0; } }
+@keyframes jarvis-rise { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@keyframes jarvis-spin { to { transform: rotate(360deg); } }
+
+/* ── Mic orb ─────────────────────────────────────────────────────── */
+.jarvis-orb {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  border: none;
+  cursor: pointer;
+  background: radial-gradient(circle at 50% 42%, var(--jarvis-blue-bright), var(--jarvis-blue-deep) 55%, var(--jarvis-blue-ink) 100%);
+  display: grid;
+  place-items: center;
+  color: var(--jarvis-text);
+  /* brightness + scale track the live amplitude */
+  filter: brightness(calc(1 + var(--jarvis-level) * 0.7));
+  transform: scale(calc(1 + var(--jarvis-level) * 0.14));
+  transition: transform 90ms ease-out, filter 90ms ease-out;
+  will-change: transform, filter;
+}
+/* static max-bloom layer, opacity cross-faded by level (compositor-only) */
+.jarvis-orb::before {
+  content: '';
+  position: absolute;
+  inset: -34px;
+  border-radius: 9999px;
+  box-shadow: 0 0 6px var(--jarvis-blue), 0 0 14px var(--jarvis-blue), 0 0 34px var(--jarvis-blue-deep), 0 0 72px var(--jarvis-blue-deep);
+  opacity: calc(0.28 + var(--jarvis-level) * 0.6 + var(--jarvis-peak) * 0.15);
+  pointer-events: none;
+}
+.jarvis-idle .jarvis-orb { animation: jarvis-breath 4s var(--ease-in-out, ease-in-out) infinite; }
+.jarvis-thinking .jarvis-orb { background: radial-gradient(circle at 50% 42%, #c0a6ff, var(--jarvis-purple) 55%, #1a1030 100%); }
+.jarvis-error .jarvis-orb { background: radial-gradient(circle at 50% 42%, #ffd9a8, var(--jarvis-amber) 55%, #2a1606 100%); }
+
+.jarvis-orb-canvas { position: absolute; inset: -10px; pointer-events: none; }
+.jarvis-orb-ripple {
+  position: absolute; inset: 0; border-radius: 9999px;
+  border: 1px solid var(--jarvis-blue);
+  animation: jarvis-ripple 0.9s var(--ease-out, ease-out);
+  pointer-events: none;
+}
+
+/* ── Caption strip ───────────────────────────────────────────────── */
+.jarvis-caption {
+  background: var(--jarvis-glass);
+  border: 1px solid var(--jarvis-glass-border);
+  border-left: 2px solid var(--jarvis-blue);
+  backdrop-filter: blur(10px);
+  color: var(--jarvis-text);
+  border-radius: 12px;
+  padding: 8px 12px;
+  box-shadow: 0 0 0 1px rgba(43, 210, 255, 0.1), 0 8px 28px rgba(4, 7, 13, 0.5);
+  animation: jarvis-rise 0.32s var(--ease-out, ease-out);
+}
+
+/* ── Nav chip ────────────────────────────────────────────────────── */
+.jarvis-navchip {
+  background: var(--jarvis-glass);
+  border: 1px solid var(--jarvis-glass-border);
+  backdrop-filter: blur(10px);
+  color: var(--jarvis-text);
+  border-radius: 9999px;
+  box-shadow: 0 0 22px rgba(43, 210, 255, 0.35);
+  animation: jarvis-rise 0.3s var(--ease-out, ease-out);
+}
+
+/* ── Highlight reticle ───────────────────────────────────────────── */
+.jarvis-highlight-ring {
+  position: fixed;
+  border: 2px solid var(--jarvis-blue);
+  border-radius: 10px;
+  box-shadow: 0 0 18px rgba(43, 210, 255, 0.55), inset 0 0 12px rgba(43, 210, 255, 0.25);
+  pointer-events: none;
+  z-index: 55;
+  transition: all 140ms var(--ease-out, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-orb { animation: none !important; transition: none; }
+  .jarvis-orb-ripple, .jarvis-caption, .jarvis-navchip { animation: none; }
+  :root { --jarvis-level: 0.3; }
+}

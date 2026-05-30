@@ -7,6 +7,9 @@ export default defineConfig({
   build: {
     outDir: '../dist/web',
     emptyOutDir: true,
+    // Emit the AudioWorklet as a real asset file (not an inlined data URL) so
+    // audioWorklet.addModule() loads it reliably across browsers.
+    assetsInlineLimit: (filePath: string) => (filePath.includes('audio-worklet') ? false : undefined),
   },
   server: {
     proxy: {

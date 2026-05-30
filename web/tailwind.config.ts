@@ -33,6 +33,16 @@ export default {
         danger: 'var(--color-danger)',
         success: 'var(--color-success)',
         warning: 'var(--color-warning)',
+        jarvis: {
+          blue: 'var(--jarvis-blue)',
+          bright: 'var(--jarvis-blue-bright)',
+          deep: 'var(--jarvis-blue-deep)',
+          purple: 'var(--jarvis-purple)',
+          amber: 'var(--jarvis-amber)',
+          void: 'var(--jarvis-void)',
+          text: 'var(--jarvis-text)',
+          mono: 'var(--jarvis-text-mono)',
+        },
       },
       textColor: {
         primary: 'var(--color-text-primary)',
