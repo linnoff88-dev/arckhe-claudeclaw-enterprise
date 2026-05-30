@@ -26,7 +26,8 @@ const m = vi.hoisted(() => ({
   ),
   heartbeat: vi.fn(async () => true),
   releaseSession: vi.fn(async () => {}),
-  writeAudit: vi.fn(async () => {}),
+  writeAudit: vi.fn(async (_e: unknown) => {}),
+  lastCallbacks: { value: null as any },
 }));
 
 vi.mock('../../lib/jarvis/ws-ticket.js', async (o) => ({ ...(await o<object>()), consumeWsTicket: m.consumeWsTicket }));
@@ -38,6 +39,15 @@ vi.mock('../../lib/state/rate-limits-repo.js', async (o) => ({ ...(await o<objec
 vi.mock('../../lib/state/cost-cap-repo.js', async (o) => ({ ...(await o<object>()), getEffectiveCostCap: m.getEffectiveCostCap }));
 vi.mock('../../lib/voice/session-leases.js', async (o) => ({ ...(await o<object>()), admitSession: m.admitSession, heartbeat: m.heartbeat, releaseSession: m.releaseSession }));
 vi.mock('../../lib/audit/audit-writer.js', async (o) => ({ ...(await o<object>()), writeAudit: m.writeAudit }));
+// Never open a real Nova stream in the handshake test — capture the callbacks
+// (so we can drive the voice dispatch) and return an inert session.
+vi.mock('../../lib/voice/nova-sonic.js', async (o) => ({
+  ...(await o<object>()),
+  createNovaSonicSession: (_opts: unknown, cb: unknown) => {
+    m.lastCallbacks.value = cb;
+    return { pushAudio: () => {}, stop: async () => {}, isActive: true };
+  },
+}));
 
 import { handleJarvisConnection } from './jarvis.js';
 import { teardownAllJarvisSessions } from '../../lib/voice/session-registry.js';
@@ -80,7 +90,10 @@ async function run(ticket = 'tok'): Promise<FakeWs> {
 
 describe('jarvis WS handshake — close codes', () => {
   beforeEach(() => {
-    Object.values(m).forEach((fn) => fn.mockReset());
+    Object.values(m).forEach((fn: unknown) => {
+      if (fn && typeof (fn as { mockReset?: unknown }).mockReset === 'function') (fn as { mockReset: () => void }).mockReset();
+    });
+    m.lastCallbacks.value = null;
     m.consumeWsTicket.mockResolvedValue(validPrincipal);
     m.lookupToken.mockResolvedValue(activeToken);
     m.isExpired.mockReturnValue(false);
@@ -155,6 +168,30 @@ describe('jarvis WS handshake — close codes', () => {
     expect(ws._sends.some((s) => s.type === 'session_ready')).toBe(true);
     expect(m.admitSession).toHaveBeenCalledOnce();
     // Trigger the close listener to clear the heartbeat + max-session timers.
+    ws._listeners.close?.();
+  });
+
+  it('voice callbacks: relays audio_out and blocks an above-role navigate (audited)', async () => {
+    const ws = await run();
+    const cb = m.lastCallbacks.value as {
+      onAudioOut: (b: string) => void;
+      onToolUse: (id: string, name: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+    expect(cb).toBeTruthy();
+
+    cb.onAudioOut('PCM24K');
+    expect(ws._sends.some((s) => (s as { type?: string; b64?: string }).type === 'audio_out')).toBe(true);
+
+    // A viewer cannot navigate to /kill-switches — the relay re-validates the
+    // route server-side (isRouteAllowed) and audits the block.
+    const r = await cb.onToolUse('t1', 'navigate', { route: '/kill-switches' });
+    expect(r).toMatchObject({ error: 'ROUTE_FORBIDDEN' });
+    const navBlocked = m.writeAudit.mock.calls.some((c) => {
+      const e = c[0] as { action?: string; result?: string };
+      return e.action === 'jarvis_navigate' && e.result === 'blocked';
+    });
+    expect(navBlocked).toBe(true);
+
     ws._listeners.close?.();
   });
 });

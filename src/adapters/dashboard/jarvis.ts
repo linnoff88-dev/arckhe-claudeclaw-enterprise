@@ -83,8 +83,13 @@ import {
   type JarvisSessionHandle,
   type JarvisTeardownReason,
 } from '../../lib/voice/session-registry.js';
-import { JARVIS_CLOSE } from '../../lib/jarvis/ws-schema.js';
-import { utcDate } from '../../lib/jarvis/spend-ledger.js';
+import { JARVIS_CLOSE, BROWSER_SIDE_TOOLS } from '../../lib/jarvis/ws-schema.js';
+import { utcDate, settleTurn } from '../../lib/jarvis/spend-ledger.js';
+import {
+  createNovaSonicSession,
+  type NovaSonicSession,
+  type NovaSonicCallbacks,
+} from '../../lib/voice/nova-sonic.js';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
 import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
@@ -941,16 +946,24 @@ export async function handleJarvisConnection(
   let slotIndex = -1;
   let settled = 0;
   let tornDown = false;
+  let turnCount = 0;
+  let queryCount = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
-  // Chunk B: const novaSession = createNovaSonicSession(...) attaches here.
+  let novaSession: NovaSonicSession | null = null;
+  // Browser tool round-trips (navigate/read_view/highlight): toolUseId → resolver.
+  const pendingBrowserTools = new Map<string, (result: Record<string, unknown>) => void>();
 
   const teardown = async (reason: JarvisTeardownReason | 'closed'): Promise<void> => {
     if (tornDown) return;
     tornDown = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (maxSessionTimer) clearTimeout(maxSessionTimer);
-    // Chunk B: await novaSession?.stop();
+    try {
+      await novaSession?.stop();
+    } catch {
+      /* stream already closing */
+    }
     if (slotIndex >= 0) {
       await releaseSession({ ownerId, slotIndex, tokenHash: principal.tokenHash, utcDate: dayCache, rem: estimate - settled }).catch(
         (err) => logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'release failed'),
@@ -970,7 +983,14 @@ export async function handleJarvisConnection(
       userId: principal.hashPrefix16,
       operatorLabel: principal.label,
       result: forced ? 'blocked' : 'ok',
-      detail: { origin: 'jarvis', sessionId, reason, durationSeconds: Math.round((Date.now() - startedAt) / 1000) },
+      detail: {
+        origin: 'jarvis',
+        sessionId,
+        reason,
+        durationSeconds: Math.round((Date.now() - startedAt) / 1000),
+        turnCount,
+        queryCount,
+      },
     });
     emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'voice' } });
     emitJarvisMetric('JarvisSessionDurationMs', Date.now() - startedAt);
@@ -1027,14 +1047,156 @@ export async function handleJarvisConnection(
     return;
   }
 
-  // 9. Attach + go live.
-  //    ┌─ Chunk B seam ────────────────────────────────────────────────┐
-  //    │ novaSession = createNovaSonicSession(opts, callbacks); attach   │
-  //    │ atomically under the aborted guard; re-check aborted once more  │
-  //    │ and novaSession.stop() if a teardown raced the attach (H15).    │
-  //    │ Wire audio_in→pushAudio, audio_out→ws, tool_call/result, the    │
-  //    │ per-turn re-checks (H13), and redactForModel on query results.  │
-  //    └─────────────────────────────────────────────────────────────────┘
+  // 9. Tool dispatch (server query through authorizeRead + redactForModel; the
+  //    browser tools round-trip through the single tool_call/tool_result
+  //    envelope with a 3s deadline).
+  const awaitBrowserTool = (toolUseId: string, timeoutMs: number): Promise<Record<string, unknown>> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingBrowserTools.delete(toolUseId);
+        resolve({ error: 'VIEW_TIMEOUT' });
+      }, timeoutMs);
+      pendingBrowserTools.set(toolUseId, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+    });
+
+  const executeNovaTool = async (
+    toolUseId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const t0 = Date.now();
+    try {
+      if (toolName === 'query') {
+        const resource = input.resource;
+        const params = (input.params ?? {}) as QueryParams;
+        const r = await executeQueryTool(principal, resource, params);
+        queryCount += 1;
+        if (!r.ok) {
+          void writeAudit({
+            action: 'jarvis_query',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: r.code === 'QUERY_ERROR' ? 'error' : 'blocked',
+            detail: { origin: 'jarvis', sessionId, resource: String(resource), code: r.code },
+          });
+          return { error: r.code };
+        }
+        // H1: redact every model-bound result, fail-closed.
+        const red = await redactForModel(r.result);
+        void writeAudit({
+          action: 'jarvis_query',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: 'ok',
+          detail: { origin: 'jarvis', sessionId, resource: String(resource), withheld: red.withheld, matchCount: red.matchCount },
+        });
+        return { result: red.text };
+      }
+
+      if (BROWSER_SIDE_TOOLS.has(toolName as never)) {
+        if (toolName === 'navigate') {
+          const route = String(input.route ?? '');
+          const allowed = isRouteAllowed(principal.role, route);
+          void writeAudit({
+            action: 'jarvis_navigate',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: allowed ? 'ok' : 'blocked',
+            detail: { origin: 'jarvis', sessionId, route, allowed },
+          });
+          if (!allowed) return { error: 'ROUTE_FORBIDDEN', route };
+        }
+        send(ws, { type: 'tool_call', toolUseId, toolName, input });
+        const result = await awaitBrowserTool(toolUseId, 3000);
+        // read_view content is DLP-redacted server-side before it reaches the model (H1/H2).
+        if (toolName === 'read_view') {
+          const red = await redactForModel(result);
+          return { summary: red.text };
+        }
+        return result;
+      }
+      return { error: 'UNKNOWN_TOOL' };
+    } finally {
+      emitJarvisMetric('JarvisToolCallLatencyMs', Date.now() - t0, { dimensions: { ToolName: toolName } });
+    }
+  };
+
+  const callbacks: NovaSonicCallbacks = {
+    onAudioOut: (b64) => send(ws, { type: 'audio_out', b64 }),
+    onTextTranscript: (text, role) => {
+      if (!text) {
+        send(ws, { type: 'speaking_stop' });
+        return;
+      }
+      send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
+      if (role === 'USER') {
+        turnCount += 1;
+        // H13: re-validate token + gates on every turn; trip → close 4009.
+        void (async () => {
+          if (!tornDown && !(await isStillAdmissible(principal))) await teardown('dashboard_read_disabled');
+        })();
+      } else {
+        // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
+        void (async () => {
+          const red = await redactForModel(text);
+          void writeAudit({
+            action: 'jarvis_voice_turn',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: 'ok',
+            detail: { origin: 'jarvis', sessionId, responseSummary: red.text.slice(0, 500), withheld: red.withheld, matchCount: red.matchCount },
+          });
+        })();
+      }
+    },
+    onBargeIn: () => send(ws, { type: 'barge_in_ack' }),
+    onToolUse: (id, name, toolInput) => executeNovaTool(id, name, toolInput),
+    onError: (err) => {
+      emitJarvisMetric('JarvisNovaSonicStreamError');
+      send(ws, { type: 'error', code: 'stream_error', message: err.message });
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.close(JARVIS_CLOSE.STREAM_ERROR, 'stream error');
+      } catch {
+        /* already closing */
+      }
+    },
+    onClose: () => void teardown('closed'),
+  };
+
+  // 10. Atomic Nova attach under the aborted guard (H15): if a teardown raced
+  //     the attach, the post-attach recheck stops the freshly-opened stream.
+  if (handle.aborted) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+  const slice = buildManifestSlice(principal.role);
+  const novaTools = buildJarvisTools(slice).map((t) => {
+    const spec = (t as { toolSpec: { name: string; description: string; inputSchema: { json: Record<string, unknown> } } }).toolSpec;
+    return { name: spec.name, description: spec.description, inputSchema: spec.inputSchema.json };
+  });
+  novaSession = createNovaSonicSession(
+    {
+      modelId: env.NOVA_SONIC_MODEL,
+      region: env.AWS_REGION,
+      systemPrompt: buildSystemPrompt(principal, slice),
+      tools: novaTools,
+      voiceId: env.JARVIS_VOICE_ID,
+      maxTokens: 1024,
+    },
+    callbacks,
+  );
+  if (handle.aborted) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+
   void writeAudit({
     action: 'jarvis_session_start',
     surface: 'dashboard',
@@ -1044,11 +1206,10 @@ export async function handleJarvisConnection(
     detail: { origin: 'jarvis', sessionId, mode: 'voice', role: principal.role, voiceEnabled: true },
   });
   emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
-
   send(ws, { type: 'session_ready', voiceEnabled: true });
 
-  // Heartbeat renews the slot + token lease + reservation together; a failure
-  // means ownership was lost (reclaimed after expiry) → tear down.
+  // Heartbeat renews the slot + token lease + reservation together, AND settles
+  // the daily-spend reservation incrementally (reserved → spent, H5).
   heartbeatTimer = setInterval(() => {
     void (async () => {
       const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
@@ -1057,25 +1218,49 @@ export async function handleJarvisConnection(
       if (!ok && !tornDown) {
         logger.warn({ ownerId }, 'jarvis heartbeat lost ownership — tearing down');
         await teardown('jarvis_disabled');
+        return;
+      }
+      const inc = Math.min((HEARTBEAT_INTERVAL_MS / 1000) * USD_PER_SECOND, Math.max(0, estimate - settled));
+      if (inc > 0) {
+        await settleTurn(ownerId, dayCache, inc).catch(() => {});
+        settled += inc;
       }
     })();
   }, HEARTBEAT_INTERVAL_MS);
 
   // Hard session cap (the Bedrock bidirectional stream closes at 8 min; §1c).
-  maxSessionTimer = setTimeout(
-    () => void teardown('max_session'),
-    env.JARVIS_MAX_SESSION_SECONDS * 1000,
-  );
+  maxSessionTimer = setTimeout(() => void teardown('max_session'), env.JARVIS_MAX_SESSION_SECONDS * 1000);
 
-  // Minimal message loop for Chunk A (ping/pong + clean close). The audio /
-  // tool envelopes are wired to Nova in Chunk B.
+  // Message loop: browser audio → Nova; browser tool_result resolves the
+  // pending round-trip; barge_in/ping handled inline.
   ws.on('message', (data) => {
-    let msg: { type?: string };
+    let msg: { type?: string; b64?: string; toolUseId?: string; ok?: boolean; result?: Record<string, unknown> };
     try {
       msg = JSON.parse(typeof data === 'string' ? data : data.toString());
     } catch {
       return;
     }
-    if (msg.type === 'ping') send(ws, { type: 'pong' });
+    switch (msg.type) {
+      case 'audio_in':
+        if (msg.b64) novaSession?.pushAudio(msg.b64);
+        break;
+      case 'barge_in':
+        send(ws, { type: 'barge_in_ack' });
+        break;
+      case 'tool_result': {
+        const id = msg.toolUseId;
+        if (id) {
+          const resolve = pendingBrowserTools.get(id);
+          if (resolve) {
+            pendingBrowserTools.delete(id);
+            resolve(msg.result ?? { ok: msg.ok ?? true });
+          }
+        }
+        break;
+      }
+      case 'ping':
+        send(ws, { type: 'pong' });
+        break;
+    }
   });
 }
