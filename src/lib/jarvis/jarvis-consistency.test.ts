@@ -21,7 +21,11 @@ const SCAN_DIRS = [
   join(REPO, 'src', 'lib', 'voice'),
   join(REPO, 'web', 'src', 'lib', 'jarvis'),
 ];
-const SCAN_FILES = [join(REPO, 'src', 'adapters', 'dashboard', 'jarvis.ts')];
+const SCAN_FILES = [
+  join(REPO, 'src', 'adapters', 'dashboard', 'jarvis.ts'),
+  join(REPO, 'web', 'src', 'components', 'JarvisWidget.tsx'),
+  join(REPO, 'web', 'src', 'routes', 'Jarvis.tsx'),
+];
 
 interface Banned {
   name: string;

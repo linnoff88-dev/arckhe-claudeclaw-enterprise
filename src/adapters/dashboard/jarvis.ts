@@ -92,7 +92,7 @@ import {
   type JarvisTeardownReason,
 } from '../../lib/voice/session-registry.js';
 import { JARVIS_CLOSE, BROWSER_SIDE_TOOLS } from '../../lib/jarvis/ws-schema.js';
-import { utcDate, settleTurn } from '../../lib/jarvis/spend-ledger.js';
+import { utcDate, settleTurn, rolloverReservation } from '../../lib/jarvis/spend-ledger.js';
 import {
   createNovaSonicSession,
   type NovaSonicSession,
@@ -850,6 +850,7 @@ function closeCodeFor(reason: JarvisTeardownReason | 'closed'): { code: number; 
     case 'dashboard_read_disabled':
     case 'bedrock_global':
     case 'panic':
+    case 'lost_lease':
       return { code: JARVIS_CLOSE.MID_SESSION_KILL, msg: reason };
     case 'jarvis_voice_disabled':
       return { code: JARVIS_CLOSE.VOICE_DISABLED, msg: 'voice disabled' };
@@ -898,8 +899,24 @@ export function attachJarvisWebSocket(server: HttpServer): void {
       socket.destroy();
       return;
     }
+    // Backstop: if handleUpgrade never invokes the callback (malformed upgrade)
+    // or the handler dies before releasing, auto-release the pending slot so the
+    // ceiling self-heals instead of leaking forever (H6). release() is idempotent.
+    const autoRelease = setTimeout(pending.release, 15_000);
     wss.handleUpgrade(req, socket, head, (ws) => {
-      void handleJarvisConnection(ws, req, pending.release);
+      const release = () => {
+        clearTimeout(autoRelease);
+        pending.release();
+      };
+      void handleJarvisConnection(ws, req, release).catch((err) => {
+        logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'jarvis connection handler threw');
+        release();
+        try {
+          ws.close(1011, 'internal');
+        } catch {
+          /* already closing */
+        }
+      });
     });
   });
   wss.on('error', (err) => logger.warn({ err: err.message }, 'jarvis wss error'));
@@ -995,8 +1012,8 @@ export async function handleJarvisConnection(
   const ownerId = randomUUID();
   const sessionId = ownerId;
   const startedAt = Date.now();
-  const dayCache = utcDate();
-  const estimate = Math.max(0.001, (env.JARVIS_MAX_SESSION_SECONDS * USD_PER_SECOND));
+  let dayCache = utcDate();
+  let estimate = Math.max(0.001, env.JARVIS_MAX_SESSION_SECONDS * USD_PER_SECOND);
   let slotIndex = -1;
   let settled = 0;
   let tornDown = false;
@@ -1030,7 +1047,8 @@ export async function handleJarvisConnection(
     } catch {
       /* already closing */
     }
-    const forced = reason !== 'closed' && reason !== 'max_session';
+    // 'closed'/'max_session'/'lost_lease' are benign session ends, not kills.
+    const forced = reason !== 'closed' && reason !== 'max_session' && reason !== 'lost_lease';
     void writeAudit({
       action: forced ? 'jarvis_session_killed' : 'jarvis_session_end',
       surface: 'dashboard',
@@ -1149,7 +1167,8 @@ export async function handleJarvisConnection(
           result: 'ok',
           detail: { origin: 'jarvis', sessionId, resource: String(resource), withheld: red.withheld, matchCount: red.matchCount },
         });
-        return { result: red.text };
+        // Coalesce empty → '{}' (Bedrock rejects an empty text content block).
+        return { result: red.text || '{}' };
       }
 
       if (BROWSER_SIDE_TOOLS.has(toolName as never)) {
@@ -1173,7 +1192,10 @@ export async function handleJarvisConnection(
           const red = await redactForModel(result);
           return { summary: red.text };
         }
-        return result;
+        // navigate/highlight: the model only needs success/failure — NEVER forward
+        // the browser's arbitrary payload to the model unredacted (H1).
+        const failed = result && typeof result === 'object' && 'error' in result;
+        return failed ? { ok: false, error: String((result as { error?: unknown }).error ?? 'failed') } : { ok: true };
       }
       return { error: 'UNKNOWN_TOOL' };
     } finally {
@@ -1184,18 +1206,19 @@ export async function handleJarvisConnection(
   const callbacks: NovaSonicCallbacks = {
     onAudioOut: (b64) => send(ws, { type: 'audio_out', b64 }),
     onTextTranscript: (text, role) => {
-      if (!text) {
+      // completionEnd marker (empty ASSISTANT text) → speaking_stop.
+      if (role === 'ASSISTANT' && !text) {
         send(ws, { type: 'speaking_stop' });
         return;
       }
-      send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
+      if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
       if (role === 'USER') {
         turnCount += 1;
-        // H13: re-validate token + gates on every turn; trip → close 4009.
+        // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
         void (async () => {
           if (!tornDown && !(await isStillAdmissible(principal))) await teardown('dashboard_read_disabled');
         })();
-      } else {
+      } else if (text) {
         // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
         void (async () => {
           const red = await redactForModel(text);
@@ -1266,31 +1289,68 @@ export async function handleJarvisConnection(
   // the daily-spend reservation incrementally (reserved → spent, H5).
   heartbeatTimer = setInterval(() => {
     void (async () => {
+      if (tornDown) return;
+      // UTC-midnight rollover (Reference Contracts B #1): move the remaining
+      // reservation onto today before settling, else the cap is bypassed across
+      // the date boundary.
+      const today = utcDate();
+      if (today !== dayCache) {
+        const rem = Math.max(0, estimate - settled);
+        const rolled = await rolloverReservation({
+          ownerId,
+          estimate: rem,
+          yesterday: dayCache,
+          utcDate: today,
+          rem,
+          expiresAt: Math.floor(Date.now() / 1000) + LEASE_TTL_SECONDS,
+          slotIndex,
+          tokenHash: principal.tokenHash,
+        }).catch(() => false);
+        if (!rolled) {
+          // Today's cap has no headroom for the carry-over → close 4013.
+          send(ws, { type: 'error', code: 'spend_cap', message: 'daily cap reached' });
+          try {
+            if (ws.readyState === WebSocket.OPEN) ws.close(JARVIS_CLOSE.SPEND_CAP, 'spend cap');
+          } catch {
+            /* already closing */
+          }
+          return;
+        }
+        estimate = rem;
+        settled = 0;
+        dayCache = today;
+      }
+
       const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
         () => false,
       );
       if (!ok && !tornDown) {
         logger.warn({ ownerId }, 'jarvis heartbeat lost ownership — tearing down');
-        await teardown('jarvis_disabled');
+        await teardown('lost_lease');
         return;
       }
       const inc = Math.min((HEARTBEAT_INTERVAL_MS / 1000) * USD_PER_SECOND, Math.max(0, estimate - settled));
       if (inc > 0) {
-        await settleTurn(ownerId, dayCache, inc).catch(() => {});
-        settled += inc;
-        // Reporting row (surface:'jarvis') so voice cost shows in the daily
-        // total; the CAP decision uses the ledger above, not this.
-        void recordUsage({
-          agentId: JARVIS_USAGE_AGENT,
-          chatId: sessionId,
-          surface: 'jarvis',
-          modelId: env.NOVA_SONIC_MODEL,
-          inputTokens: 0,
-          outputTokens: 0,
-          costUsd: inc,
-          latencyMs: 0,
-          audioInputSeconds: HEARTBEAT_INTERVAL_MS / 1000,
-        });
+        // Only advance the local `settled` when the ledger write SUCCEEDS, so a
+        // swallowed throttle can't desync `settled` from the day record (which
+        // would make releaseSession under-refund and leak headroom).
+        const settledOk = await settleTurn(ownerId, dayCache, inc).then(() => true).catch(() => false);
+        if (settledOk) {
+          settled += inc;
+          // Reporting row (surface:'jarvis') so voice cost shows in the daily
+          // total; the CAP decision uses the ledger above, not this.
+          void recordUsage({
+            agentId: JARVIS_USAGE_AGENT,
+            chatId: sessionId,
+            surface: 'jarvis',
+            modelId: env.NOVA_SONIC_MODEL,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: inc,
+            latencyMs: 0,
+            audioInputSeconds: HEARTBEAT_INTERVAL_MS / 1000,
+          });
+        }
       }
     })();
   }, HEARTBEAT_INTERVAL_MS);

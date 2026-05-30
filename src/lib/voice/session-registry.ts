@@ -26,7 +26,10 @@ export type JarvisTeardownReason =
   | 'token_revoked'
   | 'panic'
   | 'shutdown'
-  | 'max_session';
+  | 'max_session'
+  // Mid-session eviction: the lease was reclaimed after expiry (not an operator
+  // kill). The client reconnects.
+  | 'lost_lease';
 
 export interface JarvisSessionHandle {
   ws: WebSocket;

@@ -64,6 +64,15 @@ export class GlowEngine {
   }
 
   attachInput(node: AudioNode): void {
+    // Disconnect any prior tap first so reconnects don't accumulate orphaned
+    // AnalyserNodes that dispose() would never reclaim.
+    if (this.input && this.inputAnalyser) {
+      try {
+        this.input.disconnect(this.inputAnalyser);
+      } catch {
+        /* already gone */
+      }
+    }
     const a = node.context.createAnalyser();
     a.fftSize = 256;
     a.smoothingTimeConstant = 0;
@@ -74,6 +83,13 @@ export class GlowEngine {
   }
 
   attachOutput(node: AudioNode): void {
+    if (this.output && this.outputAnalyser) {
+      try {
+        this.output.disconnect(this.outputAnalyser);
+      } catch {
+        /* already gone */
+      }
+    }
     const a = node.context.createAnalyser();
     a.fftSize = 256;
     a.smoothingTimeConstant = 0;

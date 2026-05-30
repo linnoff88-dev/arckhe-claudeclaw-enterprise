@@ -36,8 +36,13 @@ export class VoiceClient {
   private reconnectAttempts = 0;
   private closing = false;
   private listening = false;
+  private bargingIn = false;
 
   async connect(): Promise<void> {
+    // Guard against double-connect (e.g. rapid PTT taps): a live/connecting
+    // socket would otherwise be orphaned and its onclose would spawn a phantom
+    // reconnect the server rejects with 4000.
+    if (this.ws && this.ws.readyState !== WebSocket.CLOSED) return;
     this.closing = false;
     setState('connecting');
     this.glow.setState('connecting');
@@ -172,6 +177,9 @@ export class VoiceClient {
     }
     this.activeSources.clear();
     this.playbackUntil = 0;
+    // Drop any in-flight audio_out until the server acks the barge-in, so a late
+    // frame doesn't resume the response the user just interrupted.
+    this.bargingIn = true;
     this.send({ type: 'barge_in' });
     setState('listening');
     this.glow.setState('listening');
@@ -192,9 +200,11 @@ export class VoiceClient {
     switch (msg.type) {
       case 'session_ready':
         this.reconnectAttempts = 0;
+        this.bargingIn = false;
         void this.startListening();
         break;
       case 'audio_out':
+        if (this.bargingIn) break; // discard until barge_in_ack
         setState('speaking');
         this.glow.setState('speaking');
         this.playback(String(msg.b64 ?? ''));
@@ -219,6 +229,7 @@ export class VoiceClient {
         }
         break;
       case 'barge_in_ack':
+        this.bargingIn = false;
         setState('listening');
         this.glow.setState('listening');
         break;
