@@ -43,6 +43,7 @@
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
 import { logger } from '../../observability/logger.js';
+import { publishInvalidation } from '../config/invalidation-publisher.js';
 
 const TABLE = process.env.TABLE_KILL_SWITCHES ?? 'claudeclaw-kill-switches';
 const CACHE_TTL_MS = 30_000;
@@ -196,6 +197,10 @@ export async function setKillSwitch(
     }),
   );
   cache.delete(name);
+  // Best-effort SNS fanout so peer tasks invalidate immediately instead of
+  // waiting out the 30s cache TTL. Never throws; the local delete above is the
+  // writer's own invalidation and the 30s poll covers correctness if this fails.
+  void publishInvalidation('kill_switch', name);
 }
 
 export function invalidateKillSwitchCache(name?: KillSwitchName): void {

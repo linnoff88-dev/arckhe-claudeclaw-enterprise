@@ -321,6 +321,17 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // alert-recipient console uses this to Subscribe / Unsubscribe an
         // operator email on the existing topic; no new topic is created.
         CCE_ALERT_TOPIC_ARN: `arn:aws:sns:${region}:${account}:${RESOURCE_NAMES.alertTopic}`,
+        // Config-invalidation SNS topic ARN. The topic itself is owned by
+        // messaging-stack (RESOURCE_NAMES.configInvalidationTopic) and is
+        // already passed in via props.messaging, so there is no cross-stack
+        // cycle. We still rebuild the ARN deterministically from account +
+        // region the same way CCE_ALERT_TOPIC_ARN is handled, keeping the
+        // env value stable regardless of synthesis order. Each task uses
+        // this to subscribe an ephemeral SQS queue for fast config-cache
+        // fanout and to Publish invalidation messages on write. This only
+        // speeds up cache invalidation; the in-process 30s cache poll
+        // remains the correctness fallback if the fanout is unavailable.
+        CCE_CONFIG_TOPIC_ARN: `arn:aws:sns:${region}:${account}:${RESOURCE_NAMES.configInvalidationTopic}`,
         // ── Tier B security-posture reads (/api/posture/*) ──────────
         // Identifiers the posture routers use to target describe / get
         // calls. All metadata only; no secret VALUES are exposed here.

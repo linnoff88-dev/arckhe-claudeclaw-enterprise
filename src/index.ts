@@ -24,6 +24,10 @@ import { runScheduleBackfill } from './lib/scheduler/backfill.js';
 import { isEbSchedulerEnabled } from './lib/scheduler/eb-scheduler.js';
 import { startCanary, stopCanary } from './agent/canary.js';
 import { startWebhookMonitor, stopWebhookMonitor } from './agent/webhook-monitor.js';
+import {
+  startInvalidationListener,
+  stopInvalidationListener,
+} from './lib/config/invalidation-listener.js';
 import { initXray } from './lib/observability/xray.js';
 
 // Sanity check: the build target uses NodeNext, every relative import in src/
@@ -75,6 +79,20 @@ async function main(): Promise<void> {
   startCanary();
   startWebhookMonitor();
 
+  // Config-invalidation SNS fanout: subscribe an ephemeral SQS queue to the
+  // config topic so this task invalidates its caches within seconds of a
+  // peer's write instead of waiting out the 30s in-process poll. Purely an
+  // accelerator and fully fail-safe: any failure to provision the queue or
+  // subscription is swallowed here so it can never block boot, and the 30s
+  // cache poll still keeps every config read correct. serve() is already
+  // listening above, so a slow or failed start never delays /health.
+  void startInvalidationListener().catch((err) => {
+    logger.warn(
+      { errMessage: err instanceof Error ? err.message : String(err) },
+      'config-invalidation listener start threw, falling back to 30s cache poll',
+    );
+  });
+
   // Graceful shutdown
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'shutdown requested, draining');
@@ -82,6 +100,7 @@ async function main(): Promise<void> {
     stopQueueDrain();
     stopCanary();
     stopWebhookMonitor();
+    stopInvalidationListener();
     server.close((err) => {
       if (err) {
         logger.error({ err: err.message }, 'shutdown error');

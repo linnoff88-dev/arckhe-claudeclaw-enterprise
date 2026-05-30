@@ -13,6 +13,7 @@
  */
 
 import { getConfig, setConfig } from './runtime-config-repo.js';
+import { publishInvalidation } from '../config/invalidation-publisher.js';
 
 const CONFIG_CATEGORY = 'cost';
 const CONFIG_KEY = 'daily_cap_usd';
@@ -48,4 +49,8 @@ export async function setDailyCostCap(
   opts: { updatedBy: string },
 ): Promise<void> {
   await setConfig(CONFIG_CATEGORY, CONFIG_KEY, String(usd), { updatedBy: opts.updatedBy });
+  // Best-effort SNS fanout so peer tasks drop the cost-cap-derived cache fast.
+  // setConfig already publishes a 'runtime_config' message; this 'cost_cap'
+  // signal lets a listener target the cap specifically. Never throws.
+  void publishInvalidation('cost_cap');
 }
