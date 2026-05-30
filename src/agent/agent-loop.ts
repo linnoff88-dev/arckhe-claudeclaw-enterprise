@@ -34,6 +34,7 @@ import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
 import { getEffectiveCostCap } from '../lib/state/cost-cap-repo.js';
+import { checkAndConsume } from '../lib/state/rate-limits-repo.js';
 import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
 
 
@@ -229,6 +230,40 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     });
     const refusal =
       'Sessions are temporarily frozen for maintenance. Your message was not processed. Please try again shortly.';
+    if (req.onChunk) req.onChunk(refusal);
+    return {
+      text: refusal,
+      modelId: '',
+      costUsd: 0,
+      latencyMs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      toolCallCount: 0,
+    };
+  }
+
+  // Per-identity rate limit. Consume one token from the caller's window before
+  // any Bedrock work. Enforcement is opt-in: checkAndConsume uses the explicit
+  // policy (unconfigured -> unlimited) and fails open on DDB error, so this
+  // never blocks traffic unless an operator has set a policy. Prefer the user
+  // identity; fall back to the agent so system turns share an agent bucket.
+  const rlIdentity = req.userId ? `user#${req.userId}` : `agent#${req.agentId}`;
+  const rl = await checkAndConsume(rlIdentity).catch(() => ({
+    allowed: true,
+    remaining: 0,
+    resetAt: 0,
+  }));
+  if (!rl.allowed) {
+    void writeAudit({
+      action: 'rate_limited',
+      agentId: req.agentId,
+      chatId: req.chatId,
+      surface,
+      detail: { identity: rlIdentity, resetAt: rl.resetAt },
+      result: 'blocked',
+    });
+    const refusal =
+      'You have reached the request rate limit. Please wait a moment and try again.';
     if (req.onChunk) req.onChunk(refusal);
     return {
       text: refusal,

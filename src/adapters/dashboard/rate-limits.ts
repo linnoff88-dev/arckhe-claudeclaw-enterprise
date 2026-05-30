@@ -7,6 +7,7 @@ import {
   type RateLimitPolicy,
 } from '../../lib/state/rate-limits-repo.js';
 import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
 
 type RateLimitsEnv = { Variables: { principal: TokenPrincipal } };
 
@@ -77,9 +78,12 @@ export function buildRateLimitsRouter(): Hono<RateLimitsEnv> {
       windowSec: body.windowSeconds !== undefined ? Math.floor(body.windowSeconds) : 60,
     };
     await setPolicy(scopeForKey(key), policy, { updatedBy: principal.label });
-    // NOTE: an audit emit for the policy change belongs here once the
-    // AuditEvent action union is extended (see crossFileNeeds). Omitted now to
-    // avoid editing audit-writer.ts outside this agent's ownership.
+    void writeAudit({
+      action: 'rate_limit_policy_set',
+      operatorLabel: principal.label,
+      detail: { key, limit: policy.limit, windowSec: policy.windowSec },
+      result: 'ok',
+    });
     return c.json({ key, limit: policy.limit, windowSeconds: policy.windowSec });
   });
 
@@ -107,7 +111,12 @@ export function buildRateLimitsRouter(): Hono<RateLimitsEnv> {
     const key = c.req.param('key');
     if (!KEY_RE.test(key)) return c.json({ error: 'invalid key' }, 400);
     await resetUsage(key, scopeForKey(key));
-    // NOTE: audit emit pending the AuditEvent action union extension.
+    void writeAudit({
+      action: 'rate_limit_reset',
+      operatorLabel: principal.label,
+      detail: { key },
+      result: 'ok',
+    });
     return c.json({ ok: true });
   });
 

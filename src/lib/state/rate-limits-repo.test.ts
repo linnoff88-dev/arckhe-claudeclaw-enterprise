@@ -79,6 +79,18 @@ describe('rate-limits-repo', () => {
     expect(over.remaining).toBe(0);
   });
 
+  it('checkAndConsume is unlimited (opt-in) when no policy is configured', async () => {
+    // Both the exact-scope and default-scope policy reads return no row, so
+    // enforcement must treat the identity as unlimited and NOT consume a token.
+    // This guards the "no surprise throttle on deploy" property.
+    send.mockResolvedValueOnce({ Item: undefined }).mockResolvedValueOnce({ Item: undefined });
+    const r = await checkAndConsume('user#nobody', 'user#nobody');
+    expect(r.allowed).toBe(true);
+    expect(r.remaining).toBe(Number.POSITIVE_INFINITY);
+    // Exactly the two policy reads happened; no counter UpdateCommand was sent.
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('checkAndConsume fails open when the counter write errors', async () => {
     send
       .mockResolvedValueOnce({ Item: { limit: 1, windowSec: 60 } })

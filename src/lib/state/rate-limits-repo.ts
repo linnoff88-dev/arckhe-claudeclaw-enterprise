@@ -141,6 +141,40 @@ export async function setPolicy(
     }),
   );
   policyCache.delete(scope);
+  // Identity-keyed enforced entries (e.g. 'user#abc') derive from the default
+  // scope policy, so clear the whole enforced cache on any write. Policy writes
+  // are rare admin actions, so the full clear is cheap.
+  enforcedCache.clear();
+}
+
+/**
+ * Enforcement-time policy lookup. Unlike getPolicy(), this does NOT fall back
+ * to a built-in non-zero default: when an admin has not explicitly set a policy
+ * for the scope (or its default scope), it returns limit 0 (unlimited). This
+ * keeps per-request rate limiting OFF until an operator opts in, so merging the
+ * enforcement path never throttles production by surprise. Fails open.
+ */
+const enforcedCache = new Map<string, PolicyCacheEntry>();
+
+export async function getEnforcedPolicy(scope: string): Promise<RateLimitPolicy> {
+  const cached = enforcedCache.get(scope);
+  if (cached && cached.expiresAt > Date.now()) return cached.policy;
+  try {
+    let policy = await readPolicyRow(scope);
+    if (!policy) {
+      const fallbackScope = defaultScopeFor(scope);
+      if (fallbackScope) policy = await readPolicyRow(fallbackScope);
+    }
+    const resolved = policy ?? { limit: 0, windowSec: DEFAULT_WINDOW_SEC };
+    enforcedCache.set(scope, { policy: resolved, expiresAt: Date.now() + CACHE_TTL_MS });
+    return resolved;
+  } catch (err) {
+    logger.warn(
+      { scope, err: err instanceof Error ? err.message : String(err) },
+      'rate-limit enforced-policy read failed — failing open to unlimited',
+    );
+    return cached?.policy ?? { limit: 0, windowSec: DEFAULT_WINDOW_SEC };
+  }
 }
 
 function windowStart(nowMs: number, windowSec: number): number {
@@ -163,7 +197,10 @@ export async function checkAndConsume(
   identity: string,
   scope: string = identity,
 ): Promise<RateLimitResult> {
-  const policy = await getPolicy(scope);
+  // Enforcement uses the explicit-only policy: unconfigured scope -> limit 0 ->
+  // unlimited, so rate limiting is opt-in. The display/usage path uses
+  // getPolicy() (with its sane default) separately.
+  const policy = await getEnforcedPolicy(scope);
   const now = Date.now();
   const start = windowStart(now, policy.windowSec);
   const resetAt = start + policy.windowSec * 1000;
@@ -260,6 +297,11 @@ export async function getSchedulerMinIntervalSec(
 
 /** Test/break-glass helper: drop cached policies (one scope or everything). */
 export function invalidateRateLimitCache(scope?: string): void {
-  if (scope) policyCache.delete(scope);
-  else policyCache.clear();
+  if (scope) {
+    policyCache.delete(scope);
+    enforcedCache.delete(scope);
+  } else {
+    policyCache.clear();
+    enforcedCache.clear();
+  }
 }

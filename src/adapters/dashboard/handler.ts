@@ -1444,8 +1444,10 @@ async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
         IndexName: 'GSI1',
         KeyConditionExpression: 'GSI1PK = :pk',
         ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
-        FilterExpression: '#a = :act',
-        ExpressionAttributeNames: { '#a': 'action' },
+        // No server-side FilterExpression: the row-level filter below counts
+        // agent_turn_error OR result==='error', which a single action= filter
+        // could not express. (A prior version referenced an undefined :act and
+        // the whole query was rejected, silently leaving errorsLast24h at 0.)
         ScanIndexForward: false,
         Limit: 200,
       }),
