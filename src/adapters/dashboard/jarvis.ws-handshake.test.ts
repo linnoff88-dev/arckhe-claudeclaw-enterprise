@@ -1,0 +1,160 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+/**
+ * Phase 1 WS handshake close-code contract (H4/H6/H8/H11/H15). Drives
+ * handleJarvisConnection with a fake socket and overrides only the leaf
+ * functions it calls (preserving every other real export via importOriginal so
+ * transitive importers keep working).
+ */
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const m = vi.hoisted(() => ({
+  consumeWsTicket: vi.fn(),
+  lookupToken: vi.fn(),
+  isExpired: vi.fn(() => false),
+  isJarvisEnabled: vi.fn(async () => true),
+  isKillSwitchActive: vi.fn(async (_n?: string) => ({ active: false })),
+  getCurrentPanicState: vi.fn(async () => ({ active: false, generation: 0 })),
+  checkAndConsume: vi.fn(async () => ({ allowed: true, remaining: 4, resetAt: 0 })),
+  getEffectiveCostCap: vi.fn(async () => 50),
+  admitSession: vi.fn(
+    async (): Promise<{ ok: boolean; slotIndex?: number; expiresAt?: number; reason?: string }> => ({
+      ok: true,
+      slotIndex: 0,
+      expiresAt: 0,
+    }),
+  ),
+  heartbeat: vi.fn(async () => true),
+  releaseSession: vi.fn(async () => {}),
+  writeAudit: vi.fn(async () => {}),
+}));
+
+vi.mock('../../lib/jarvis/ws-ticket.js', async (o) => ({ ...(await o<object>()), consumeWsTicket: m.consumeWsTicket }));
+vi.mock('../../lib/state/tokens-repo.js', async (o) => ({ ...(await o<object>()), lookupToken: m.lookupToken, isExpired: m.isExpired }));
+vi.mock('../../lib/jarvis/jarvis-flags.js', async (o) => ({ ...(await o<object>()), isJarvisEnabled: m.isJarvisEnabled }));
+vi.mock('../../lib/state/kill-switches-repo.js', async (o) => ({ ...(await o<object>()), isKillSwitchActive: m.isKillSwitchActive }));
+vi.mock('../../lib/state/panic-state-repo.js', async (o) => ({ ...(await o<object>()), getCurrentPanicState: m.getCurrentPanicState }));
+vi.mock('../../lib/state/rate-limits-repo.js', async (o) => ({ ...(await o<object>()), checkAndConsume: m.checkAndConsume }));
+vi.mock('../../lib/state/cost-cap-repo.js', async (o) => ({ ...(await o<object>()), getEffectiveCostCap: m.getEffectiveCostCap }));
+vi.mock('../../lib/voice/session-leases.js', async (o) => ({ ...(await o<object>()), admitSession: m.admitSession, heartbeat: m.heartbeat, releaseSession: m.releaseSession }));
+vi.mock('../../lib/audit/audit-writer.js', async (o) => ({ ...(await o<object>()), writeAudit: m.writeAudit }));
+
+import { handleJarvisConnection } from './jarvis.js';
+import { teardownAllJarvisSessions } from '../../lib/voice/session-registry.js';
+
+interface FakeWs {
+  readyState: number;
+  close: (code: number, reason: string) => void;
+  send: (d: string) => void;
+  on: (ev: string, fn: (...a: unknown[]) => void) => void;
+  _closes: Array<{ code: number; reason: string }>;
+  _sends: Array<{ type?: string }>;
+  _listeners: Record<string, (...a: unknown[]) => void>;
+}
+
+function fakeWs(): FakeWs {
+  const _closes: Array<{ code: number; reason: string }> = [];
+  const _sends: Array<{ type?: string }> = [];
+  const _listeners: Record<string, (...a: unknown[]) => void> = {};
+  return {
+    readyState: 1, // OPEN
+    close: (code, reason) => _closes.push({ code, reason }),
+    send: (d) => _sends.push(JSON.parse(d)),
+    on: (ev, fn) => { _listeners[ev] = fn; },
+    _closes,
+    _sends,
+    _listeners,
+  };
+}
+
+const req = (ticket: string) => ({ headers: { 'sec-websocket-protocol': ticket } });
+const validPrincipal = { tokenHash: 'h', role: 'viewer' as const, label: 'V' };
+const activeToken = { active: true, role: 'viewer', expiresAt: undefined };
+
+async function run(ticket = 'tok'): Promise<FakeWs> {
+  const ws = fakeWs();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await handleJarvisConnection(ws as any, req(ticket) as any, () => {});
+  return ws;
+}
+
+describe('jarvis WS handshake — close codes', () => {
+  beforeEach(() => {
+    Object.values(m).forEach((fn) => fn.mockReset());
+    m.consumeWsTicket.mockResolvedValue(validPrincipal);
+    m.lookupToken.mockResolvedValue(activeToken);
+    m.isExpired.mockReturnValue(false);
+    m.isJarvisEnabled.mockResolvedValue(true);
+    m.isKillSwitchActive.mockResolvedValue({ active: false });
+    m.getCurrentPanicState.mockResolvedValue({ active: false, generation: 0 });
+    m.checkAndConsume.mockResolvedValue({ allowed: true, remaining: 4, resetAt: 0 });
+    m.getEffectiveCostCap.mockResolvedValue(50);
+    m.admitSession.mockResolvedValue({ ok: true, slotIndex: 0, expiresAt: 0 });
+    m.heartbeat.mockResolvedValue(true);
+    m.releaseSession.mockResolvedValue(undefined);
+    m.writeAudit.mockResolvedValue(undefined);
+  });
+  afterEach(async () => { await teardownAllJarvisSessions('shutdown'); });
+
+  it('4001 — missing/consumed ticket', async () => {
+    m.consumeWsTicket.mockResolvedValue(null);
+    expect((await run())._closes[0].code).toBe(4001);
+    // An empty subprotocol never even calls consume.
+    const ws = await run('');
+    expect(ws._closes[0].code).toBe(4001);
+  });
+
+  it('4011 — token revoked/expired since the ticket was minted (H4)', async () => {
+    m.lookupToken.mockResolvedValue(null);
+    expect((await run())._closes[0].code).toBe(4011);
+    m.lookupToken.mockResolvedValue(activeToken);
+    m.isExpired.mockReturnValue(true);
+    expect((await run())._closes[0].code).toBe(4011);
+  });
+
+  it('4003 — isJarvisEnabled false (launch flag / kill / canary, H11)', async () => {
+    m.isJarvisEnabled.mockResolvedValue(false);
+    expect((await run())._closes[0].code).toBe(4003);
+  });
+
+  it('4009 — dashboard_read_disabled active (H13)', async () => {
+    m.isKillSwitchActive.mockImplementation(async (n?: string) => ({ active: n === 'dashboard_read_disabled' }));
+    expect((await run())._closes[0].code).toBe(4009);
+  });
+
+  it('4012 — jarvis_voice_disabled active → client uses text path (H8)', async () => {
+    m.isKillSwitchActive.mockImplementation(async (n?: string) => ({ active: n === 'jarvis_voice_disabled' }));
+    expect((await run())._closes[0].code).toBe(4012);
+  });
+
+  it('4029 — handshake rate limited', async () => {
+    m.checkAndConsume.mockResolvedValue({ allowed: false, remaining: 0, resetAt: 0 });
+    expect((await run())._closes[0].code).toBe(4029);
+  });
+
+  it('4000 — same-token newcomer rejected, incumbent untouched (H6)', async () => {
+    m.admitSession.mockResolvedValue({ ok: false, reason: 'token_conflict' });
+    expect((await run())._closes[0].code).toBe(4000);
+  });
+
+  it('4013 — daily spend cap reached (H5)', async () => {
+    m.admitSession.mockResolvedValue({ ok: false, reason: 'spend_cap' });
+    expect((await run())._closes[0].code).toBe(4013);
+  });
+
+  it('4009 — a gate flips during admission, caught by the final guarded recheck (H15)', async () => {
+    // isJarvisEnabled passes the handshake gate, but panic is now active by the
+    // time the post-admission recheck (isStillAdmissible) reads it.
+    m.getCurrentPanicState.mockResolvedValue({ active: true, generation: 1 });
+    expect((await run())._closes[0].code).toBe(4009);
+  });
+
+  it('admits a valid handshake → session_ready, no close', async () => {
+    const ws = await run();
+    expect(ws._closes).toHaveLength(0);
+    expect(ws._sends.some((s) => s.type === 'session_ready')).toBe(true);
+    expect(m.admitSession).toHaveBeenCalledOnce();
+    // Trigger the close listener to clear the heartbeat + max-session timers.
+    ws._listeners.close?.();
+  });
+});

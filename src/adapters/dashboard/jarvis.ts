@@ -68,6 +68,27 @@ import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
 import { assembleStatusData } from '../status/data.js';
 import { ddb } from '../../lib/state/ddb.js';
 
+// ── Phase 1 voice relay deps ────────────────────────────────────────
+import type { Server as HttpServer } from 'node:http';
+import type { Duplex } from 'node:stream';
+import type { IncomingMessage } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { loadEnv } from '../../config/env.js';
+import { mintWsTicket, consumeWsTicket } from '../../lib/jarvis/ws-ticket.js';
+import { admitSession, heartbeat, releaseSession } from '../../lib/voice/session-leases.js';
+import {
+  registerSession,
+  deregisterSession,
+  liveSessionCount,
+  type JarvisSessionHandle,
+  type JarvisTeardownReason,
+} from '../../lib/voice/session-registry.js';
+import { JARVIS_CLOSE } from '../../lib/jarvis/ws-schema.js';
+import { utcDate } from '../../lib/jarvis/spend-ledger.js';
+import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
+import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
+import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
+
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
@@ -122,7 +143,29 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     return streamSSE(c, (stream) => runTextTurn(stream, principal, text));
   });
 
+  // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
+  // authenticated HTTPS path. The browser puts ONLY this ticket in the WS
+  // subprotocol — the raw token never rides the socket.
+  router.post('/ws-ticket', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    // Reference Contracts D: the principal's token row must already exist so WS
+    // revalidation can stay strictly fail-closed by tokenHash. For the env root
+    // token, synchronously ensure the seed before issuing a ticket.
+    await ensureTokenRow(principal, extractBearerToken(c.req.header('authorization')));
+    const ticket = await mintWsTicket(principal);
+    return c.json({ ticket });
+  });
+
   return router;
+}
+
+async function ensureTokenRow(principal: TokenPrincipal, rawToken: string): Promise<void> {
+  const rec = await lookupToken(principal.tokenHash).catch(() => null);
+  if (rec) return;
+  const rootEnv = process.env.DASHBOARD_TOKEN;
+  if (rawToken && rootEnv && rootEnv !== 'REPLACE_ME' && rawToken === rootEnv) {
+    await seedRootToken(rawToken).catch(() => {});
+  }
 }
 
 // ── Text turn (LLM-driven brain over the existing Converse path) ────
@@ -690,4 +733,349 @@ function buildSystemPrompt(
     'Narration rules: be concise; speak small numbers as words and large numbers as digits; use relative time; no markdown; after navigating or querying, give a one-line summary.',
     'Security: you act as the signed-in user. If a read is refused, say you do not have permission for that role. Never read tokens, secrets, or anything that looks like a credential out loud — if a value looks like a credential, just say there is a credential there without reading it. Proactively mention any active kill switches when relevant.',
   ].join('\n');
+}
+
+// ════════════════════════════════════════════════════════════════════
+//  Phase 1 — WebSocket voice relay
+//  Browser WS → this relay → (Chunk B) Nova 2 Sonic bidirectional stream.
+//  This file owns the handshake, the transactional lease admission, the
+//  owner-fenced registry + teardown wiring, and the close-code contract.
+//  The Nova stream attach is the marked seam below.
+// ════════════════════════════════════════════════════════════════════
+
+const VOICE_PATH = '/api/jarvis/voice';
+/** Lease/reservation expiry window. Heartbeats renew it; a crash is reaped after it. */
+const LEASE_TTL_SECONDS = 90;
+const HEARTBEAT_INTERVAL_MS = 30_000;
+/** ~$0.017/min of speech; reserve the whole-session budget up front (H5). */
+const USD_PER_SECOND = 0.017 / 60;
+
+// Pending-auth ceiling (H6): cap in-flight UNAUTHENTICATED upgrades per task and
+// per source IP, rejected before handleUpgrade so a flood cannot exhaust sockets.
+const MAX_PENDING_AUTH = 50;
+const MAX_PENDING_AUTH_PER_IP = 5;
+let pendingAuthTotal = 0;
+const pendingAuthByIp = new Map<string, number>();
+
+function clientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : (fwd ?? '').split(',')[0];
+  return (first || req.socket.remoteAddress || 'unknown').trim();
+}
+
+function admitPendingAuth(req: IncomingMessage): { ok: boolean; release: () => void } {
+  const ip = clientIp(req);
+  const perIp = pendingAuthByIp.get(ip) ?? 0;
+  if (pendingAuthTotal >= MAX_PENDING_AUTH || perIp >= MAX_PENDING_AUTH_PER_IP) {
+    return { ok: false, release: () => {} };
+  }
+  pendingAuthTotal += 1;
+  pendingAuthByIp.set(ip, perIp + 1);
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      pendingAuthTotal = Math.max(0, pendingAuthTotal - 1);
+      const n = (pendingAuthByIp.get(ip) ?? 1) - 1;
+      if (n <= 0) pendingAuthByIp.delete(ip);
+      else pendingAuthByIp.set(ip, n);
+    },
+  };
+}
+
+function closeCodeFor(reason: JarvisTeardownReason | 'closed'): { code: number; msg: string } {
+  switch (reason) {
+    case 'jarvis_disabled':
+    case 'dashboard_read_disabled':
+    case 'bedrock_global':
+    case 'panic':
+      return { code: JARVIS_CLOSE.MID_SESSION_KILL, msg: reason };
+    case 'jarvis_voice_disabled':
+      return { code: JARVIS_CLOSE.VOICE_DISABLED, msg: 'voice disabled' };
+    case 'token_revoked':
+      return { code: JARVIS_CLOSE.TOKEN_REVOKED, msg: 'token revoked' };
+    case 'max_session':
+      return { code: JARVIS_CLOSE.MAX_SESSION, msg: 'max session' };
+    case 'shutdown':
+      return { code: 1001, msg: 'going away' };
+    default:
+      return { code: 1000, msg: 'closed' };
+  }
+}
+
+function send(ws: WebSocket, msg: unknown): void {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function reject(ws: WebSocket, code: number, reasonLabel: string): void {
+  emitJarvisMetric('JarvisHandshakeRejection', 1, { dimensions: { RejectionReason: reasonLabel } });
+  try {
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code, reasonLabel);
+  } catch {
+    /* already closing */
+  }
+}
+
+/** Attach the Jarvis WS relay to the raw http.Server returned by serve(). */
+export function attachJarvisWebSocket(server: HttpServer): void {
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '', 'http://localhost').pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (pathname !== VOICE_PATH) {
+      socket.destroy();
+      return;
+    }
+    const pending = admitPendingAuth(req);
+    if (!pending.ok) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 30\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      void handleJarvisConnection(ws, req, pending.release);
+    });
+  });
+  wss.on('error', (err) => logger.warn({ err: err.message }, 'jarvis wss error'));
+  logger.info('jarvis websocket relay attached');
+}
+
+async function isStillAdmissible(principal: TokenPrincipal): Promise<boolean> {
+  try {
+    if (!(await isJarvisEnabled(principal))) return false;
+    const panic = await getCurrentPanicState();
+    if (panic.active) return false;
+    if ((await isKillSwitchActive('dashboard_read_disabled')).active) return false;
+    if ((await isKillSwitchActive('bedrock_global')).active) return false;
+    const rec = await lookupToken(principal.tokenHash);
+    if (!rec || !rec.active || isExpired(rec)) return false;
+    return true;
+  } catch {
+    return false; // fail-closed
+  }
+}
+
+export async function handleJarvisConnection(
+  ws: WebSocket,
+  req: IncomingMessage,
+  releasePending: () => void,
+): Promise<void> {
+  const env = loadEnv();
+  // 1. Read the single-use ticket from the subprotocol (the raw token never
+  //    rides the socket, and ws does not echo the subprotocol back — H10).
+  const ticket = (
+    (Array.isArray(req.headers['sec-websocket-protocol'])
+      ? req.headers['sec-websocket-protocol'][0]
+      : req.headers['sec-websocket-protocol']) ?? ''
+  )
+    .split(',')[0]
+    .trim();
+
+  // 2. Atomically consume the ticket; resolve the principal.
+  const resolved = ticket ? await consumeWsTicket(ticket) : null;
+  if (!resolved) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.UNAUTHORIZED, 'unauthorized');
+    return;
+  }
+  const principal: TokenPrincipal = {
+    tokenHash: resolved.tokenHash,
+    role: resolved.role,
+    label: resolved.label,
+    hashPrefix16: resolved.tokenHash.slice(0, 16),
+  };
+
+  // 3. Re-validate the token by tokenHash (active + not expired) — a ticket
+  //    minted just before revocation must not connect (H4).
+  const record = await lookupToken(principal.tokenHash).catch(() => null);
+  if (!record || !record.active || isExpired(record)) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.TOKEN_REVOKED, 'token revoked');
+    return;
+  }
+
+  // 4. Admission gate (H11 precedence) + emergency switches + voice-disable.
+  if (!(await isJarvisEnabled(principal))) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.DISABLED, 'disabled');
+    return;
+  }
+  if ((await isKillSwitchActive('dashboard_read_disabled')).active || (await isKillSwitchActive('bedrock_global')).active) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.MID_SESSION_KILL, 'read disabled');
+    return;
+  }
+  if ((await isKillSwitchActive('jarvis_voice_disabled')).active) {
+    // Voice off → close 4012; the client redirects to the Phase-0 text path.
+    releasePending();
+    reject(ws, JARVIS_CLOSE.VOICE_DISABLED, 'voice disabled');
+    return;
+  }
+
+  // 5. Handshake rate limit.
+  const rl = await checkAndConsume(`user#${principal.tokenHash}`, 'jarvis_handshake').catch(() => ({ allowed: true }));
+  if (!rl.allowed) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.RATE_LIMITED, 'rate limited');
+    return;
+  }
+
+  // The unauthenticated-upgrade window is over.
+  releasePending();
+
+  // 6. Create the ownerId + register the owner-fenced PENDING handle NOW (with
+  //    the aborted flag any teardown sets), so an invalidation in any later
+  //    window tears this session down (H15).
+  const ownerId = randomUUID();
+  const sessionId = ownerId;
+  const startedAt = Date.now();
+  const dayCache = utcDate();
+  const estimate = Math.max(0.001, (env.JARVIS_MAX_SESSION_SECONDS * USD_PER_SECOND));
+  let slotIndex = -1;
+  let settled = 0;
+  let tornDown = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
+  // Chunk B: const novaSession = createNovaSonicSession(...) attaches here.
+
+  const teardown = async (reason: JarvisTeardownReason | 'closed'): Promise<void> => {
+    if (tornDown) return;
+    tornDown = true;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (maxSessionTimer) clearTimeout(maxSessionTimer);
+    // Chunk B: await novaSession?.stop();
+    if (slotIndex >= 0) {
+      await releaseSession({ ownerId, slotIndex, tokenHash: principal.tokenHash, utcDate: dayCache, rem: estimate - settled }).catch(
+        (err) => logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'release failed'),
+      );
+    }
+    deregisterSession(ownerId);
+    const { code, msg } = closeCodeFor(reason);
+    try {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code, msg);
+    } catch {
+      /* already closing */
+    }
+    const forced = reason !== 'closed' && reason !== 'max_session';
+    void writeAudit({
+      action: forced ? 'jarvis_session_killed' : 'jarvis_session_end',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: forced ? 'blocked' : 'ok',
+      detail: { origin: 'jarvis', sessionId, reason, durationSeconds: Math.round((Date.now() - startedAt) / 1000) },
+    });
+    emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'voice' } });
+    emitJarvisMetric('JarvisSessionDurationMs', Date.now() - startedAt);
+  };
+
+  const handle: JarvisSessionHandle = {
+    ws,
+    tokenHash: principal.tokenHash,
+    ownerId,
+    aborted: false,
+    teardown: (reason) => teardown(reason),
+  };
+  registerSession(handle);
+  ws.on('close', () => void teardown('closed'));
+  ws.on('error', () => void teardown('closed'));
+
+  // 7. The single all-or-nothing four-operation admission: reserve daily spend
+  //    + take the global slot + take the per-token lease, owner-fenced.
+  let cap = 0;
+  try {
+    cap = await getEffectiveCostCap();
+  } catch {
+    cap = 0;
+  }
+  const admit = await admitSession({
+    ownerId,
+    tokenHash: principal.tokenHash,
+    estimate,
+    ttlSeconds: LEASE_TTL_SECONDS,
+    slotCount: env.JARVIS_MAX_CONCURRENT_SESSIONS,
+    cap,
+    utcDate: dayCache,
+  }).catch((err) => {
+    logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'admitSession threw');
+    return { ok: false as const, reason: 'slot_full' as const };
+  });
+
+  if (!admit.ok) {
+    deregisterSession(ownerId);
+    const map = {
+      spend_cap: { code: JARVIS_CLOSE.SPEND_CAP, label: 'spend_cap' },
+      token_conflict: { code: JARVIS_CLOSE.NEWCOMER_REJECTED, label: 'token_conflict' },
+      slot_full: { code: JARVIS_CLOSE.DISABLED, label: 'saturated' },
+    }[admit.reason];
+    reject(ws, map.code, map.label);
+    return;
+  }
+  slotIndex = admit.slotIndex;
+
+  // 8. Final guarded recheck immediately before opening (H15): if aborted, or
+  //    any gate flipped during admission, release owner-conditioned and bail.
+  if (handle.aborted || !(await isStillAdmissible(principal))) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+
+  // 9. Attach + go live.
+  //    ┌─ Chunk B seam ────────────────────────────────────────────────┐
+  //    │ novaSession = createNovaSonicSession(opts, callbacks); attach   │
+  //    │ atomically under the aborted guard; re-check aborted once more  │
+  //    │ and novaSession.stop() if a teardown raced the attach (H15).    │
+  //    │ Wire audio_in→pushAudio, audio_out→ws, tool_call/result, the    │
+  //    │ per-turn re-checks (H13), and redactForModel on query results.  │
+  //    └─────────────────────────────────────────────────────────────────┘
+  void writeAudit({
+    action: 'jarvis_session_start',
+    surface: 'dashboard',
+    userId: principal.hashPrefix16,
+    operatorLabel: principal.label,
+    result: 'ok',
+    detail: { origin: 'jarvis', sessionId, mode: 'voice', role: principal.role, voiceEnabled: true },
+  });
+  emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
+
+  send(ws, { type: 'session_ready', voiceEnabled: true });
+
+  // Heartbeat renews the slot + token lease + reservation together; a failure
+  // means ownership was lost (reclaimed after expiry) → tear down.
+  heartbeatTimer = setInterval(() => {
+    void (async () => {
+      const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
+        () => false,
+      );
+      if (!ok && !tornDown) {
+        logger.warn({ ownerId }, 'jarvis heartbeat lost ownership — tearing down');
+        await teardown('jarvis_disabled');
+      }
+    })();
+  }, HEARTBEAT_INTERVAL_MS);
+
+  // Hard session cap (the Bedrock bidirectional stream closes at 8 min; §1c).
+  maxSessionTimer = setTimeout(
+    () => void teardown('max_session'),
+    env.JARVIS_MAX_SESSION_SECONDS * 1000,
+  );
+
+  // Minimal message loop for Chunk A (ping/pong + clean close). The audio /
+  // tool envelopes are wired to Nova in Chunk B.
+  ws.on('message', (data) => {
+    let msg: { type?: string };
+    try {
+      msg = JSON.parse(typeof data === 'string' ? data : data.toString());
+    } catch {
+      return;
+    }
+    if (msg.type === 'ping') send(ws, { type: 'pong' });
+  });
 }

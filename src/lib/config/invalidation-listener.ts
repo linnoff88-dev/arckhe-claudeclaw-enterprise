@@ -54,10 +54,19 @@ import {
   type InvalidationMessage,
   type InvalidationKind,
 } from './invalidation-publisher.js';
-import { invalidateKillSwitchCache } from '../state/kill-switches-repo.js';
+import {
+  invalidateKillSwitchCache,
+  isKillSwitchActive,
+  type KillSwitchName,
+} from '../state/kill-switches-repo.js';
 import { invalidateRuntimeConfigCache } from '../state/runtime-config-repo.js';
 import { invalidateRateLimitCache } from '../state/rate-limits-repo.js';
 import { invalidateAgentCache } from './agent-loader.js';
+import {
+  teardownAllJarvisSessions,
+  teardownSessionsForToken,
+  type JarvisTeardownReason,
+} from '../voice/session-registry.js';
 
 const REGION = process.env.AWS_REGION ?? 'us-east-1';
 
@@ -120,12 +129,45 @@ let subscriptionArn: string | undefined;
  * Apply one invalidation message to the matching local cache. "all" clears
  * every config cache for the panic path.
  */
+// Jarvis switches whose ACTIVATION must tear down live voice sessions (H13/H8).
+// dashboard_read_disabled / bedrock_global stop the model + reads; jarvis_disabled
+// is the emergency kill; jarvis_voice_disabled drops audio (close 4012).
+const JARVIS_TEARDOWN_SWITCHES: Partial<Record<KillSwitchName, JarvisTeardownReason>> = {
+  jarvis_disabled: 'jarvis_disabled',
+  jarvis_voice_disabled: 'jarvis_voice_disabled',
+  dashboard_read_disabled: 'dashboard_read_disabled',
+  bedrock_global: 'bedrock_global',
+};
+
+/**
+ * On a kill-switch invalidation for a Jarvis-relevant switch, read the FRESH
+ * value (the cache was just busted above) and tear down live sessions ONLY when
+ * the switch is now active — so clearing a switch never drops a healthy session.
+ */
+function maybeTeardownForSwitch(name: KillSwitchName): void {
+  const reason = JARVIS_TEARDOWN_SWITCHES[name];
+  if (!reason) return;
+  void (async () => {
+    try {
+      if ((await isKillSwitchActive(name)).active) {
+        await teardownAllJarvisSessions(reason);
+      }
+    } catch (err) {
+      logger.warn(
+        { switch: name, err: err instanceof Error ? err.message : String(err) },
+        'jarvis switch teardown failed',
+      );
+    }
+  })();
+}
+
 function applyInvalidation(kind: InvalidationKind, key?: string): void {
   switch (kind) {
     case 'kill_switch':
       // kill switch names are a fixed enum; pass through untyped narrowing is
       // handled inside the repo (a bad key just no-ops on the cache).
       invalidateKillSwitchCache(key as never);
+      if (key) maybeTeardownForSwitch(key as KillSwitchName);
       break;
     case 'runtime_config':
       // Peers publish runtime_config without a narrowing key today, so clear
@@ -144,6 +186,14 @@ function applyInvalidation(kind: InvalidationKind, key?: string): void {
       // refresh:false so a panic burst does not trigger one full-table agents
       // DDB scan per receiving task; the known-agents list lazily repopulates.
       invalidateAgentCache(undefined, { refresh: false });
+      // H14: panic emits a single `all` (not per-switch). Tear down every live
+      // Jarvis session immediately — an observer wired only to `kill_switch`
+      // would never fire on panic.
+      void teardownAllJarvisSessions('panic');
+      break;
+    case 'token_revoked':
+      // H4: drop every live voice session for the revoked tokenHash.
+      if (key) void teardownSessionsForToken(key, 'token_revoked');
       break;
     default: {
       // Exhaustiveness guard. An unknown kind is ignored, never thrown.
@@ -159,6 +209,7 @@ const VALID_KINDS: ReadonlySet<string> = new Set<InvalidationKind>([
   'runtime_config',
   'rate_limit',
   'all',
+  'token_revoked',
 ]);
 
 function parseMessage(body: string | undefined): InvalidationMessage | null {

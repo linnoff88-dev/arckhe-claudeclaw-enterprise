@@ -14,6 +14,7 @@ import { logger } from '../../observability/logger.js';
 import { ALL_KILL_SWITCHES, setKillSwitch, isKillSwitchActive, type KillSwitchName } from './kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { publishInvalidation } from '../config/invalidation-publisher.js';
+import { teardownAllJarvisSessions } from '../voice/session-registry.js';
 
 const TABLE = process.env.TABLE_KILL_SWITCHES ?? 'claudeclaw-kill-switches';
 const PANIC_KEY = { PK: 'PANIC#GLOBAL', SK: 'STATE' };
@@ -147,6 +148,11 @@ export async function tryAcquirePanic(
   // publishes per-switch). Broadcast one 'all' so peers also drop runtime-config,
   // cost-cap, rate-limit, and agent caches immediately.
   broadcastFullInvalidation('panic_triggered');
+
+  // H14: the `all` broadcast uses publish:false, so THIS task never receives a
+  // self-callback. Tear down our own live Jarvis sessions synchronously here so
+  // panic kills an idle live stream without waiting for a later turn.
+  void teardownAllJarvisSessions('panic');
 
   return { acquired: true, state: newState };
 }

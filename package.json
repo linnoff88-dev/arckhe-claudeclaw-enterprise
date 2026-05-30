@@ -67,11 +67,13 @@
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.18.0",
     "pino": "^9.5.0",
+    "ws": "^8.21.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pdfkit": "^0.17.6",
+    "@types/ws": "^8.18.1",
     "aws-cdk": "^2.170.0",
     "aws-cdk-lib": "^2.170.0",
     "constructs": "^10.4.2",
