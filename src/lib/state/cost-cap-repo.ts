@@ -13,7 +13,6 @@
  */
 
 import { getConfig, setConfig } from './runtime-config-repo.js';
-import { publishInvalidation } from '../config/invalidation-publisher.js';
 
 const CONFIG_CATEGORY = 'cost';
 const CONFIG_KEY = 'daily_cap_usd';
@@ -32,9 +31,15 @@ function envDefaultCap(): number {
  */
 export async function getEffectiveCostCap(): Promise<number> {
   const override = await getConfig(CONFIG_CATEGORY, CONFIG_KEY);
-  if (override !== undefined) {
+  if (override !== undefined && override.trim() !== '') {
     const parsed = Number(override);
-    if (Number.isFinite(parsed)) return parsed;
+    // A non-numeric or non-positive override is ignored in favor of the env
+    // default. Without the trim()/> 0 guard an empty string would slip through
+    // (Number('') === 0, which is finite), silently pinning the cap to 0 and
+    // bricking all spend the moment the cost_cap_per_day switch is on. A bad
+    // write can never disable the cap; use the bedrock_global switch to stop
+    // spend intentionally.
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return envDefaultCap();
 }
@@ -48,9 +53,9 @@ export async function setDailyCostCap(
   usd: number,
   opts: { updatedBy: string },
 ): Promise<void> {
+  // setConfig already publishes a 'runtime_config' invalidation, which clears
+  // the whole runtime-config cache on peers (the cost cap lives in it). No
+  // separate 'cost_cap' publish is needed; a second message would be pure
+  // overhead doing a strict subset of the same work.
   await setConfig(CONFIG_CATEGORY, CONFIG_KEY, String(usd), { updatedBy: opts.updatedBy });
-  // Best-effort SNS fanout so peer tasks drop the cost-cap-derived cache fast.
-  // setConfig already publishes a 'runtime_config' message; this 'cost_cap'
-  // signal lets a listener target the cap specifically. Never throws.
-  void publishInvalidation('cost_cap');
 }

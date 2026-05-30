@@ -94,13 +94,26 @@ async function main(): Promise<void> {
   });
 
   // Graceful shutdown
-  const shutdown = (signal: string): void => {
+  const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'shutdown requested, draining');
+    // Hard backstop first so nothing below can prevent exit. Fargate gives 30s
+    // between SIGTERM and SIGKILL by default.
+    setTimeout(() => {
+      logger.warn('graceful drain timed out, forcing exit');
+      process.exit(1);
+    }, 28_000).unref();
     stopScheduler();
     stopQueueDrain();
     stopCanary();
     stopWebhookMonitor();
-    stopInvalidationListener();
+    // Await the listener teardown (unsubscribe + delete the ephemeral queue) so
+    // those two AWS round-trips are not abandoned on the next-tick process.exit
+    // below, which would leak a queue + subscription on every clean shutdown.
+    // Bounded so a slow teardown cannot hold the drain open.
+    await Promise.race([
+      stopInvalidationListener(),
+      new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref()),
+    ]).catch(() => {});
     server.close((err) => {
       if (err) {
         logger.error({ err: err.message }, 'shutdown error');
@@ -109,15 +122,10 @@ async function main(): Promise<void> {
       logger.info('shutdown complete');
       process.exit(0);
     });
-    // Fargate gives 30s between SIGTERM and SIGKILL by default
-    setTimeout(() => {
-      logger.warn('graceful drain timed out, forcing exit');
-      process.exit(1);
-    }, 28_000).unref();
   };
 
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 
   process.on('uncaughtException', (err) => {
     logger.fatal({ err: err.message, stack: err.stack }, 'uncaught exception');

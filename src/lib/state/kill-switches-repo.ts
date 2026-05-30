@@ -182,6 +182,7 @@ export async function setKillSwitch(
   active: boolean,
   reason: string,
   setBy: string,
+  opts?: { publish?: boolean },
 ): Promise<void> {
   await ddb().send(
     new PutCommand({
@@ -200,7 +201,12 @@ export async function setKillSwitch(
   // Best-effort SNS fanout so peer tasks invalidate immediately instead of
   // waiting out the 30s cache TTL. Never throws; the local delete above is the
   // writer's own invalidation and the 30s poll covers correctness if this fails.
-  void publishInvalidation('kill_switch', name);
+  // publish:false is used by the panic fan-out, which trips ~35 switches then
+  // sends a single 'all' broadcast, so per-switch publishes would be redundant
+  // amplification on the latency-sensitive freeze path.
+  if (opts?.publish !== false) {
+    void publishInvalidation('kill_switch', name);
+  }
 }
 
 export function invalidateKillSwitchCache(name?: KillSwitchName): void {

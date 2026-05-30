@@ -22,8 +22,7 @@
  *     do not leak per-task queues across deploys.
  *
  * Message contract (must match invalidation-publisher.ts):
- *   { "kind": "kill_switch" | "runtime_config" | "cost_cap" | "rate_limit"
- *             | "agent" | "all",
+ *   { "kind": "kill_switch" | "runtime_config" | "rate_limit" | "all",
  *     "key"?: string,
  *     "origin": "<per-process-id>" }
  *
@@ -118,8 +117,7 @@ let queueUrl: string | undefined;
 let subscriptionArn: string | undefined;
 
 /**
- * Apply one invalidation message to the matching local cache. "cost_cap" maps
- * to the runtime-config cost category (the cap is stored there); "all" clears
+ * Apply one invalidation message to the matching local cache. "all" clears
  * every config cache for the panic path.
  */
 function applyInvalidation(kind: InvalidationKind, key?: string): void {
@@ -130,27 +128,22 @@ function applyInvalidation(kind: InvalidationKind, key?: string): void {
       invalidateKillSwitchCache(key as never);
       break;
     case 'runtime_config':
-      // key (when present) is a "<category> <key>" pair is NOT assumed here;
-      // peers publish runtime_config without a narrowing key today, so clear
+      // Peers publish runtime_config without a narrowing key today, so clear
       // the whole runtime-config cache. A future keyed publish still lands on
-      // the safe full-clear path.
+      // the safe full-clear path. The daily cost cap lives here too, so this
+      // covers a cost-cap write.
       invalidateRuntimeConfigCache();
-      break;
-    case 'cost_cap':
-      // The daily cost cap lives in runtime-config under category 'cost'.
-      invalidateRuntimeConfigCache('cost');
       break;
     case 'rate_limit':
       invalidateRateLimitCache(key);
-      break;
-    case 'agent':
-      invalidateAgentCache(key);
       break;
     case 'all':
       invalidateKillSwitchCache();
       invalidateRuntimeConfigCache();
       invalidateRateLimitCache();
-      invalidateAgentCache();
+      // refresh:false so a panic burst does not trigger one full-table agents
+      // DDB scan per receiving task; the known-agents list lazily repopulates.
+      invalidateAgentCache(undefined, { refresh: false });
       break;
     default: {
       // Exhaustiveness guard. An unknown kind is ignored, never thrown.
@@ -160,11 +153,23 @@ function applyInvalidation(kind: InvalidationKind, key?: string): void {
   }
 }
 
+/** The closed set of kinds a real publisher emits. */
+const VALID_KINDS: ReadonlySet<string> = new Set<InvalidationKind>([
+  'kill_switch',
+  'runtime_config',
+  'rate_limit',
+  'all',
+]);
+
 function parseMessage(body: string | undefined): InvalidationMessage | null {
   if (!body) return null;
   try {
     const j = JSON.parse(body) as Partial<InvalidationMessage>;
     if (typeof j.kind !== 'string' || typeof j.origin !== 'string') return null;
+    // Membership check before the cast: a typo'd or foreign kind (e.g. an S3
+    // EventBridge body that shares this topic) is dropped here rather than
+    // silently no-opping past the exhaustiveness guard as if it succeeded.
+    if (!VALID_KINDS.has(j.kind)) return null;
     const msg: InvalidationMessage = { kind: j.kind as InvalidationKind, origin: j.origin };
     if (typeof j.key === 'string') msg.key = j.key;
     return msg;
@@ -335,8 +340,11 @@ export async function startInvalidationListener(): Promise<void> {
     return;
   }
   if (!ready || stopped) {
-    // stop() may have fired during provisioning; tear down what we created.
-    if (stopped) await teardown().catch(() => {});
+    // Tear down on ANY non-ready outcome, not only when stop() fired: provision()
+    // can return false AFTER CreateQueue succeeded (e.g. GetQueueAttributes
+    // returns no ARN), which would otherwise orphan the just-created queue.
+    // teardown() is a no-op when nothing was created.
+    await teardown().catch(() => {});
     return;
   }
   const loop = async (): Promise<void> => {
@@ -364,15 +372,18 @@ export async function startInvalidationListener(): Promise<void> {
 /** Unsubscribe and delete this task's ephemeral queue. Best-effort, never throws. */
 async function teardown(): Promise<void> {
   if (subscriptionArn) {
-    await sns()
-      .send(new UnsubscribeCommand({ SubscriptionArn: subscriptionArn }))
-      .catch((err) => {
-        logger.warn(
-          { errMessage: err instanceof Error ? err.message : String(err) },
-          'config-invalidation unsubscribe failed',
-        );
-      });
-    subscriptionArn = undefined;
+    try {
+      await sns().send(new UnsubscribeCommand({ SubscriptionArn: subscriptionArn }));
+      // Only drop the handle once the unsubscribe is confirmed. If it failed we
+      // keep subscriptionArn so a later teardown attempt can retry rather than
+      // orphaning a subscription that points at a soon-to-be-deleted queue.
+      subscriptionArn = undefined;
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'config-invalidation unsubscribe failed; keeping handle for retry',
+      );
+    }
   }
   if (queueUrl) {
     const url = queueUrl;
@@ -390,14 +401,16 @@ async function teardown(): Promise<void> {
 
 /**
  * Stop the listener: break the poll loop, then unsubscribe and delete the
- * ephemeral queue. Wired to SIGTERM/SIGINT alongside the scheduler/monitor
- * shutdown. Never throws.
+ * ephemeral queue. Returns the teardown promise so the shutdown path can AWAIT
+ * it before the process exits, otherwise the two teardown round-trips are
+ * abandoned on the next-tick process.exit and the queue + subscription leak on
+ * every clean shutdown. Wired to SIGTERM/SIGINT. Never throws.
  */
-export function stopInvalidationListener(): void {
+export function stopInvalidationListener(): Promise<void> {
   stopped = true;
   if (loopTimer) {
     clearTimeout(loopTimer);
     loopTimer = null;
   }
-  void teardown().catch(() => {});
+  return teardown().catch(() => {});
 }

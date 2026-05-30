@@ -177,9 +177,15 @@ export async function listKnownAgentsAsync(): Promise<string[]> {
   return _knownIds;
 }
 
-/** Invalidate cache for a specific agent (or all). */
-export function invalidateAgentCache(agentId?: string): void {
+/**
+ * Invalidate cache for a specific agent (or all). By default it also refreshes
+ * the known-agents list (a DDB scan) so the next request does not stall on a
+ * cache miss. Pass { refresh: false } to skip that scan: the config-invalidation
+ * fanout's "all" path uses this so a panic burst does not trigger one full-table
+ * agents scan per receiving task; the list lazily repopulates on next access.
+ */
+export function invalidateAgentCache(agentId?: string, opts?: { refresh?: boolean }): void {
   if (agentId) cache.delete(agentId);
   else cache.clear();
-  listKnownAgentsAsync().catch(() => {});
+  if (opts?.refresh !== false) listKnownAgentsAsync().catch(() => {});
 }
