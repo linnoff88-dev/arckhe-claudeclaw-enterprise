@@ -364,6 +364,80 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // ─── Config-invalidation fanout: ephemeral per-task SQS subscriber ──
+    // This is the ONLY new write grant for the fanout feature, and it is
+    // scoped to the orchestrator's OWN ephemeral queues plus its OWN config
+    // topic. Each Fargate task, at boot, creates a throwaway SQS queue named
+    // `claudeclaw-config-sub-<task-uuid>`, subscribes it to the config
+    // invalidation topic, and polls it to invalidate config caches faster
+    // than the 30s in-process poll. On SIGTERM the task unsubscribes and
+    // deletes its own queue. The fanout is purely an accelerator: if any of
+    // these calls fail the 30s cache poll still keeps every task correct.
+    //
+    // Queue lifecycle actions are scoped to the `claudeclaw-config-sub-*`
+    // name prefix where resource-level scoping is supported. CreateQueue is
+    // the exception: SQS does not support resource-level scoping on
+    // CreateQueue (the queue ARN does not exist yet at call time), so it must
+    // use `*`. We constrain blast radius with a sqs:QueueName condition on
+    // the same prefix, so this role cannot create arbitrarily-named queues.
+    const configSubQueueArnPrefix = `arn:aws:sqs:${this.region}:${this.account}:claudeclaw-config-sub-*`;
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'ConfigSubQueueCreate',
+        effect: Effect.ALLOW,
+        actions: ['sqs:CreateQueue'],
+        resources: ['*'],
+        conditions: {
+          StringLike: { 'sqs:QueueName': 'claudeclaw-config-sub-*' },
+        },
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'ConfigSubQueueLifecycle',
+        effect: Effect.ALLOW,
+        actions: [
+          'sqs:DeleteQueue',
+          'sqs:GetQueueAttributes',
+          'sqs:SetQueueAttributes',
+          'sqs:GetQueueUrl',
+          'sqs:ReceiveMessage',
+          'sqs:DeleteMessage',
+        ],
+        resources: [configSubQueueArnPrefix],
+      }),
+    );
+
+    // SNS subscribe / unsubscribe / publish on the config-invalidation topic
+    // only. Subscribe (attach the ephemeral queue), Publish (broadcast an
+    // invalidation message on write), and ListSubscriptionsByTopic (find +
+    // clean up the task's own subscription) act on the bare topic ARN.
+    // Unsubscribe acts on a SUBSCRIPTION ARN (`<topicArn>:<sub-uuid>`), so it
+    // is scoped to `${topicArn}:*` like the ops-alert topic's unsubscribe.
+    // Strictly scoped to the config topic built from
+    // RESOURCE_NAMES.configInvalidationTopic, never the claudeclaw-* wildcard.
+    const configTopicArn = `arn:aws:sns:${this.region}:${this.account}:${RESOURCE_NAMES.configInvalidationTopic}`;
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SnsConfigTopicFanout',
+        effect: Effect.ALLOW,
+        actions: [
+          'sns:Subscribe',
+          'sns:Publish',
+          'sns:ListSubscriptionsByTopic',
+        ],
+        resources: [configTopicArn],
+      }),
+    );
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SnsConfigTopicUnsubscribe',
+        effect: Effect.ALLOW,
+        actions: ['sns:Unsubscribe'],
+        resources: [`${configTopicArn}:*`],
+      }),
+    );
+
     // ECS Exec (Session Manager) for break-glass debugging
     this.taskRole.addToPolicy(
       new PolicyStatement({

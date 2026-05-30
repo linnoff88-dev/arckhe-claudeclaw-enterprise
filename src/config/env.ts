@@ -135,6 +135,12 @@ const envSchema = z.object({
   CONFIG_INVALIDATION_TOPIC_ARN: z.string().optional(),
   CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),
   INGEST_QUEUE_URL: z.string().optional(),
+  // Config-invalidation SNS topic ARN (set by compute-stack from
+  // RESOURCE_NAMES.configInvalidationTopic). Each task subscribes an
+  // ephemeral SQS queue to this topic for fast config-cache fanout and
+  // publishes invalidation messages on write. Optional so local dev and
+  // the in-process 30s cache poll keep working without it.
+  CCE_CONFIG_TOPIC_ARN: z.string().optional(),
 
   // ── Ops alert SNS topic (set by compute-stack from RESOURCE_NAMES) ──
   // ARN of the existing ops-alert SNS topic owned by observability-stack.

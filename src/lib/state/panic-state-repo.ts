@@ -13,6 +13,7 @@ import { ddb } from './ddb.js';
 import { logger } from '../../observability/logger.js';
 import { ALL_KILL_SWITCHES, setKillSwitch, isKillSwitchActive, type KillSwitchName } from './kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
+import { publishInvalidation } from '../config/invalidation-publisher.js';
 
 const TABLE = process.env.TABLE_KILL_SWITCHES ?? 'claudeclaw-kill-switches';
 const PANIC_KEY = { PK: 'PANIC#GLOBAL', SK: 'STATE' };
@@ -42,20 +43,47 @@ async function fanOutSwitches(
   actor: string,
   snapshot?: Record<string, boolean>,
 ): Promise<string[]> {
+  // Trip every switch in parallel. The panic fan-out touches ~33 switches; a
+  // sequential await chain serializes ~33 DDB round-trips and stretches the
+  // freeze latency. allSettled keeps the resilient per-switch failure
+  // collection intact (one rejected switch does not abort the rest).
+  const results = await Promise.allSettled(
+    ALL_KILL_SWITCHES.map((name) => {
+      const value = typeof target === 'function' ? target(name, snapshot) : target;
+      return setKillSwitch(name, value, note, actor);
+    }),
+  );
+
   const failures: string[] = [];
-  for (const name of ALL_KILL_SWITCHES) {
-    const value = typeof target === 'function' ? target(name, snapshot) : target;
-    try {
-      await setKillSwitch(name, value, note, actor);
-    } catch (err) {
+  results.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      const name = ALL_KILL_SWITCHES[i];
       failures.push(name);
+      const err = result.reason;
       logger.warn(
         { switch: name, err: err instanceof Error ? err.message : String(err) },
         'panic: failed to set switch during fan-out',
       );
     }
-  }
+  });
   return failures;
+}
+
+/**
+ * Best-effort SNS fan-out telling every peer task to drop its entire config
+ * cache now instead of waiting up to 30s for the in-process poll. Wrapped so a
+ * publish failure can never throw out of or delay a panic engage/restore; the
+ * 30s cache poll remains the correctness fallback.
+ */
+function broadcastFullInvalidation(context: string): void {
+  void Promise.resolve()
+    .then(() => publishInvalidation('all'))
+    .catch((err) => {
+      logger.warn(
+        { context, err: err instanceof Error ? err.message : String(err) },
+        'panic: config invalidation broadcast failed (peers fall back to 30s poll)',
+      );
+    });
 }
 
 export async function getCurrentPanicState(): Promise<PanicState> {
@@ -113,6 +141,11 @@ export async function tryAcquirePanic(
     result: failures.length > 0 ? 'error' : 'ok',
   });
 
+  // Engage flipped switches via setKillSwitch (which deletes the local cache and
+  // publishes per-switch). Broadcast one 'all' so peers also drop runtime-config,
+  // cost-cap, rate-limit, and agent caches immediately.
+  broadcastFullInvalidation('panic_triggered');
+
   return { acquired: true, state: newState };
 }
 
@@ -159,6 +192,8 @@ export async function releasePanic(
     result: failures.length > 0 ? 'error' : 'ok',
   });
 
+  broadcastFullInvalidation('panic_restored');
+
   return {
     active: false,
     generation: nextGen,
@@ -203,6 +238,8 @@ export async function forceReleasePanic(
     surface: 'dashboard',
     result: failures.length > 0 ? 'error' : 'ok',
   });
+
+  broadcastFullInvalidation('panic_force_released');
 
   return {
     released: true,

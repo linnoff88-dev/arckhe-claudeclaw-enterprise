@@ -23,6 +23,7 @@
 import { GetCommand, PutCommand, UpdateCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
 import { logger } from '../../observability/logger.js';
+import { publishInvalidation } from '../config/invalidation-publisher.js';
 
 const TABLE = process.env.TABLE_RATE_LIMITS ?? 'claudeclaw-rate-limits';
 const CACHE_TTL_MS = 30_000;
@@ -145,6 +146,10 @@ export async function setPolicy(
   // scope policy, so clear the whole enforced cache on any write. Policy writes
   // are rare admin actions, so the full clear is cheap.
   enforcedCache.clear();
+  // Best-effort SNS fanout so peer tasks invalidate immediately instead of
+  // waiting out the 30s cache TTL. Never throws; the local clears above are the
+  // writer's own invalidation and the 30s poll covers correctness if this fails.
+  void publishInvalidation('rate_limit', scope);
 }
 
 /**
