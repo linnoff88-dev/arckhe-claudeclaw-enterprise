@@ -21,6 +21,8 @@ import { DLP } from './pages/DLP';
 import { Panic } from './pages/Panic';
 import { RateLimits } from './pages/RateLimits';
 import { SecurityPosture } from './pages/SecurityPosture';
+import { Alerting } from './pages/Alerting';
+import { Integrations } from './pages/Integrations';
 import { Vectors } from './pages/Vectors';
 import { Missions } from './pages/Missions';
 import { Memories } from './pages/Memories';
@@ -91,6 +93,8 @@ function AppShell() {
             <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
             <Route path="/rate-limits"><RequireRole need="admin"><RateLimits /></RequireRole></Route>
             <Route path="/security-posture"><RequireRole need="operator"><SecurityPosture /></RequireRole></Route>
+            <Route path="/alerting"><RequireRole need="admin"><Alerting /></RequireRole></Route>
+            <Route path="/integrations"><RequireRole need="operator"><Integrations /></RequireRole></Route>
             <Route path="/vectors" component={Vectors} />
             <Route path="/missions" component={Missions} />
             <Route path="/memories" component={Memories} />

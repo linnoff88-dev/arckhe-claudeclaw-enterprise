@@ -312,6 +312,15 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // reads CFN stack events for this stack.
         CCE_RESOURCE_PREFIX: APP,
         CCE_COMPUTE_STACK: this.stackName,
+        // Ops alert SNS topic ARN. The topic itself is owned by
+        // observability-stack (RESOURCE_NAMES.alertTopic), but that stack
+        // synthesizes AFTER compute, so we cannot take it as a prop without
+        // reordering the app graph. The topic name is deterministic, so we
+        // rebuild the ARN here from account + region exactly the way the
+        // SNS publish IAM policy already targets claudeclaw-* topics. The
+        // alert-recipient console uses this to Subscribe / Unsubscribe an
+        // operator email on the existing topic; no new topic is created.
+        CCE_ALERT_TOPIC_ARN: `arn:aws:sns:${region}:${account}:${RESOURCE_NAMES.alertTopic}`,
         // ── Tier B security-posture reads (/api/posture/*) ──────────
         // Identifiers the posture routers use to target describe / get
         // calls. All metadata only; no secret VALUES are exposed here.

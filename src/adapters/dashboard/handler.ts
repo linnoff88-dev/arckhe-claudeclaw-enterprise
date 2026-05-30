@@ -96,6 +96,7 @@ import {
   getConfigCategory,
 } from '../../lib/state/runtime-config-repo.js';
 import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
+import { assembleStatusData, type AlarmRow } from '../status/data.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 
@@ -300,78 +301,56 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ agents });
   });
 
-  router.get('/agents/:agentId/health', async (c) => {
-    const agentId = c.req.param('agentId');
-    const now = Date.now();
-    const today = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
+  // Aggregate rollup across every known agent. Must be registered before
+  // the parametric /agents/:agentId/health so the literal segment wins.
+  // Reuses computeAgentHealth (the same per-agent read) plus the existing
+  // agent loader; stays a read.
+  router.get('/agents/health', async (c) => {
+    const [builtinIds, dbAgents] = await Promise.all([
+      listKnownAgentsAsync(),
+      listAgents(),
+    ]);
+    const ids = new Set<string>(builtinIds);
+    for (const a of dbAgents) ids.add(a.agentId);
 
-    let messagesLast24h = 0;
-    let totalLatency = 0;
-    let lastMessageAt: string | null = null;
+    const agents = await Promise.all(
+      Array.from(ids).map(async (agentId) => {
+        const h = await computeAgentHealth(agentId);
+        return { agentId, ...h };
+      }),
+    );
 
-    for (const day of [today, yesterday]) {
-      let startKey: Record<string, unknown> | undefined;
-      do {
-        const out = await ddb().send(
-          new QueryCommand({
-            TableName: TABLE_TOKEN_USAGE,
-            KeyConditionExpression: 'PK = :pk',
-            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-            ProjectionExpression: 'ts, latencyMs',
-            ExclusiveStartKey: startKey,
-          }),
-        );
-        for (const item of out.Items ?? []) {
-          const ts = String(item.ts ?? '');
-          const rowTime = new Date(ts).getTime();
-          if (now - rowTime > 86400000) continue;
-          messagesLast24h += 1;
-          totalLatency += Number(item.latencyMs ?? 0);
-          if (!lastMessageAt || ts > lastMessageAt) lastMessageAt = ts;
-        }
-        startKey = out.LastEvaluatedKey;
-      } while (startKey);
+    // Compact rollup the Overview card can render without re-fetching
+    // per-agent detail. Worst individual status drives `overall`.
+    const counts = { healthy: 0, idle: 0, degraded: 0, error: 0 };
+    let totalMessages24h = 0;
+    let totalErrors24h = 0;
+    for (const a of agents) {
+      counts[a.status] += 1;
+      totalMessages24h += a.messagesLast24h;
+      totalErrors24h += a.errorsLast24h;
     }
-
-    let errorsLast24h = 0;
-    try {
-      const errOut = await ddb().send(
-        new QueryCommand({
-          TableName: TABLE_AUDIT_LOG,
-          IndexName: 'GSI1',
-          KeyConditionExpression: 'GSI1PK = :pk',
-          ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
-          FilterExpression: '#a = :act',
-          ExpressionAttributeNames: { '#a': 'action' },
-          ScanIndexForward: false,
-          Limit: 200,
-        }),
-      );
-      for (const item of errOut.Items ?? []) {
-        if (String(item.action) !== 'agent_turn_error' && String(item.result) !== 'error') continue;
-        const ts = String(item.ts ?? '');
-        if (now - new Date(ts).getTime() <= 86400000) errorsLast24h += 1;
-      }
-    } catch { /* GSI may not exist */ }
-
-    const errorRate = messagesLast24h > 0 ? errorsLast24h / messagesLast24h : 0;
-    const avgLatencyMs = messagesLast24h > 0 ? Math.round(totalLatency / messagesLast24h) : 0;
-
-    let status: 'healthy' | 'idle' | 'degraded' | 'error';
-    if (messagesLast24h === 0 && errorsLast24h === 0) status = 'idle';
-    else if (errorRate > 0.2) status = 'error';
-    else if (errorRate >= 0.05) status = 'degraded';
-    else status = 'healthy';
+    let overall: 'healthy' | 'idle' | 'degraded' | 'error';
+    if (counts.error > 0) overall = 'error';
+    else if (counts.degraded > 0) overall = 'degraded';
+    else if (counts.healthy > 0) overall = 'healthy';
+    else overall = 'idle';
 
     return c.json({
-      lastMessageAt,
-      messagesLast24h,
-      errorsLast24h,
-      avgLatencyMs,
-      errorRate: Math.round(errorRate * 100) / 100,
-      status,
+      generatedAt: new Date().toISOString(),
+      overall,
+      agentCount: agents.length,
+      counts,
+      totalMessages24h,
+      totalErrors24h,
+      agents,
     });
+  });
+
+  router.get('/agents/:agentId/health', async (c) => {
+    const agentId = c.req.param('agentId');
+    const health = await computeAgentHealth(agentId);
+    return c.json(health);
   });
 
   router.get('/agents/:agentId/file', async (c) => {
@@ -1099,6 +1078,46 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       });
     }
 
+    // Reuse the status assembler (CloudWatch DescribeAlarms, prefix-scoped,
+    // fail-soft) instead of issuing our own SDK call. Any alarm in ALARM
+    // is a health_change. This is the same read /api/posture/observability
+    // and the status page rely on, so no duplicate describe call shape.
+    try {
+      const status = await assembleStatusData();
+      const firing = status.alarms.filter((a: AlarmRow) => a.state === 'ALARM');
+      for (const a of firing) {
+        notifications.push({
+          id: `alarm-${a.name}`,
+          type: 'health_change',
+          title: `Alarm firing: ${a.name}`,
+          detail: a.reason ?? 'CloudWatch alarm is in ALARM state',
+          ts: a.updatedAt ?? new Date().toISOString(),
+        });
+      }
+
+      // Best-effort auth-anomaly signal. We do not have a cheap dedicated
+      // counter at request time, so we derive it from the dashboard auth
+      // failure alarm when it is firing (the AuthFailedAlarm wired to the
+      // ops topic). This keeps the read to the single alarm describe above.
+      const authAlarm = firing.find((a: AlarmRow) => /auth/i.test(a.name));
+      if (authAlarm) {
+        notifications.push({
+          id: 'auth-anomaly',
+          type: 'auth_anomaly',
+          title: 'Elevated dashboard auth failures',
+          detail:
+            authAlarm.reason ??
+            'Dashboard authentication failures crossed the alert threshold',
+          ts: authAlarm.updatedAt ?? new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'notifications: alarm read failed',
+      );
+    }
+
     return c.json({ notifications });
   });
 
@@ -1361,6 +1380,100 @@ async function collectAllPages(
     }
   }
   return out;
+}
+
+interface AgentHealth {
+  lastMessageAt: string | null;
+  messagesLast24h: number;
+  errorsLast24h: number;
+  avgLatencyMs: number;
+  errorRate: number;
+  status: 'healthy' | 'idle' | 'degraded' | 'error';
+}
+
+/**
+ * Per-agent last-activity / error signal over the rolling 24h window.
+ * Reads token-usage (volume + latency) and the audit-log GSI (errors).
+ * Both reads fail soft so one bad partition does not break the rollup.
+ */
+async function computeAgentHealth(agentId: string): Promise<AgentHealth> {
+  const now = Date.now();
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(now - 86400000).toISOString().slice(0, 10);
+
+  let messagesLast24h = 0;
+  let totalLatency = 0;
+  let lastMessageAt: string | null = null;
+
+  for (const day of [today, yesterday]) {
+    let startKey: Record<string, unknown> | undefined;
+    try {
+      do {
+        const out = await ddb().send(
+          new QueryCommand({
+            TableName: TABLE_TOKEN_USAGE,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+            ProjectionExpression: 'ts, latencyMs',
+            ExclusiveStartKey: startKey,
+          }),
+        );
+        for (const item of out.Items ?? []) {
+          const ts = String(item.ts ?? '');
+          const rowTime = new Date(ts).getTime();
+          if (now - rowTime > 86400000) continue;
+          messagesLast24h += 1;
+          totalLatency += Number(item.latencyMs ?? 0);
+          if (!lastMessageAt || ts > lastMessageAt) lastMessageAt = ts;
+        }
+        startKey = out.LastEvaluatedKey;
+      } while (startKey);
+    } catch (err) {
+      logger.warn(
+        { agentId, day, errMessage: err instanceof Error ? err.message : String(err) },
+        'agent-health usage read failed',
+      );
+    }
+  }
+
+  let errorsLast24h = 0;
+  try {
+    const errOut = await ddb().send(
+      new QueryCommand({
+        TableName: TABLE_AUDIT_LOG,
+        IndexName: 'GSI1',
+        KeyConditionExpression: 'GSI1PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}` },
+        FilterExpression: '#a = :act',
+        ExpressionAttributeNames: { '#a': 'action' },
+        ScanIndexForward: false,
+        Limit: 200,
+      }),
+    );
+    for (const item of errOut.Items ?? []) {
+      if (String(item.action) !== 'agent_turn_error' && String(item.result) !== 'error') continue;
+      const ts = String(item.ts ?? '');
+      if (now - new Date(ts).getTime() <= 86400000) errorsLast24h += 1;
+    }
+  } catch { /* GSI may not exist */ }
+
+  const errorRate = messagesLast24h > 0 ? errorsLast24h / messagesLast24h : 0;
+  const avgLatencyMs = messagesLast24h > 0 ? Math.round(totalLatency / messagesLast24h) : 0;
+
+  let status: AgentHealth['status'];
+  if (messagesLast24h === 0 && errorsLast24h === 0) status = 'idle';
+  else if (errorRate > 0.2) status = 'error';
+  else if (errorRate >= 0.05) status = 'degraded';
+  else status = 'healthy';
+
+  return {
+    lastMessageAt,
+    messagesLast24h,
+    errorsLast24h,
+    avgLatencyMs,
+    errorRate: Math.round(errorRate * 100) / 100,
+    status,
+  };
 }
 
 async function collectAcrossDays(

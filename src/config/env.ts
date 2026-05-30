@@ -136,6 +136,12 @@ const envSchema = z.object({
   CONFIG_INVALIDATION_QUEUE_URL: z.string().optional(),
   INGEST_QUEUE_URL: z.string().optional(),
 
+  // ── Ops alert SNS topic (set by compute-stack from RESOURCE_NAMES) ──
+  // ARN of the existing ops-alert SNS topic owned by observability-stack.
+  // The alert-recipient admin console Subscribes / Unsubscribes operator
+  // emails on this topic. Optional so local dev boots without it.
+  CCE_ALERT_TOPIC_ARN: z.string().optional(),
+
   // ── A1: EventBridge Scheduler ────────────────────────────────────
   // When CCE_USE_IN_PROCESS_SCHEDULER=1, the orchestrator falls back to
   // the legacy DDB-polling tick in src/agent/scheduler.ts and skips both

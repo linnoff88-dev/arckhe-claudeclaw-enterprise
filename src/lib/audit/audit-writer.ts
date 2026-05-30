@@ -96,6 +96,9 @@ export interface AuditEvent {
     // Increment 2: runtime-config bridge writes.
     | 'config_updated'
     | 'cost_cap_updated'
+    // Increment 4: alert recipient management (SNS email subscriptions).
+    | 'alert_recipient_added'
+    | 'alert_recipient_removed'
     // v5.7: audit self-silence marker — emitted when a non-allowlisted
     // event is dropped while audit_log_disabled is active.
     | 'audit_suppressed';

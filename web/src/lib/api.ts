@@ -87,6 +87,76 @@ export interface PostureResponse {
   cards: PostureCard[];
 }
 
+// An alert-email recipient and its SNS subscription state. Mirrors the
+// GET /api/alerts/subscriptions response. status follows the SNS subscription
+// lifecycle: 'PendingConfirmation' until the user clicks the AWS confirmation
+// email, then 'Confirmed'. subscriptionArn is null while pending.
+export interface AlertSubscription {
+  email: string;
+  status: 'PendingConfirmation' | 'Confirmed' | 'Unknown';
+  subscriptionArn: string | null;
+}
+
+// A configured CloudWatch alarm / alert type rendered read-only on the
+// Alerting page. status mirrors the CloudWatch alarm state.
+export interface AlertAlarm {
+  id: string;
+  label: string;
+  description: string;
+  status: 'ok' | 'alarm' | 'insufficient' | 'unknown';
+  metric?: string;
+  threshold?: string;
+}
+
+export interface AlertsListResponse {
+  subscriptions: AlertSubscription[];
+  alarms: AlertAlarm[];
+  topicArn: string | null;
+}
+
+// Per-agent health rollup. Mirrors GET /api/agents/health. Each entry is one
+// agent surface with a coarse health status the Overview rollup aggregates.
+export interface AgentHealth {
+  agentId: string;
+  displayName: string;
+  surface: string;
+  status: 'healthy' | 'degraded' | 'down' | 'unknown';
+  detail: string;
+}
+
+export interface AgentsHealthResponse {
+  agents: AgentHealth[];
+  // Coarse rollup signals surfaced as pills on the Overview page.
+  alarms: { healthy: number; inAlarm: number; unknown: number };
+  canary: { status: 'ok' | 'warn' | 'crit' | 'unknown'; detail: string };
+}
+
+// One row of the per-agent integration matrix. Mirrors GET /api/integrations.
+// verificationMode describes how inbound webhooks are authenticated; a
+// soft-bypass (signature check that fails open) is the risky case the UI flags.
+export interface IntegrationRow {
+  agentId: string;
+  surface: string;
+  displayName: string;
+  verificationMode: string;
+  softBypass: boolean;
+  webhook: {
+    status: 'healthy' | 'degraded' | 'down' | 'unknown';
+    detail: string;
+    pendingUpdates?: number;
+  };
+}
+
+export interface IntegrationsResponse {
+  integrations: IntegrationRow[];
+}
+
+// Secrets-posture card for the Integrations page. Names + last-rotated only,
+// NEVER a secret value. Reuses the security posture card shape.
+export interface SecretsPostureResponse {
+  cards: PostureCard[];
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -152,5 +222,39 @@ export const api = {
     security: (signal?: AbortSignal) => request<PostureResponse>('/posture/security', {}, signal),
     iam: (signal?: AbortSignal) => request<PostureResponse>('/posture/iam', {}, signal),
     observability: (signal?: AbortSignal) => request<PostureResponse>('/posture/observability', {}, signal),
+  },
+
+  // Ops alert recipients (SNS email subscriptions on the existing ops-alerts
+  // topic) plus the configured CloudWatch alarms. Reads are operator; subscribe
+  // and remove are admin-gated by the backend. Subscribing fires an AWS-native
+  // SNS confirmation email; the subscription stays PendingConfirmation until
+  // the recipient clicks the link.
+  alerts: {
+    list: (signal?: AbortSignal) => request<AlertsListResponse>('/alerts/subscriptions', {}, signal),
+    subscribe: (email: string, signal?: AbortSignal) =>
+      request<AlertSubscription>(
+        '/alerts/subscribe',
+        { method: 'POST', body: JSON.stringify({ email }) },
+        signal,
+      ),
+    remove: (email: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/alerts/subscriptions/${encodeURIComponent(email)}`,
+        { method: 'DELETE' },
+        signal,
+      ),
+  },
+
+  // Per-agent health rollup plus the alarm/canary signals used by the Overview
+  // health pills. Read-only; fails soft on the backend.
+  agentsHealth: (signal?: AbortSignal) => request<AgentsHealthResponse>('/agents/health', {}, signal),
+
+  // Per-agent integration matrix and the integrations secrets posture. Reads
+  // are operator. Secrets posture returns names + last-rotated only, never a
+  // secret value.
+  integrations: {
+    list: (signal?: AbortSignal) => request<IntegrationsResponse>('/integrations', {}, signal),
+    secretsPosture: (signal?: AbortSignal) =>
+      request<SecretsPostureResponse>('/integrations/secrets-posture', {}, signal),
   },
 };

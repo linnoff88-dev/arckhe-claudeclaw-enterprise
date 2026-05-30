@@ -313,6 +313,39 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // Alert-recipient management on the EXISTING ops-alert topic only.
+    // The alert-recipient admin console subscribes / unsubscribes an
+    // operator email (AWS sends a confirmation link; the subscription
+    // stays PendingConfirmation until clicked) and lists current
+    // subscribers to render the console. Subscribe is the only write;
+    // everything else is read. Strictly scoped to the ops-alert topic
+    // ARN built from RESOURCE_NAMES.alertTopic, not the claudeclaw-*
+    // wildcard, so this grant cannot touch any other topic.
+    // Topic-level actions act on the bare topic ARN.
+    const alertTopicArn = `arn:aws:sns:${this.region}:${this.account}:${RESOURCE_NAMES.alertTopic}`;
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SnsAlertTopicRecipients',
+        effect: Effect.ALLOW,
+        actions: ['sns:Subscribe', 'sns:ListSubscriptionsByTopic'],
+        resources: [alertTopicArn],
+      }),
+    );
+    // Unsubscribe and GetSubscriptionAttributes act on SUBSCRIPTION ARNs
+    // (arn:aws:sns:...:claudeclaw-ops-alerts:<sub-uuid>), not the bare topic
+    // ARN, so they must be scoped to subscriptions under the topic or the
+    // policy will not match at eval time and the actions are implicitly
+    // denied. `${topicArn}:*` covers exactly the subscriptions of this topic
+    // and nothing else.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'SnsAlertTopicSubscriptions',
+        effect: Effect.ALLOW,
+        actions: ['sns:Unsubscribe', 'sns:GetSubscriptionAttributes'],
+        resources: [`${alertTopicArn}:*`],
+      }),
+    );
+
     // SQS for config invalidation + ingest (consume-only; queues are
     // provisioned by CDK, not at runtime)
     this.taskRole.addToPolicy(

@@ -150,6 +150,32 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     });
     killSwitchAlarm.addAlarmAction(new SnsAction(this.alertTopic));
 
+    // Dashboard auth failures — Inc-1 emits a pino logger.warn with the
+    // msg "dashboard auth failure" (and an audit row action=auth_failure)
+    // on every rejected dashboard token. A burst means someone is probing
+    // the admin console with bad / stale tokens, so we surface it as an
+    // alarm. We match on $.msg the same way SchedulerTickFilter and the
+    // CostPerTurnFilter below pattern-match pino's structured fields.
+    const authFailedFilter = new MetricFilter(this, 'AuthFailedFilter', {
+      logGroup: this.orchestratorLogGroup,
+      filterPattern: FilterPattern.literal('{ $.msg = "dashboard auth failure" }'),
+      metricNamespace: 'ClaudeClaw',
+      metricName: 'DashboardAuthFailures',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+    // Conservative: more than 10 failed dashboard auths in 5 min is well
+    // above any fat-finger rate and points at credential probing.
+    const authFailedAlarm = new Alarm(this, 'AuthFailedAlarm', {
+      metric: authFailedFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+      threshold: 10,
+      evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'More than 10 dashboard auth failures in 5 min — possible credential probing',
+    });
+    authFailedAlarm.addAlarmAction(new SnsAction(this.alertTopic));
+
     // ── CloudTrail trail ─────────────────────────────────────────
     this.trail = new Trail(this, 'AuditTrail', {
       trailName: RESOURCE_NAMES.cloudTrailName,
@@ -270,6 +296,24 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
       metricValue: '$.costUsd',
       defaultValue: 0,
     });
+
+    // Cost-spike alarm on the existing CostPerTurn filter. The metric is
+    // the per-turn cost in USD extracted from "agent turn complete" lines;
+    // summed over a 5 min window it is total Bedrock spend for that window.
+    // Threshold is deliberately conservative: a single 5 min window costing
+    // more than 25 USD is far above normal steady-state and almost always
+    // means a runaway loop or an unexpectedly expensive job. Tune up if a
+    // legitimate workload trips it. This is a cost guardrail, not a hard
+    // cap (the daily cost cap in CCE_DAILY_COST_CAP_USD enforces the cap).
+    const costSpikeAlarm = new Alarm(this, 'CostSpikeAlarm', {
+      metric: costFilter.metric({ period: Duration.minutes(5), statistic: 'Sum' }),
+      threshold: 25,
+      evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Bedrock spend exceeded 25 USD in a 5 min window — possible runaway cost',
+    });
+    costSpikeAlarm.addAlarmAction(new SnsAction(this.alertTopic));
 
     // Scheduler heartbeat — emitted every tick by src/agent/scheduler.ts.
     // Absence of this metric for >5 min means both Fargate tasks have
@@ -450,7 +494,7 @@ export class ObservabilityStack extends Stack implements ObservabilityOutputs {
     dashboard.addWidgets(
       new AlarmStatusWidget({
         title: 'Alarm status',
-        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm, canaryErrorAlarm, schedulerStalledAlarm],
+        alarms: [errorAlarm, fatalAlarm, bedrockThrottleAlarm, bedrockServerErrorAlarm, killSwitchAlarm, canaryErrorAlarm, schedulerStalledAlarm, authFailedAlarm, costSpikeAlarm],
         width: 24,
         height: 4,
       }),

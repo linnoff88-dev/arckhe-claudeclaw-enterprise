@@ -28,6 +28,8 @@ import { buildNetworkPostureRouter } from './adapters/dashboard/posture-network.
 import { buildSecurityPostureRouter } from './adapters/dashboard/posture-security.js';
 import { buildIamPostureRouter } from './adapters/dashboard/posture-iam.js';
 import { buildObservabilityPostureRouter } from './adapters/dashboard/posture-observability.js';
+import { buildAlertsRouter } from './adapters/dashboard/alerts.js';
+import { buildIntegrationsRouter } from './adapters/dashboard/integrations.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -66,6 +68,10 @@ export function buildApp(env: Env): Hono {
   app.route('/api/posture/security', buildSecurityPostureRouter());
   app.route('/api/posture/iam', buildIamPostureRouter());
   app.route('/api/posture/observability', buildObservabilityPostureRouter());
+  // Alerts (recipient management) and integrations inventory. Mounted before
+  // the /api catch-all so the specific paths match first.
+  app.route('/api/alerts', buildAlertsRouter());
+  app.route('/api/integrations', buildIntegrationsRouter());
   app.route('/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
