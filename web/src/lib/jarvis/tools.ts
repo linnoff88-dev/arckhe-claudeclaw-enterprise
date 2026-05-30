@@ -97,6 +97,7 @@ function routeAllowed(route: string): boolean {
   const m = jarvisManifest.value;
   if (!m) return false;
   const path = route.split('?')[0].replace(/\/+$/, '') || '/';
+  if (path.split('/').includes('..')) return false; // mirror the server traversal guard
   return m.routes.some(
     (r) => path === r.route || (r.route !== '/' && path.startsWith(r.route + '/')),
   );

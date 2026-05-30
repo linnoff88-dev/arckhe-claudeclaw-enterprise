@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildManifestSlice,
   isRouteAllowed,
@@ -63,6 +66,11 @@ describe('isRouteAllowed', () => {
     expect(isRouteAllowed('viewer', '/jarvis')).toBe(true);
   });
 
+  it('rejects path-traversal that would land above the role after normalization', () => {
+    expect(isRouteAllowed('viewer', '/settings/../kill-switches')).toBe(false);
+    expect(isRouteAllowed('viewer', '/agents/../dlp')).toBe(false);
+  });
+
   it('blocks an above-role route for a viewer but allows it for admin', () => {
     expect(isRouteAllowed('viewer', '/kill-switches')).toBe(false);
     expect(isRouteAllowed('admin', '/kill-switches')).toBe(true);
@@ -74,13 +82,44 @@ describe('isRouteAllowed', () => {
 });
 
 describe('route-drift guard', () => {
-  // The route table is the authority; this catches an accidental duplicate or
-  // an empty/missing minRole. The full App.tsx cross-check is the CI drift test.
   it('has unique routes, each with a known minRole', () => {
     const routes = ROUTE_TABLE.map((r) => r.route);
     expect(new Set(routes).size).toBe(routes.length);
     for (const r of ROUTE_TABLE) {
       expect(['viewer', 'operator', 'admin']).toContain(r.minRole);
+    }
+  });
+
+  // Reference Contracts C: the manifest MUST match the live App.tsx route table.
+  // An engineer who adds/regates a route in App.tsx without updating ROUTE_TABLE
+  // would otherwise silently drift the Jarvis authorization surface (R8).
+  it('matches the live web/src/App.tsx route table (paths + minRole)', () => {
+    const appPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      '..',
+      'web',
+      'src',
+      'App.tsx',
+    );
+    const app = readFileSync(appPath, 'utf8');
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    // Static routes in App.tsx (exclude the `:param` detail routes and the
+    // path-less NotFound catch-all).
+    const appPaths = [...app.matchAll(/<Route\s+path="([^"]+)"/g)]
+      .map((m) => m[1])
+      .filter((p) => !p.includes(':'));
+
+    expect(new Set(ROUTE_TABLE.map((r) => r.route))).toEqual(new Set(appPaths));
+
+    // minRole drift: App.tsx encodes it via a <RequireRole need="…"> wrapper.
+    for (const r of ROUTE_TABLE) {
+      const wrapped = new RegExp(`path="${escape(r.route)}"><RequireRole need="(\\w+)"`);
+      const m = app.match(wrapped);
+      const appRole = m ? m[1] : 'viewer';
+      expect(appRole, `minRole drift on ${r.route}`).toBe(r.minRole);
     }
   });
 });

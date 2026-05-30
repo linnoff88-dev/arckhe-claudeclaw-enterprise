@@ -73,4 +73,24 @@ describe('jarvis doc/code consistency check (H12)', () => {
     }
     expect(violations).toEqual([]);
   });
+
+  // Positive control: a silently-broken regex (e.g. over-escaped) could pass the
+  // scan above while catching nothing. Assert each pattern matches a known-bad
+  // fixture so the matchers themselves stay live.
+  it('each banned pattern actually matches a known-bad fixture', () => {
+    const SAMPLES = [
+      "const t = 'audio_input';",
+      "{ type: 'audio_in', data: bytes }",
+      "document.querySelector('#main-content')",
+      'isKillSwitchActive(x).catch(() => ({ active: false }))',
+      "send({ type: 'session_end' })",
+      '// the session replaced the incumbent',
+      'ws.close(4401)',
+      'ws.close(4409)',
+    ];
+    expect(SAMPLES).toHaveLength(BANNED.length);
+    BANNED.forEach((b, i) => {
+      expect(b.re.test(SAMPLES[i]), `${b.name} should match its fixture`).toBe(true);
+    });
+  });
 });

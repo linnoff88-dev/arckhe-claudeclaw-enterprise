@@ -345,8 +345,9 @@ async function dispatchTool(
         });
         emitJarvisMetric('JarvisQuery', 1, { dimensions: { Resource: String(resource) } });
         // Feed the redacted text straight through (already a JSON string or the
-        // withheld placeholder).
-        return { content: [{ text: redaction.text }], status: 'success' };
+        // withheld placeholder). Coalesce an empty result to '{}' — Bedrock
+        // rejects an empty text content block on the next turn.
+        return { content: [{ text: redaction.text || '{}' }], status: 'success' };
       }
 
       default:

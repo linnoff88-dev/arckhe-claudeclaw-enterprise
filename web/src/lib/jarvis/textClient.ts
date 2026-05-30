@@ -73,11 +73,14 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
 
 function handleBlock(raw: string): void {
   let event = 'message';
-  let data = '';
+  const dataLines: string[] = [];
   for (const line of raw.split('\n')) {
+    // Per the SSE spec, multiple data: lines join with '\n' and one leading
+    // space after the colon is stripped.
     if (line.startsWith('event:')) event = line.slice(6).trim();
-    else if (line.startsWith('data:')) data += line.slice(5).trim();
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
   }
+  const data = dataLines.join('\n');
   if (!data && event === 'message') return;
 
   switch (event) {

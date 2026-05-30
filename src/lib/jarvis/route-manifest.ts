@@ -168,6 +168,10 @@ export function buildManifestSlice(role: JarvisRole): {
  */
 export function isRouteAllowed(role: JarvisRole, target: string): boolean {
   const path = target.split('?')[0].replace(/\/+$/, '') || '/';
+  // Reject path-traversal segments — `/settings/../kill-switches` must not pass
+  // the prefix check and let a viewer be navigated onto an above-role route
+  // after the browser normalizes the `..`.
+  if (path.split('/').includes('..')) return false;
   for (const r of ROUTE_TABLE) {
     if (r.route !== '/jarvis' && !visible(r.minRole, role)) continue;
     if (path === r.route) return true;

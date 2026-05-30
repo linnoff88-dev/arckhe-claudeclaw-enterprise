@@ -20,7 +20,8 @@
  * explicitly NOT inherited (that is the H1 bug it fixes).
  */
 
-import { isKillSwitchActive } from '../state/kill-switches-repo.js';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { ddb } from '../state/ddb.js';
 import {
   scanForExfil,
   redactMatches,
@@ -32,6 +33,24 @@ export const WITHHELD_PLACEHOLDER = '[withheld: content could not be safely shar
 
 /** A defensive cap so a runaway repo result cannot stall the scan. */
 const SCAN_TIMEOUT_MS = 3_000;
+
+const KILL_SWITCH_TABLE = process.env.TABLE_KILL_SWITCHES ?? 'claudeclaw-kill-switches';
+
+/**
+ * Fail-closed read of `exfil_guard_disabled`. THROWS on a DDB error so the
+ * caller withholds — unlike the fail-OPEN `isKillSwitchActive`, which collapses
+ * a DDB error to "not disabled" and would silently let the scan proceed. A
+ * missing item means the guard is not disabled (active:false), the normal path.
+ */
+async function exfilGuardDisabled(): Promise<boolean> {
+  const out = await ddb().send(
+    new GetCommand({
+      TableName: KILL_SWITCH_TABLE,
+      Key: { PK: 'SWITCH#exfil_guard_disabled', SK: 'STATUS' },
+    }),
+  );
+  return Boolean(out.Item && (out.Item as { active?: boolean }).active);
+}
 
 export interface RedactionResult {
   /** The text safe to hand the model (redacted, or the placeholder if withheld). */
@@ -63,16 +82,15 @@ export async function redactForModel(raw: unknown): Promise<RedactionResult> {
   const text = typeof raw === 'string' ? raw : safeStringify(raw);
   if (!text) return { text: '', withheld: false, matchCount: 0 };
 
-  // (a) Guard disabled OR unknown → withhold. On a read error we treat the
-  //     guard as disabled (withhold) — the fail-closed inverse of the banned
-  //     catch-to-inactive shortcut the consistency check rejects.
-  let guard: { active: boolean };
+  // (a) Guard disabled OR unknown → withhold. The read THROWS on a DDB error,
+  //     so an unknown guard state withholds rather than silently scanning.
+  let guardDisabled: boolean;
   try {
-    guard = await isKillSwitchActive('exfil_guard_disabled');
+    guardDisabled = await exfilGuardDisabled();
   } catch {
     return withhold();
   }
-  if (guard.active) return withhold();
+  if (guardDisabled) return withhold();
 
   // (b) Scan (warn + block). A scan failure/timeout → withhold.
   let scan;
