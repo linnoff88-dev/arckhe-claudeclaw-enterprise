@@ -15,8 +15,10 @@ describe('jarvis audit actions', () => {
       'jarvis_query',
       'jarvis_navigate',
       'jarvis_session_killed',
+      'jarvis_canary_add',
+      'jarvis_canary_remove',
     ];
-    expect(actions).toHaveLength(6);
+    expect(actions).toHaveLength(8);
   });
 
   it('a jarvis_navigate event carries the origin tag + route detail shape', () => {

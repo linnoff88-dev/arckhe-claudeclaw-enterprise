@@ -22,7 +22,7 @@
  * a Jarvis gate — this module fails closed via try/catch → deny instead.
  */
 
-import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
 import { getCurrentPanicState } from '../state/panic-state-repo.js';
@@ -59,17 +59,44 @@ async function readSwitchFailClosed(name: KillSwitchName): Promise<RawSwitch> {
   return { present: true, active: Boolean((out.Item as { active?: boolean }).active) };
 }
 
+// Membership cache, busted by a `canary`/`all` config-invalidation (Reference
+// Contracts D). A short TTL is the correctness fallback if a fanout is missed.
+const CANARY_CACHE_TTL_MS = 30_000;
+const canaryCache = new Map<string, { member: boolean; expiresAt: number }>();
+
+export function invalidateCanaryCache(tokenHash?: string): void {
+  if (tokenHash) canaryCache.delete(tokenHash);
+  else canaryCache.clear();
+}
+
 /**
  * Canary allowlist membership. Fail-closed: a missing item is NOT allowed, and
  * any DDB error (e.g. the table does not exist yet) THROWS so the caller denies.
- * The full allowlist table + admin mutation endpoints land in Phase 1
- * (Reference Contracts D).
  */
 export async function canaryAllowlistHas(tokenHash: string): Promise<boolean> {
-  const out = await ddb().send(
-    new GetCommand({ TableName: CANARY_TABLE, Key: { PK: tokenHash } }),
+  const cached = canaryCache.get(tokenHash);
+  if (cached && cached.expiresAt > Date.now()) return cached.member;
+  const out = await ddb().send(new GetCommand({ TableName: CANARY_TABLE, Key: { PK: tokenHash } }));
+  const member = Boolean(out.Item);
+  canaryCache.set(tokenHash, { member, expiresAt: Date.now() + CANARY_CACHE_TTL_MS });
+  return member;
+}
+
+/** Admin: add a token to the canary allowlist (Reference Contracts D). */
+export async function addCanaryToken(tokenHash: string, label: string, addedBy: string): Promise<void> {
+  await ddb().send(
+    new PutCommand({
+      TableName: CANARY_TABLE,
+      Item: { PK: tokenHash, label, addedBy, addedAt: new Date().toISOString() },
+    }),
   );
-  return Boolean(out.Item);
+  canaryCache.set(tokenHash, { member: true, expiresAt: Date.now() + CANARY_CACHE_TTL_MS });
+}
+
+/** Admin: remove a token from the canary allowlist. */
+export async function removeCanaryToken(tokenHash: string): Promise<void> {
+  await ddb().send(new DeleteCommand({ TableName: CANARY_TABLE, Key: { PK: tokenHash } }));
+  canaryCache.set(tokenHash, { member: false, expiresAt: Date.now() + CANARY_CACHE_TTL_MS });
 }
 
 /**

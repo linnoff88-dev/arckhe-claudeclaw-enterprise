@@ -37,12 +37,20 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
-import { isJarvisEnabled, isJarvisLaunchEnabled } from '../../lib/jarvis/jarvis-flags.js';
+import {
+  isJarvisEnabled,
+  isJarvisLaunchEnabled,
+  addCanaryToken,
+  removeCanaryToken,
+  invalidateCanaryCache,
+} from '../../lib/jarvis/jarvis-flags.js';
 import {
   buildManifestSlice,
   isRouteAllowed,
+  ROLE_RANK,
   type JarvisResource,
 } from '../../lib/jarvis/route-manifest.js';
+import { publishInvalidation } from '../../lib/config/invalidation-publisher.js';
 import { authorizeRead, type QueryParams } from '../../lib/jarvis/authorize-read.js';
 import { redactForModel } from '../../lib/jarvis/safe-egress.js';
 import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
@@ -52,7 +60,7 @@ import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
 import { listAgents } from '../../lib/state/agents-repo.js';
 import { listKnownAgentsAsync, loadAgent } from '../../lib/config/agent-loader.js';
 import { computeAgentHealth, collectAcrossDays } from './handler.js';
-import { getDailyCostUsd, getUsageByDay } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, JARVIS_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
 import {
   isKillSwitchActive,
   ALL_KILL_SWITCHES,
@@ -113,10 +121,17 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
       extractBearerToken(c.req.header('authorization')),
     );
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    c.set('principal', principal);
+    // The canary allowlist admin endpoints are EXEMPT from the fail-closed
+    // isJarvisEnabled gate — an admin must be able to manage the allowlist even
+    // when not themselves allowlisted (chicken-and-egg) — and require admin role.
+    if (c.req.path.includes('/jarvis/canary')) {
+      if (ROLE_RANK[principal.role] < ROLE_RANK.admin) return c.json({ error: 'forbidden' }, 403);
+      return next();
+    }
     if (!(await isJarvisEnabled(principal))) {
       return c.json({ error: 'jarvis_disabled' }, 503);
     }
-    c.set('principal', principal);
     await next();
   });
 
@@ -159,6 +174,45 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     await ensureTokenRow(principal, extractBearerToken(c.req.header('authorization')));
     const ticket = await mintWsTicket(principal);
     return c.json({ ticket });
+  });
+
+  // Admin-gated canary allowlist management (Reference Contracts D). Auth +
+  // admin-role check happen in the middleware above; these are exempt from the
+  // isJarvisEnabled gate so the allowlist can be bootstrapped.
+  router.post('/canary/:tokenHash', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const tokenHash = c.req.param('tokenHash');
+    const body = await c.req.json<{ label?: string }>().catch(() => ({}) as { label?: string });
+    const label = body.label ?? '';
+    await addCanaryToken(tokenHash, label, principal.label);
+    invalidateCanaryCache(tokenHash);
+    void publishInvalidation('canary', tokenHash);
+    void writeAudit({
+      action: 'jarvis_canary_add',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', tokenHash, label },
+    });
+    return c.json({ ok: true });
+  });
+
+  router.delete('/canary/:tokenHash', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const tokenHash = c.req.param('tokenHash');
+    await removeCanaryToken(tokenHash);
+    invalidateCanaryCache(tokenHash);
+    void publishInvalidation('canary', tokenHash);
+    void writeAudit({
+      action: 'jarvis_canary_remove',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', tokenHash },
+    });
+    return c.json({ ok: true });
   });
 
   return router;
@@ -1224,6 +1278,19 @@ export async function handleJarvisConnection(
       if (inc > 0) {
         await settleTurn(ownerId, dayCache, inc).catch(() => {});
         settled += inc;
+        // Reporting row (surface:'jarvis') so voice cost shows in the daily
+        // total; the CAP decision uses the ledger above, not this.
+        void recordUsage({
+          agentId: JARVIS_USAGE_AGENT,
+          chatId: sessionId,
+          surface: 'jarvis',
+          modelId: env.NOVA_SONIC_MODEL,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: inc,
+          latencyMs: 0,
+          audioInputSeconds: HEARTBEAT_INTERVAL_MS / 1000,
+        });
       }
     })();
   }, HEARTBEAT_INTERVAL_MS);

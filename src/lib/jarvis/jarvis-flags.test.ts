@@ -8,7 +8,13 @@ const { send, getCurrentPanicState } = vi.hoisted(() => ({
 vi.mock('../state/ddb.js', () => ({ ddb: () => ({ send }) }));
 vi.mock('../state/panic-state-repo.js', () => ({ getCurrentPanicState }));
 
-import { isJarvisEnabled } from './jarvis-flags.js';
+import {
+  isJarvisEnabled,
+  canaryAllowlistHas,
+  addCanaryToken,
+  removeCanaryToken,
+  invalidateCanaryCache,
+} from './jarvis-flags.js';
 import type { TokenPrincipal } from '../auth/dashboard-auth.js';
 
 const principal: TokenPrincipal = { tokenHash: 'abc', label: 'L', hashPrefix16: 'abc', role: 'admin' };
@@ -47,6 +53,7 @@ describe('isJarvisEnabled — fail-closed admission (H7/H11)', () => {
     send.mockReset();
     getCurrentPanicState.mockReset();
     getCurrentPanicState.mockResolvedValue({ active: false, generation: 0 });
+    invalidateCanaryCache();
     process.env.JARVIS_LAUNCH_ENABLED = 'true';
   });
 
@@ -102,6 +109,7 @@ describe('isJarvisEnabled — fail-closed admission (H7/H11)', () => {
       jarvis_canary_mode: { present: true, active: true },
       canaryAllow: false,
     });
+    invalidateCanaryCache(); // an allowlist change publishes a `canary` invalidation
     expect(await isJarvisEnabled(principal)).toBe(false);
   });
 
@@ -121,5 +129,49 @@ describe('isJarvisEnabled — fail-closed admission (H7/H11)', () => {
       canaryAllow: true,
     });
     expect(await isJarvisEnabled(principal)).toBe(false);
+  });
+});
+
+describe('canary allowlist (Reference Contracts D)', () => {
+  beforeEach(() => {
+    send.mockReset();
+    invalidateCanaryCache();
+  });
+
+  it('caches membership and only reads DDB once until invalidated', async () => {
+    send.mockResolvedValue({ Item: { PK: 'h1', label: 'beta' } });
+    expect(await canaryAllowlistHas('h1')).toBe(true);
+    expect(await canaryAllowlistHas('h1')).toBe(true); // cache hit
+    expect(send).toHaveBeenCalledTimes(1);
+
+    invalidateCanaryCache('h1');
+    await canaryAllowlistHas('h1');
+    expect(send).toHaveBeenCalledTimes(2); // re-read after bust
+  });
+
+  it('a missing item is NOT a member (fail-closed)', async () => {
+    send.mockResolvedValue({ Item: undefined });
+    expect(await canaryAllowlistHas('nope')).toBe(false);
+  });
+
+  it('addCanaryToken writes the row and warms the cache to member=true', async () => {
+    send.mockResolvedValue({});
+    await addCanaryToken('h2', 'pilot', 'admin');
+    const put = send.mock.calls[0][0];
+    expect(put.constructor.name).toBe('PutCommand');
+    expect(put.input.Item).toMatchObject({ PK: 'h2', label: 'pilot', addedBy: 'admin' });
+    // Served from cache without another DDB read.
+    expect(await canaryAllowlistHas('h2')).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('removeCanaryToken deletes the row and warms the cache to member=false', async () => {
+    send.mockResolvedValue({});
+    await removeCanaryToken('h3');
+    const del = send.mock.calls[0][0];
+    expect(del.constructor.name).toBe('DeleteCommand');
+    expect(del.input.Key).toEqual({ PK: 'h3' });
+    expect(await canaryAllowlistHas('h3')).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

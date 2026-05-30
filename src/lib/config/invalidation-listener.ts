@@ -67,6 +67,7 @@ import {
   teardownSessionsForToken,
   type JarvisTeardownReason,
 } from '../voice/session-registry.js';
+import { invalidateCanaryCache } from '../jarvis/jarvis-flags.js';
 
 const REGION = process.env.AWS_REGION ?? 'us-east-1';
 
@@ -190,10 +191,15 @@ function applyInvalidation(kind: InvalidationKind, key?: string): void {
       // Jarvis session immediately — an observer wired only to `kill_switch`
       // would never fire on panic.
       void teardownAllJarvisSessions('panic');
+      invalidateCanaryCache();
       break;
     case 'token_revoked':
       // H4: drop every live voice session for the revoked tokenHash.
       if (key) void teardownSessionsForToken(key, 'token_revoked');
+      break;
+    case 'canary':
+      // The canary allowlist changed — bust the membership cache (Ref. D).
+      invalidateCanaryCache(key);
       break;
     default: {
       // Exhaustiveness guard. An unknown kind is ignored, never thrown.
@@ -210,6 +216,7 @@ const VALID_KINDS: ReadonlySet<string> = new Set<InvalidationKind>([
   'rate_limit',
   'all',
   'token_revoked',
+  'canary',
 ]);
 
 function parseMessage(body: string | undefined): InvalidationMessage | null {
