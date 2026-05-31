@@ -304,6 +304,19 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_JARVIS_LEASES: RESOURCE_NAMES.ddb.jarvisLeases,
         TABLE_JARVIS_LEDGER: RESOURCE_NAMES.ddb.jarvisLedger,
         TABLE_JARVIS_CANARY: RESOURCE_NAMES.ddb.jarvisCanary,
+        // Fail-closed launch gate (H7). Absent here, the var could never reach
+        // the task and Jarvis could not be armed in prod. Default 'false': a
+        // fresh deploy is OFF. Arm the launch by setting JARVIS_LAUNCH_ENABLED=true
+        // in the deploy env and redeploying CCE-Compute; thereafter the
+        // jarvis_disabled kill switch is the runtime on/off (no redeploy).
+        JARVIS_LAUNCH_ENABLED: process.env.JARVIS_LAUNCH_ENABLED ?? 'false',
+        // Operability knobs — defaults mirror src/config/env.ts so the task is
+        // behaviourally identical to today until an operator overrides one.
+        NOVA_SONIC_MODEL: process.env.NOVA_SONIC_MODEL ?? 'amazon.nova-2-sonic-v1:0',
+        JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'Tiffany',
+        JARVIS_MAX_SESSION_SECONDS: process.env.JARVIS_MAX_SESSION_SECONDS ?? '420',
+        JARVIS_MAX_CONCURRENT_SESSIONS: process.env.JARVIS_MAX_CONCURRENT_SESSIONS ?? '5',
+        NOVA_HTTP2_TIMEOUT_MS: process.env.NOVA_HTTP2_TIMEOUT_MS ?? '470000',
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy
         // DDB-polling tick in src/agent/scheduler.ts.
