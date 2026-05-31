@@ -17,7 +17,15 @@ vi.mock('../usage/token-tracker.js', () => ({ recordUsage, JARVIS_USAGE_AGENT: '
 
 import { VoiceLedger } from './voice-ledger.js';
 
-function build(opts: { estimate?: number; now?: () => number; today?: () => string; onSpendCap?: () => void } = {}) {
+function build(
+  opts: {
+    estimate?: number;
+    now?: () => number;
+    today?: () => string;
+    initialDay?: string;
+    onSpendCap?: () => void;
+  } = {},
+) {
   const onSpendCap = opts.onSpendCap ?? vi.fn();
   const ledger = new VoiceLedger({
     ownerId: 'o1',
@@ -27,6 +35,7 @@ function build(opts: { estimate?: number; now?: () => number; today?: () => stri
     slotIndex: 0,
     cap: 100,
     estimate: opts.estimate ?? 1,
+    initialDay: opts.initialDay ?? 'd1',
     startedAt: 1000,
     usdPerSecond: 0.0001, // tiny floor so the metered cost dominates the math
     leaseTtlSeconds: 60,
@@ -109,15 +118,49 @@ describe('VoiceLedger', () => {
     expect(ledger.settledUsd).toBeCloseTo(0.5, 6);
   });
 
-  it('on a failed final settle, refunds ONLY the unconsumed reservation (no under-charge)', async () => {
+  it('on a failed final settle, leaves the RES row for the reaper (does NOT release/orphan it)', async () => {
     const { ledger } = build({ estimate: 1 });
     ledger.addUsageCost(0.6); // consumed 0.6 of the 1.0 reservation
     settleTurn.mockImplementation(() => Promise.reject(new Error('ddb'))); // final settle fails
     await ledger.finalize();
     expect(ledger.settledUsd).toBe(0); // nothing confirmed-settled
-    // rem refunded = estimate - consumed = 0.4, NOT estimate - settled = 1.0.
-    const rem = (releaseSession.mock.calls[0][0] as { rem: number }).rem;
-    expect(rem).toBeCloseTo(0.4, 6);
+    // Deleting RES while spend is unsettled would orphan it from the reaper, so
+    // releaseSession must NOT be called — the row is left for GSI reaping.
+    expect(releaseSession).not.toHaveBeenCalled();
+  });
+
+  it('finalize charges final overflow via topUp (final usage above the reservation)', async () => {
+    const { ledger } = build({ estimate: 1 });
+    ledger.addUsageCost(2); // final metered cost overflows the reservation
+    await ledger.finalize();
+    expect(topUp).toHaveBeenCalledWith('o1', 'd1', expect.closeTo(1, 6));
+    expect(ledger.settledUsd).toBeCloseTo(2, 6); // the overflow is charged, not dropped
+    expect(releaseSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles the OLD day before rolling over (no pre-midnight tail lost)', async () => {
+    let day = 'd1';
+    const { ledger } = build({ estimate: 1, today: () => day });
+    ledger.addUsageCost(0.4); // accrued on d1, never ticked before midnight
+    day = 'd2';
+    await ledger.tick();
+    // d1 was settled (0.4) BEFORE the carry-over, so rollover moves only 0.6.
+    expect(settleTurn).toHaveBeenCalledWith('o1', 'd1', expect.closeTo(0.4, 6));
+    const roll = rolloverReservation.mock.calls[0][0] as { rem: number; yesterday: string };
+    expect(roll.rem).toBeCloseTo(0.6, 6);
+    expect(settleTurn.mock.invocationCallOrder[0]).toBeLessThan(rolloverReservation.mock.invocationCallOrder[0]);
+  });
+
+  it('binds to the ADMITTED day, not the construction-time day', async () => {
+    // Admitted on d1, but the clock already reads d2 when the ledger is built.
+    const { ledger } = build({ initialDay: 'd1', today: () => 'd2' });
+    await ledger.tick();
+    // Because it bound to d1, the first tick rolls d1 → d2 (it would no-op if it
+    // had wrongly bound to d2).
+    const roll = rolloverReservation.mock.calls[0][0] as { yesterday: string; utcDate: string };
+    expect(roll.yesterday).toBe('d1');
+    expect(roll.utcDate).toBe('d2');
+    expect(ledger.currentDay).toBe('d2');
   });
 
   it('finalize is idempotent — releases once', async () => {

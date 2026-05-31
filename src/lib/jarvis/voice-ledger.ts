@@ -32,6 +32,12 @@ export interface VoiceLedgerParams {
   cap: number;
   /** Initial reservation (USD), the wall-clock upper bound from admission. */
   estimate: number;
+  /**
+   * The UTC date the reservation was ADMITTED on (not recomputed), so the ledger
+   * settles/releases against the same day's aggregate even if construction
+   * straddles midnight (Codex review).
+   */
+  initialDay: string;
   /** Wall-clock start of the session (ms epoch). */
   startedAt: number;
   usdPerSecond: number;
@@ -59,7 +65,8 @@ export class VoiceLedger {
     this.estimate = p.estimate;
     this.now = p.now ?? (() => Date.now());
     this.today = p.today ?? utcDate;
-    this.dayCache = this.today();
+    // Bind to the ADMITTED day, not the construction-time day.
+    this.dayCache = p.initialDay;
     this.resetAt = p.startedAt;
   }
 
@@ -90,26 +97,32 @@ export class VoiceLedger {
         this.p.onSpendCap();
         return;
       }
-      if ((await this.settleStep()) === 'cap') this.p.onSpendCap();
+      if ((await this.settleToward()).capped) this.p.onSpendCap();
     });
   }
 
   /**
-   * Final op: settle the last interval, then release ONLY the genuinely
-   * unconsumed reservation. If the final settle is unconfirmed, the
-   * consumed-but-unsettled portion stays RESERVED (the reaper reclaims it)
-   * instead of being refunded, so a transient failure never under-charges.
-   * Idempotent.
+   * Final op: settle the last interval THROUGH the shared top-up path (so final
+   * metered cost above the reservation is still charged when the day has
+   * headroom), then release ONLY when that settle is CONFIRMED. On an unconfirmed
+   * final settle the RES row is left intact so the GSI reaper reclaims the whole
+   * reservation later — deleting it here would orphan the consumed-but-unsettled
+   * headroom and permanently leak cap (Codex review). Idempotent.
    */
   finalize(): Promise<void> {
     return this.enqueue(async () => {
       if (this.released) return;
       this.released = true;
       await this.rolloverIfNeeded().catch(() => false);
-      const consumed = Math.min(this.estimate, this.desiredTarget());
-      const inc = consumed - this.settled;
-      if (inc > 1e-9) await this.applySettle(inc);
-      const rem = Math.max(0, this.estimate - Math.max(this.settled, consumed));
+      const { confirmed } = await this.settleToward();
+      if (!confirmed) {
+        logger.warn(
+          { ownerId: this.p.ownerId },
+          'jarvis finalize: final settle unconfirmed — leaving reservation for the reaper',
+        );
+        return;
+      }
+      const rem = Math.max(0, this.estimate - this.settled);
       await releaseSession({
         ownerId: this.p.ownerId,
         slotIndex: this.p.slotIndex,
@@ -137,11 +150,12 @@ export class VoiceLedger {
     );
   }
 
-  private async applySettle(inc: number): Promise<void> {
+  /** Settle reserved→spent. Returns whether the ledger write was CONFIRMED. */
+  private async applySettle(inc: number): Promise<boolean> {
     const ok = await settleTurn(this.p.ownerId, this.dayCache, inc)
       .then(() => true)
       .catch(() => false);
-    if (!ok) return;
+    if (!ok) return false;
     this.settled += inc;
     void recordUsage({
       agentId: JARVIS_USAGE_AGENT,
@@ -153,11 +167,15 @@ export class VoiceLedger {
       costUsd: inc,
       latencyMs: 0,
     });
+    return true;
   }
 
   private async rolloverIfNeeded(): Promise<boolean> {
     const today = this.today();
     if (today === this.dayCache) return true;
+    // Settle the OLD day's accrued tail (floor + tokens since the last tick)
+    // BEFORE moving the carry-over, else it is erased on reset (Codex review).
+    await this.settleToward();
     const rem = Math.max(0, this.estimate - this.settled);
     await ensureDay(today, this.p.cap).catch(() => {});
     const rolled = await rolloverReservation({
@@ -179,9 +197,14 @@ export class VoiceLedger {
     return true;
   }
 
-  private async settleStep(): Promise<'ok' | 'cap'> {
+  /**
+   * Settle up to the desired target, growing the reservation via topUp on
+   * overflow. `capped` = genuinely no headroom (caller closes spend_cap);
+   * `confirmed` = the settle write (if one was needed) succeeded.
+   */
+  private async settleToward(): Promise<{ capped: boolean; confirmed: boolean }> {
     let target = this.desiredTarget();
-    let capHit = false;
+    let capped = false;
     if (target > this.estimate + 1e-9) {
       let grew: boolean;
       try {
@@ -194,13 +217,13 @@ export class VoiceLedger {
       }
       if (grew) this.estimate = Math.max(this.estimate, target);
       else {
-        capHit = true;
+        capped = true;
         target = this.estimate;
       }
     }
     const inc = Math.min(this.estimate, target) - this.settled;
-    if (inc > 1e-9) await this.applySettle(inc);
-    return capHit ? 'cap' : 'ok';
+    if (inc <= 1e-9) return { capped, confirmed: true };
+    return { capped, confirmed: await this.applySettle(inc) };
   }
 }
 

@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   isExpired: vi.fn(() => false),
   isJarvisEnabled: vi.fn(async () => true),
   isKillSwitchActive: vi.fn(async (_n?: string) => ({ active: false })),
+  readSwitchFailClosed: vi.fn(async (_n?: string) => ({ present: true, active: false })),
   getCurrentPanicState: vi.fn(async () => ({ active: false, generation: 0 })),
   checkAndConsume: vi.fn(async () => ({ allowed: true, remaining: 4, resetAt: 0 })),
   getEffectiveCostCap: vi.fn(async () => 50),
@@ -32,7 +33,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock('../../lib/jarvis/ws-ticket.js', async (o) => ({ ...(await o<object>()), consumeWsTicket: m.consumeWsTicket }));
 vi.mock('../../lib/state/tokens-repo.js', async (o) => ({ ...(await o<object>()), lookupToken: m.lookupToken, isExpired: m.isExpired }));
-vi.mock('../../lib/jarvis/jarvis-flags.js', async (o) => ({ ...(await o<object>()), isJarvisEnabled: m.isJarvisEnabled }));
+vi.mock('../../lib/jarvis/jarvis-flags.js', async (o) => ({ ...(await o<object>()), isJarvisEnabled: m.isJarvisEnabled, readSwitchFailClosed: m.readSwitchFailClosed }));
 vi.mock('../../lib/state/kill-switches-repo.js', async (o) => ({ ...(await o<object>()), isKillSwitchActive: m.isKillSwitchActive }));
 vi.mock('../../lib/state/panic-state-repo.js', async (o) => ({ ...(await o<object>()), getCurrentPanicState: m.getCurrentPanicState }));
 vi.mock('../../lib/state/rate-limits-repo.js', async (o) => ({ ...(await o<object>()), checkAndConsume: m.checkAndConsume }));
@@ -99,6 +100,7 @@ describe('jarvis WS handshake — close codes', () => {
     m.isExpired.mockReturnValue(false);
     m.isJarvisEnabled.mockResolvedValue(true);
     m.isKillSwitchActive.mockResolvedValue({ active: false });
+    m.readSwitchFailClosed.mockResolvedValue({ present: true, active: false });
     m.getCurrentPanicState.mockResolvedValue({ active: false, generation: 0 });
     m.checkAndConsume.mockResolvedValue({ allowed: true, remaining: 4, resetAt: 0 });
     m.getEffectiveCostCap.mockResolvedValue(50);
@@ -136,7 +138,8 @@ describe('jarvis WS handshake — close codes', () => {
   });
 
   it('4012 — jarvis_voice_disabled active → client uses text path (H8)', async () => {
-    m.isKillSwitchActive.mockImplementation(async (n?: string) => ({ active: n === 'jarvis_voice_disabled' }));
+    // Admission now reads the voice gate fail-closed via readSwitchFailClosed.
+    m.readSwitchFailClosed.mockImplementation(async (n?: string) => ({ present: true, active: n === 'jarvis_voice_disabled' }));
     expect((await run())._closes[0].code).toBe(4012);
   });
 

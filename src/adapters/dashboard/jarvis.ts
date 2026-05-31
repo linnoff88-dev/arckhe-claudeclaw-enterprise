@@ -141,10 +141,12 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
   router.get('/manifest', async (c) => {
     const principal = c.get('principal') as TokenPrincipal;
     const slice = buildManifestSlice(principal.role);
-    // Display flag only. Fail-closed on a read error (treat as voice off).
-    let voiceDisabled = false;
+    // Fail-CLOSED: a read error means voice off (the generic isKillSwitchActive
+    // swallows errors → active:false, so use readSwitchFailClosed — Codex review).
+    let voiceDisabled = true;
     try {
-      voiceDisabled = (await isKillSwitchActive('jarvis_voice_disabled')).active;
+      const sw = await readSwitchFailClosed('jarvis_voice_disabled');
+      voiceDisabled = sw.present && sw.active;
     } catch {
       voiceDisabled = true;
     }
@@ -1067,7 +1069,16 @@ export async function handleJarvisConnection(
     reject(ws, JARVIS_CLOSE.MID_SESSION_KILL, 'read disabled');
     return;
   }
-  if ((await isKillSwitchActive('jarvis_voice_disabled')).active) {
+  // Fail-CLOSED voice gate: an unconfirmable switch state refuses voice (the
+  // generic reader fails open, so use readSwitchFailClosed — Codex review).
+  let voiceOff = true;
+  try {
+    const sw = await readSwitchFailClosed('jarvis_voice_disabled');
+    voiceOff = sw.present && sw.active;
+  } catch {
+    voiceOff = true;
+  }
+  if (voiceOff) {
     // Voice off → close 4012; the client redirects to the Phase-0 text path.
     releasePending();
     reject(ws, JARVIS_CLOSE.VOICE_DISABLED, 'voice disabled');
@@ -1228,6 +1239,7 @@ export async function handleJarvisConnection(
     slotIndex,
     cap,
     estimate,
+    initialDay: dayCache, // the UTC date the reservation was ADMITTED on
     startedAt,
     usdPerSecond: USD_PER_SECOND,
     leaseTtlSeconds: LEASE_TTL_SECONDS,
