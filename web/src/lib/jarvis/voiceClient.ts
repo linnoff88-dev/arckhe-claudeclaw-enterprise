@@ -37,6 +37,15 @@ export class VoiceClient {
   private closing = false;
   private listening = false;
   private bargingIn = false;
+  // Cancellation generation: bumped by disconnect() so any in-flight connect()
+  // or startListening() that resolves afterwards bails instead of opening a
+  // socket or the mic after the user left the widget (Codex review).
+  private gen = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  // Whether the user currently wants the mic live — set on connect, cleared on
+  // stop/release/disconnect. Gates the auto-start on session_ready so a
+  // push-to-talk release before the socket is ready never opens the mic.
+  private listenIntent = false;
 
   async connect(): Promise<void> {
     // Guard against double-connect (e.g. rapid PTT taps): a live/connecting
@@ -44,6 +53,8 @@ export class VoiceClient {
     // reconnect the server rejects with 4000.
     if (this.ws && this.ws.readyState !== WebSocket.CLOSED) return;
     this.closing = false;
+    this.listenIntent = true;
+    const g = this.gen;
     setState('connecting');
     this.glow.setState('connecting');
     let ticket: string;
@@ -52,6 +63,7 @@ export class VoiceClient {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
       });
+      if (g !== this.gen) return; // disconnected while the ticket was in flight
       if (res.status === 503) {
         jarvisVoiceEnabled.value = false;
         setState('disabled');
@@ -60,10 +72,13 @@ export class VoiceClient {
       if (!res.ok) throw new Error(`ticket ${res.status}`);
       ticket = ((await res.json()) as { ticket: string }).ticket;
     } catch {
+      if (g !== this.gen) return;
       setState('error');
       jarvisCaption.value = 'Could not start a voice session.';
       return;
     }
+    // Re-check after the awaits: never open the socket if disconnect() ran.
+    if (g !== this.gen) return;
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${location.host}/api/jarvis/voice`;
@@ -78,6 +93,11 @@ export class VoiceClient {
   }
 
   disconnect(): void {
+    this.gen++; // cancel any in-flight connect()/startListening()
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.closing = true;
     this.stopListening();
     this.glow.dispose();
@@ -99,8 +119,10 @@ export class VoiceClient {
       jarvisMicPermission.value = 'unavailable';
       return;
     }
+    const g = this.gen;
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
     } catch {
@@ -108,13 +130,25 @@ export class VoiceClient {
       return;
     }
     jarvisMicPermission.value = 'granted';
+    // The permission prompt can resolve long after the user released push-to-talk
+    // or disconnected — never open the mic in that case; stop the late stream.
+    if (g !== this.gen || !this.listenIntent || this.closing) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.stream = stream;
     await this.initAudio();
+    if (g !== this.gen || !this.listenIntent || this.closing) {
+      this.stopListening();
+      return;
+    }
     this.listening = true;
     setState('listening');
     this.glow.setState('listening');
   }
 
   stopListening(): void {
+    this.listenIntent = false;
     this.listening = false;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
@@ -201,7 +235,9 @@ export class VoiceClient {
       case 'session_ready':
         this.reconnectAttempts = 0;
         this.bargingIn = false;
-        void this.startListening();
+        // Only open the mic if the user still wants it (push-to-talk may already
+        // have been released before the socket became ready).
+        if (this.listenIntent) void this.startListening();
         break;
       case 'audio_out':
         if (this.bargingIn) break; // discard until barge_in_ack
@@ -264,12 +300,18 @@ export class VoiceClient {
       setState('disabled');
       return;
     }
-    // Transient: exponential backoff reconnect, max 3.
+    // Transient: exponential backoff reconnect, max 3. The timer is stored so
+    // disconnect() can cancel it, and the generation is captured so a queued
+    // reconnect never resurrects a client the user already dismissed.
     if (this.reconnectAttempts < 3) {
       const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 10000);
       this.reconnectAttempts += 1;
       setState('connecting');
-      setTimeout(() => void this.connect(), delay);
+      const g = this.gen;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        if (g === this.gen && !this.closing) void this.connect();
+      }, delay);
     } else {
       setState('error');
       jarvisCaption.value = 'Voice connection lost.';

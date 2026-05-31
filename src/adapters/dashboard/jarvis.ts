@@ -92,7 +92,7 @@ import {
   type JarvisTeardownReason,
 } from '../../lib/voice/session-registry.js';
 import { JARVIS_CLOSE, BROWSER_SIDE_TOOLS } from '../../lib/jarvis/ws-schema.js';
-import { utcDate, settleTurn, rolloverReservation } from '../../lib/jarvis/spend-ledger.js';
+import { utcDate, settleTurn, rolloverReservation, topUp, ensureDay } from '../../lib/jarvis/spend-ledger.js';
 import {
   createNovaSonicSession,
   type NovaSonicSession,
@@ -263,42 +263,42 @@ async function runTextTurn(
       return;
     }
 
-    // Defence-in-depth: the text turn calls Bedrock directly (up to MAX_TOOL_TURNS
-    // model calls), so it must enforce the same global stops the agent loop does.
-    // Without these an authenticated user can burn model spend past the global
-    // kill switch and the daily cost cap, unmetered and unlimited (Codex review).
-    const killed = await isKillSwitchActive('bedrock_global');
-    if (killed.active) {
-      endResult = 'error';
-      void writeAudit({
-        action: 'kill_switch_blocked',
-        surface: 'dashboard',
-        userId: principal.hashPrefix16,
-        operatorLabel: principal.label,
-        result: 'blocked',
-        detail: { origin: 'jarvis', sessionId, switch: 'bedrock_global', reason: killed.reason },
-      });
-      await stream.writeSSE({ event: 'error', data: 'bedrock_disabled' });
-      return;
-    }
-    const costCap = await isKillSwitchActive('cost_cap_per_day');
-    if (costCap.active) {
-      const capUsd = await getEffectiveCostCap();
-      const spendUsd = await getDailyCostUsd();
-      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
-        endResult = 'error';
+    // Defence-in-depth: the text turn calls Bedrock directly, so it must enforce
+    // the same global stops the agent loop does. Re-checked before EVERY model
+    // call below — the loop can invoke Bedrock up to MAX_TOOL_TURNS times, so a
+    // kill-switch flip or cap crossing mid-loop must stop the NEXT call, not only
+    // the first (Codex review). Returns the SSE error code to emit, or null.
+    const modelStop = async (): Promise<string | null> => {
+      const k = await isKillSwitchActive('bedrock_global');
+      if (k.active) {
         void writeAudit({
           action: 'kill_switch_blocked',
           surface: 'dashboard',
           userId: principal.hashPrefix16,
           operatorLabel: principal.label,
           result: 'blocked',
-          detail: { origin: 'jarvis', sessionId, switch: 'cost_cap_per_day', spendUsd, capUsd },
+          detail: { origin: 'jarvis', sessionId, switch: 'bedrock_global', reason: k.reason },
         });
-        await stream.writeSSE({ event: 'error', data: 'cost_cap' });
-        return;
+        return 'bedrock_disabled';
       }
-    }
+      const cap = await isKillSwitchActive('cost_cap_per_day');
+      if (cap.active) {
+        const capUsd = await getEffectiveCostCap();
+        const spendUsd = await getDailyCostUsd();
+        if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+          void writeAudit({
+            action: 'kill_switch_blocked',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: 'blocked',
+            detail: { origin: 'jarvis', sessionId, switch: 'cost_cap_per_day', spendUsd, capUsd },
+          });
+          return 'cost_cap';
+        }
+      }
+      return null;
+    };
     // Per-user request limiter. Opt-in: an unconfigured `jarvis_text` scope is
     // unlimited, matching the platform's explicit-only rate-limit policy.
     const rl = await checkAndConsume(`user#${principal.tokenHash}`, 'jarvis_text').catch(() => ({
@@ -316,6 +316,12 @@ async function runTextTurn(
     const messages: Message[] = [{ role: 'user', content: [{ text: userText }] }];
 
     for (let i = 0; i < MAX_TOOL_TURNS; i++) {
+      const stop = await modelStop();
+      if (stop) {
+        endResult = 'error';
+        await stream.writeSSE({ event: 'error', data: stop });
+        break;
+      }
       let out;
       try {
         out = await bedrockClient().send(
@@ -334,13 +340,13 @@ async function runTextTurn(
         break;
       }
 
-      // Meter every model call so Jarvis text spend feeds getDailyCostUsd (and
-      // therefore the cost cap checked above on the next turn). Rolls up under
-      // AGENT#jarvis alongside voice.
+      // Meter every model call so Jarvis text spend feeds getDailyCostUsd — and
+      // therefore the per-call cost cap in modelStop(). Awaited so the next
+      // iteration's check observes this call's spend. Rolls up under AGENT#jarvis.
       const usage = out.usage;
       const inTok = usage?.inputTokens ?? 0;
       const outTok = usage?.outputTokens ?? 0;
-      void recordUsage({
+      await recordUsage({
         agentId: JARVIS_USAGE_AGENT,
         chatId: sessionId,
         surface: 'jarvis',
@@ -349,7 +355,7 @@ async function runTextTurn(
         outputTokens: outTok,
         costUsd: turnCost(modelId, inTok, outTok),
         latencyMs: 0,
-      });
+      }).catch(() => {});
 
       const assistantContent = out.output?.message?.content ?? [];
       const assistantText = assistantContent
@@ -1090,6 +1096,11 @@ export async function handleJarvisConnection(
   let usageCostCum = 0;
   let usageBase = 0;
   let resetAt = startedAt;
+  // Manual barge-in suppression (Codex review): a click-to-interrupt cannot tell
+  // Nova to stop, so the relay must drop the interrupted response's remaining
+  // audio_out itself until the next user turn — otherwise the response resumes
+  // right after the ack.
+  let suppressAudioOut = false;
   let tornDown = false;
   let turnCount = 0;
   let queryCount = 0;
@@ -1110,12 +1121,35 @@ export async function handleJarvisConnection(
   // would DOUBLE-settle on interleave. Chaining makes every settle observe the
   // latest `settled`; the target is a thunk recomputed inside the critical
   // section so it is never stale.
+  const closeSpendCap = (): void => {
+    if (tornDown) return;
+    send(ws, { type: 'error', code: 'spend_cap', message: 'daily cap reached' });
+    try {
+      if (ws.readyState === WebSocket.OPEN) ws.close(JARVIS_CLOSE.SPEND_CAP, 'spend cap');
+    } catch {
+      /* already closing */
+    }
+  };
+
   let settleChain: Promise<void> = Promise.resolve();
   const settleTo = (target: number | (() => number)): Promise<void> => {
     settleChain = settleChain
       .then(async () => {
-        const targetUsd = typeof target === 'function' ? target() : target;
-        const want = Math.min(estimate, Math.max(0, targetUsd));
+        let targetUsd = Math.max(0, typeof target === 'function' ? target() : target);
+        // Real usage can exceed the wall-clock reservation (output-heavy turns).
+        // Grow the reservation via topUp so the excess is charged, not silently
+        // dropped past the cap (Codex review). No headroom → settle to the cap
+        // and close spend_cap.
+        if (targetUsd > estimate + 1e-9) {
+          const grew = await topUp(ownerId, dayCache, targetUsd - estimate).catch(() => false);
+          if (grew) {
+            estimate = targetUsd;
+          } else {
+            targetUsd = estimate;
+            closeSpendCap();
+          }
+        }
+        const want = Math.min(estimate, targetUsd);
         const inc = want - settled;
         if (inc <= 1e-9) return;
         const ok = await settleTurn(ownerId, dayCache, inc)
@@ -1204,8 +1238,17 @@ export async function handleJarvisConnection(
     teardown: (reason) => teardown(reason),
   };
   registerSession(handle);
-  ws.on('close', () => void teardown('closed'));
-  ws.on('error', () => void teardown('closed'));
+  // Mark the handle aborted on close so every post-admission checkpoint (and the
+  // H15 pre-open guard) observes the cancellation, not just a registry-driven
+  // teardown. teardown itself does the cleanup.
+  ws.on('close', () => {
+    handle.aborted = true;
+    void teardown('closed');
+  });
+  ws.on('error', () => {
+    handle.aborted = true;
+    void teardown('closed');
+  });
 
   // 7. The single all-or-nothing four-operation admission: reserve daily spend
   //    + take the global slot + take the per-token lease, owner-fenced.
@@ -1240,9 +1283,25 @@ export async function handleJarvisConnection(
   }
   slotIndex = admit.slotIndex;
 
-  // 8. Final guarded recheck immediately before opening (H15): if aborted, or
-  //    any gate flipped during admission, release owner-conditioned and bail.
-  if (handle.aborted || !(await isStillAdmissible(principal))) {
+  // The socket may have closed DURING admission: teardown then ran with slotIndex
+  // still -1 and could not release what admitSession just acquired, and teardown
+  // is now tornDown-guarded so it cannot release retroactively. Release the
+  // orphaned lease/slot/reservation directly here (Codex review).
+  if (tornDown) {
+    await releaseSession({
+      ownerId,
+      slotIndex,
+      tokenHash: principal.tokenHash,
+      utcDate: dayCache,
+      rem: estimate - settled,
+    }).catch((err) => logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'post-admit release failed'));
+    return;
+  }
+
+  // 8. Final guarded recheck immediately before opening (H15): if aborted, the
+  //    socket is no longer open, or any gate flipped during admission, release
+  //    owner-conditioned and bail.
+  if (handle.aborted || ws.readyState !== WebSocket.OPEN || !(await isStillAdmissible(principal))) {
     await teardown('jarvis_disabled');
     return;
   }
@@ -1332,7 +1391,11 @@ export async function handleJarvisConnection(
   };
 
   const callbacks: NovaSonicCallbacks = {
-    onAudioOut: (b64) => send(ws, { type: 'audio_out', b64 }),
+    onAudioOut: (b64) => {
+      // Drop the tail of an interrupted response after a manual barge-in.
+      if (suppressAudioOut) return;
+      send(ws, { type: 'audio_out', b64 });
+    },
     onTextTranscript: (text, role) => {
       // completionEnd marker (empty ASSISTANT text) → speaking_stop.
       if (role === 'ASSISTANT' && !text) {
@@ -1341,6 +1404,8 @@ export async function handleJarvisConnection(
       }
       if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
       if (role === 'USER') {
+        // A new user turn — the next assistant audio is fresh, stop suppressing.
+        suppressAudioOut = false;
         turnCount += 1;
         // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
         void (async () => {
@@ -1361,7 +1426,12 @@ export async function handleJarvisConnection(
         })();
       }
     },
-    onBargeIn: () => send(ws, { type: 'barge_in_ack' }),
+    onBargeIn: () => {
+      // Nova detected real speech and interrupted itself, so its old output has
+      // already stopped — resume forwarding and ack.
+      suppressAudioOut = false;
+      send(ws, { type: 'barge_in_ack' });
+    },
     onUsage: (u: NovaSonicUsage): void => {
       // usageEvents are cumulative; keep the running max so out-of-order or
       // repeated events never lower the metered cost. Settle the new real cost
@@ -1387,8 +1457,8 @@ export async function handleJarvisConnection(
 
   // 10. Atomic Nova attach under the aborted guard (H15): if a teardown raced
   //     the attach, the post-attach recheck stops the freshly-opened stream.
-  if (handle.aborted) {
-    await teardown('jarvis_disabled');
+  if (handle.aborted || tornDown || ws.readyState !== WebSocket.OPEN) {
+    if (!tornDown) await teardown('jarvis_disabled');
     return;
   }
   const slice = buildManifestSlice(principal.role);
@@ -1407,8 +1477,15 @@ export async function handleJarvisConnection(
     },
     callbacks,
   );
-  if (handle.aborted) {
-    await teardown('jarvis_disabled');
+  if (handle.aborted || tornDown || ws.readyState !== WebSocket.OPEN) {
+    // A teardown raced the attach and could not stop this just-opened stream
+    // (it ran tornDown-guarded). Stop it directly so it is not billed to TTL.
+    try {
+      await novaSession?.stop();
+    } catch {
+      /* already closing */
+    }
+    if (!tornDown) await teardown('jarvis_disabled');
     return;
   }
 
@@ -1434,6 +1511,11 @@ export async function handleJarvisConnection(
       const today = utcDate();
       if (today !== dayCache) {
         const rem = Math.max(0, estimate - settled);
+        // Seed today's ledger row before moving the carry-over onto it — day rows
+        // are otherwise only seeded at new-session admission, so a session that
+        // crosses UTC midnight with no other session active would hit a missing
+        // row and false-positive the spend cap (Codex review).
+        await ensureDay(today, cap).catch(() => {});
         const rolled = await rolloverReservation({
           ownerId,
           estimate: rem,
@@ -1471,6 +1553,18 @@ export async function handleJarvisConnection(
         await teardown('lost_lease');
         return;
       }
+      // Correctness fallback for the emergency gates (Codex review): the SNS/SQS
+      // teardown fanout is best-effort, so re-check the kill switches on EVERY
+      // heartbeat (fires even on a silent/idle session the per-turn H13 recheck
+      // never reaches) and tear down on denial. jarvis_voice_disabled drops audio.
+      if (!tornDown && (await isKillSwitchActive('jarvis_voice_disabled')).active) {
+        await teardown('jarvis_voice_disabled');
+        return;
+      }
+      if (!tornDown && !(await isStillAdmissible(principal))) {
+        await teardown('jarvis_disabled');
+        return;
+      }
       // Settle the metered/elapsed cost accrued for this interval — per-token when
       // usageEvents arrived, the wall-clock floor otherwise.
       await settleTo(dayPortionTarget);
@@ -1494,6 +1588,10 @@ export async function handleJarvisConnection(
         if (msg.b64) novaSession?.pushAudio(msg.b64);
         break;
       case 'barge_in':
+        // Suppress the interrupted response's remaining audio BEFORE acking, so
+        // no old frame is forwarded once the client resumes accepting (Codex
+        // review). Cleared on the next user turn.
+        suppressAudioOut = true;
         send(ws, { type: 'barge_in_ack' });
         break;
       case 'tool_result': {

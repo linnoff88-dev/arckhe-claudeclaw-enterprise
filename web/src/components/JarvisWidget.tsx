@@ -77,7 +77,13 @@ export function JarvisWidget(): preact.JSX.Element | null {
   const voiceOff = jarvisVoiceEnabled.value === false;
 
   return (
-    <div data-testid="jarvis-widget" class="fixed bottom-5 left-5 z-[60] flex flex-col items-start gap-3">
+    <div
+      data-testid="jarvis-widget"
+      // Sits in the content area, clear of the fixed left sidebar (which it used
+      // to overlap and block) and the bottom-right toasts. On mobile the desktop
+      // sidebar is hidden, so bottom-left is fine.
+      class="fixed bottom-5 left-5 lg:left-[calc(var(--sidebar-width)_+_1.5rem)] z-[60] flex flex-col items-start gap-3 pointer-events-none [&_button]:pointer-events-auto"
+    >
       {caption && (
         <div data-testid="caption" class="jarvis-caption max-w-xs text-body-sm" role="status" aria-live="polite">
           <span class="font-mono text-[11px] uppercase tracking-wide opacity-70">{state === 'listening' ? 'YOU' : 'JARVIS'}</span>

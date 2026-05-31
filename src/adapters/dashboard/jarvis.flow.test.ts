@@ -111,6 +111,32 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     expect(actions).toContain('kill_switch_blocked');
   });
 
+  it('stops mid-loop when bedrock_global flips active between tool turns', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    // bedrock_global: inactive on the first per-call check, active on the second.
+    let bedrockChecks = 0;
+    isKillSwitchActive.mockImplementation(async (name: string) => {
+      if (name === 'bedrock_global') {
+        bedrockChecks += 1;
+        return { active: bedrockChecks >= 2 };
+      }
+      return { active: false };
+    });
+    // Turn 1 asks for a tool (so the loop would continue to a 2nd model call).
+    send.mockResolvedValueOnce({
+      output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }] } },
+      stopReason: 'tool_use',
+    });
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'go to agents' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    // Exactly one model call happened; the 2nd was stopped by the flip.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sse).toContain('bedrock_disabled');
+  });
+
   it('blocks with 503 when jarvis_disabled (fail-closed gate)', async () => {
     isJarvisEnabled.mockResolvedValue(false);
     const router = buildJarvisRouter();
