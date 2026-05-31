@@ -31,7 +31,7 @@ import { ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { logger } from '../../observability/logger.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { bedrockClient } from '../../lib/bedrock/client.js';
-import { pickDefaultModel } from '../../lib/bedrock/models.js';
+import { pickDefaultModel, turnCost, novaSonicTurnCost } from '../../lib/bedrock/models.js';
 import {
   authenticateDashboardToken,
   extractBearerToken,
@@ -97,6 +97,7 @@ import {
   createNovaSonicSession,
   type NovaSonicSession,
   type NovaSonicCallbacks,
+  type NovaSonicUsage,
 } from '../../lib/voice/nova-sonic.js';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
@@ -262,6 +263,53 @@ async function runTextTurn(
       return;
     }
 
+    // Defence-in-depth: the text turn calls Bedrock directly (up to MAX_TOOL_TURNS
+    // model calls), so it must enforce the same global stops the agent loop does.
+    // Without these an authenticated user can burn model spend past the global
+    // kill switch and the daily cost cap, unmetered and unlimited (Codex review).
+    const killed = await isKillSwitchActive('bedrock_global');
+    if (killed.active) {
+      endResult = 'error';
+      void writeAudit({
+        action: 'kill_switch_blocked',
+        surface: 'dashboard',
+        userId: principal.hashPrefix16,
+        operatorLabel: principal.label,
+        result: 'blocked',
+        detail: { origin: 'jarvis', sessionId, switch: 'bedrock_global', reason: killed.reason },
+      });
+      await stream.writeSSE({ event: 'error', data: 'bedrock_disabled' });
+      return;
+    }
+    const costCap = await isKillSwitchActive('cost_cap_per_day');
+    if (costCap.active) {
+      const capUsd = await getEffectiveCostCap();
+      const spendUsd = await getDailyCostUsd();
+      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+        endResult = 'error';
+        void writeAudit({
+          action: 'kill_switch_blocked',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: 'blocked',
+          detail: { origin: 'jarvis', sessionId, switch: 'cost_cap_per_day', spendUsd, capUsd },
+        });
+        await stream.writeSSE({ event: 'error', data: 'cost_cap' });
+        return;
+      }
+    }
+    // Per-user request limiter. Opt-in: an unconfigured `jarvis_text` scope is
+    // unlimited, matching the platform's explicit-only rate-limit policy.
+    const rl = await checkAndConsume(`user#${principal.tokenHash}`, 'jarvis_text').catch(() => ({
+      allowed: true,
+    }));
+    if (!rl.allowed) {
+      endResult = 'error';
+      await stream.writeSSE({ event: 'error', data: 'rate_limited' });
+      return;
+    }
+
     const slice = buildManifestSlice(principal.role);
     const tools = buildJarvisTools(slice);
     const system = [{ text: buildSystemPrompt(principal, slice) }];
@@ -285,6 +333,23 @@ async function runTextTurn(
         await stream.writeSSE({ event: 'error', data: 'model_error' });
         break;
       }
+
+      // Meter every model call so Jarvis text spend feeds getDailyCostUsd (and
+      // therefore the cost cap checked above on the next turn). Rolls up under
+      // AGENT#jarvis alongside voice.
+      const usage = out.usage;
+      const inTok = usage?.inputTokens ?? 0;
+      const outTok = usage?.outputTokens ?? 0;
+      void recordUsage({
+        agentId: JARVIS_USAGE_AGENT,
+        chatId: sessionId,
+        surface: 'jarvis',
+        modelId,
+        inputTokens: inTok,
+        outputTokens: outTok,
+        costUsd: turnCost(modelId, inTok, outTok),
+        latencyMs: 0,
+      });
 
       const assistantContent = out.output?.message?.content ?? [];
       const assistantText = assistantContent
@@ -1016,6 +1081,15 @@ export async function handleJarvisConnection(
   let estimate = Math.max(0.001, env.JARVIS_MAX_SESSION_SECONDS * USD_PER_SECOND);
   let slotIndex = -1;
   let settled = 0;
+  // Per-token billing accumulators (H5 / Codex review). `usageCostCum` is the
+  // cumulative real Nova cost over the whole session; `usageBase` is its value at
+  // the last UTC-day reset; `resetAt` is when the current day-portion began. Each
+  // settle takes the LARGER of the elapsed wall-clock floor and the metered token
+  // cost, so a sub-heartbeat session settles real spend instead of being fully
+  // refunded on teardown (which is how short sessions used to escape the cap).
+  let usageCostCum = 0;
+  let usageBase = 0;
+  let resetAt = startedAt;
   let tornDown = false;
   let turnCount = 0;
   let queryCount = 0;
@@ -1024,6 +1098,54 @@ export async function handleJarvisConnection(
   let novaSession: NovaSonicSession | null = null;
   // Browser tool round-trips (navigate/read_view/highlight): toolUseId → resolver.
   const pendingBrowserTools = new Map<string, (result: Record<string, unknown>) => void>();
+
+  // Settle the current day-portion up to `target` USD (clamped to the
+  // reservation), advancing `settled` ONLY when the ledger write succeeds so a
+  // swallowed throttle cannot desync it from the day record (which would make
+  // releaseSession under-refund and leak headroom). Records a reporting row so
+  // voice spend shows in the daily total; the CAP decision uses the ledger.
+  //
+  // Serialised: onUsage (Nova output thread), the heartbeat timer, and teardown
+  // all call this, and each reads `settled` then awaits a write — a bare version
+  // would DOUBLE-settle on interleave. Chaining makes every settle observe the
+  // latest `settled`; the target is a thunk recomputed inside the critical
+  // section so it is never stale.
+  let settleChain: Promise<void> = Promise.resolve();
+  const settleTo = (target: number | (() => number)): Promise<void> => {
+    settleChain = settleChain
+      .then(async () => {
+        const targetUsd = typeof target === 'function' ? target() : target;
+        const want = Math.min(estimate, Math.max(0, targetUsd));
+        const inc = want - settled;
+        if (inc <= 1e-9) return;
+        const ok = await settleTurn(ownerId, dayCache, inc)
+          .then(() => true)
+          .catch(() => false);
+        if (!ok) return;
+        settled += inc;
+        void recordUsage({
+          agentId: JARVIS_USAGE_AGENT,
+          chatId: sessionId,
+          surface: 'jarvis',
+          modelId: env.NOVA_SONIC_MODEL,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: inc,
+          latencyMs: 0,
+        });
+      })
+      .catch(() => {});
+    return settleChain;
+  };
+
+  // What the current day-portion SHOULD have settled by now: the larger of the
+  // elapsed wall-clock floor (a safety net if usageEvents never arrive) and the
+  // metered token cost, capped at the reservation.
+  const dayPortionTarget = (): number => {
+    const elapsedFloor = ((Date.now() - resetAt) / 1000) * USD_PER_SECOND;
+    const metered = usageCostCum - usageBase;
+    return Math.min(estimate, Math.max(elapsedFloor, metered));
+  };
 
   const teardown = async (reason: JarvisTeardownReason | 'closed'): Promise<void> => {
     if (tornDown) return;
@@ -1034,6 +1156,12 @@ export async function handleJarvisConnection(
       await novaSession?.stop();
     } catch {
       /* stream already closing */
+    }
+    // Settle the final partial interval (real token cost or elapsed-time floor)
+    // BEFORE releasing, so a session that ended between heartbeats still charges
+    // its spend instead of refunding the whole reservation (Codex review).
+    if (slotIndex >= 0) {
+      await settleTo(dayPortionTarget).catch(() => {});
     }
     if (slotIndex >= 0) {
       await releaseSession({ ownerId, slotIndex, tokenHash: principal.tokenHash, utcDate: dayCache, rem: estimate - settled }).catch(
@@ -1234,6 +1362,16 @@ export async function handleJarvisConnection(
       }
     },
     onBargeIn: () => send(ws, { type: 'barge_in_ack' }),
+    onUsage: (u: NovaSonicUsage): void => {
+      // usageEvents are cumulative; keep the running max so out-of-order or
+      // repeated events never lower the metered cost. Settle the new real cost
+      // immediately so the cap reflects per-token spend, not a 30s estimate.
+      usageCostCum = Math.max(
+        usageCostCum,
+        novaSonicTurnCost(u.speechInputTokens, u.speechOutputTokens, u.textInputTokens, u.textOutputTokens),
+      );
+      if (!tornDown) void settleTo(dayPortionTarget);
+    },
     onToolUse: (id, name, toolInput) => executeNovaTool(id, name, toolInput),
     onError: (err) => {
       emitJarvisMetric('JarvisNovaSonicStreamError');
@@ -1319,6 +1457,10 @@ export async function handleJarvisConnection(
         estimate = rem;
         settled = 0;
         dayCache = today;
+        // Reset the day-portion accumulators so the floor + metered cost restart
+        // for the new UTC day (usageCostCum keeps its global running total).
+        resetAt = Date.now();
+        usageBase = usageCostCum;
       }
 
       const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
@@ -1329,29 +1471,9 @@ export async function handleJarvisConnection(
         await teardown('lost_lease');
         return;
       }
-      const inc = Math.min((HEARTBEAT_INTERVAL_MS / 1000) * USD_PER_SECOND, Math.max(0, estimate - settled));
-      if (inc > 0) {
-        // Only advance the local `settled` when the ledger write SUCCEEDS, so a
-        // swallowed throttle can't desync `settled` from the day record (which
-        // would make releaseSession under-refund and leak headroom).
-        const settledOk = await settleTurn(ownerId, dayCache, inc).then(() => true).catch(() => false);
-        if (settledOk) {
-          settled += inc;
-          // Reporting row (surface:'jarvis') so voice cost shows in the daily
-          // total; the CAP decision uses the ledger above, not this.
-          void recordUsage({
-            agentId: JARVIS_USAGE_AGENT,
-            chatId: sessionId,
-            surface: 'jarvis',
-            modelId: env.NOVA_SONIC_MODEL,
-            inputTokens: 0,
-            outputTokens: 0,
-            costUsd: inc,
-            latencyMs: 0,
-            audioInputSeconds: HEARTBEAT_INTERVAL_MS / 1000,
-          });
-        }
-      }
+      // Settle the metered/elapsed cost accrued for this interval — per-token when
+      // usageEvents arrived, the wall-clock floor otherwise.
+      await settleTo(dayPortionTarget);
     })();
   }, HEARTBEAT_INTERVAL_MS);
 

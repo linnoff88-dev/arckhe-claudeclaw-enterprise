@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   createNovaSonicSession,
+  parseUsageEvent,
   __setNovaClientForTest,
   type NovaSonicCallbacks,
 } from './nova-sonic.js';
@@ -44,7 +45,7 @@ function out(type: string, payload: unknown) {
 }
 
 function makeCallbacks(): NovaSonicCallbacks & { calls: Record<string, unknown[]> } {
-  const calls: Record<string, unknown[]> = { audio: [], text: [], barge: [], tool: [], err: [], close: [] };
+  const calls: Record<string, unknown[]> = { audio: [], text: [], barge: [], tool: [], err: [], close: [], usage: [] };
   return {
     calls,
     onAudioOut: (b64) => calls.audio.push(b64),
@@ -56,6 +57,7 @@ function makeCallbacks(): NovaSonicCallbacks & { calls: Record<string, unknown[]
     },
     onError: (e) => calls.err.push(e.message),
     onClose: () => calls.close.push(true),
+    onUsage: (u) => calls.usage.push(u),
   };
 }
 
@@ -148,5 +150,50 @@ describe('nova-sonic wrapper (mock stream)', () => {
     await session.stop();
     await flush();
     expect(cb.calls.close).toEqual([true]);
+  });
+
+  it('dispatches a usageEvent → onUsage with the parsed token counts', async () => {
+    const cb = makeCallbacks();
+    createNovaSonicSession({ modelId: 'm', region: 'us-east-1', systemPrompt: 's', tools: [] }, cb);
+    stream.push(
+      out('usageEvent', {
+        details: { total: { input: { speechTokens: 120, textTokens: 4 }, output: { speechTokens: 240, textTokens: 8 } } },
+      }),
+    );
+    await flush();
+    expect(cb.calls.usage).toContainEqual({
+      speechInputTokens: 120,
+      textInputTokens: 4,
+      speechOutputTokens: 240,
+      textOutputTokens: 8,
+    });
+  });
+});
+
+describe('parseUsageEvent', () => {
+  it('reads the speech/text split from details.total', () => {
+    expect(
+      parseUsageEvent({
+        details: { total: { input: { speechTokens: 100, textTokens: 5 }, output: { speechTokens: 200, textTokens: 10 } } },
+      }),
+    ).toEqual({ speechInputTokens: 100, textInputTokens: 5, speechOutputTokens: 200, textOutputTokens: 10 });
+  });
+
+  it('falls back to flat totals, attributing the unknown split to speech (no under-charge)', () => {
+    expect(parseUsageEvent({ totalInputTokens: 50, totalOutputTokens: 80 })).toEqual({
+      speechInputTokens: 50,
+      textInputTokens: 0,
+      speechOutputTokens: 80,
+      textOutputTokens: 0,
+    });
+  });
+
+  it('returns all-zero for an empty or unrecognised payload (degrades, no crash)', () => {
+    expect(parseUsageEvent({})).toEqual({
+      speechInputTokens: 0,
+      textInputTokens: 0,
+      speechOutputTokens: 0,
+      textOutputTokens: 0,
+    });
   });
 });

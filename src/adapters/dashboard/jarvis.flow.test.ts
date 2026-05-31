@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *   2. the fail-closed gate blocks the call with 503 when Jarvis is disabled.
  */
 
-const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken } = vi.hoisted(() => ({
+const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwitchActive } = vi.hoisted(() => ({
   send: vi.fn(),
   isJarvisEnabled: vi.fn(),
   writeAudit: vi.fn(async (_event: unknown) => {}),
@@ -17,6 +17,7 @@ const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken } = vi.hoi
     hashPrefix16: 'h',
     role: 'admin' as const,
   })),
+  isKillSwitchActive: vi.fn(async (_name: string) => ({ active: false })),
 }));
 
 vi.mock('../../lib/bedrock/client.js', () => ({ bedrockClient: () => ({ send }) }));
@@ -24,6 +25,12 @@ vi.mock('../../lib/jarvis/jarvis-flags.js', () => ({
   isJarvisEnabled,
   isJarvisLaunchEnabled: () => true,
 }));
+vi.mock('../../lib/state/kill-switches-repo.js', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/state/kill-switches-repo.js')>(
+    '../../lib/state/kill-switches-repo.js',
+  );
+  return { ...actual, isKillSwitchActive };
+});
 vi.mock('../../lib/audit/audit-writer.js', () => ({ writeAudit }));
 vi.mock('../../lib/auth/dashboard-auth.js', () => ({
   authenticateDashboardToken,
@@ -45,6 +52,8 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     send.mockReset();
     writeAudit.mockClear();
     isJarvisEnabled.mockReset();
+    isKillSwitchActive.mockReset();
+    isKillSwitchActive.mockResolvedValue({ active: false });
     process.env.BEDROCK_DEFAULT_MODEL = 'us.anthropic.claude-sonnet-4-6-v1:0';
   });
 
@@ -86,6 +95,20 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     const actions = writeAudit.mock.calls.map((c) => (c[0] as { action: string }).action);
     expect(actions).toContain('jarvis_session_start');
     expect(actions).toContain('jarvis_session_end');
+  });
+
+  it('blocks the text turn (no model call) when bedrock_global is active', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    isKillSwitchActive.mockImplementation(async (name: string) => ({ active: name === 'bedrock_global' }));
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'go to agents' }));
+    // The gate passed, so it's a 200 SSE stream — but the turn refuses the model.
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    expect(sse).toContain('bedrock_disabled');
+    expect(send).not.toHaveBeenCalled();
+    const actions = writeAudit.mock.calls.map((c) => (c[0] as { action: string }).action);
+    expect(actions).toContain('kill_switch_blocked');
   });
 
   it('blocks with 503 when jarvis_disabled (fail-closed gate)', async () => {

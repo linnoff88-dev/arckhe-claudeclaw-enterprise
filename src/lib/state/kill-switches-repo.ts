@@ -44,6 +44,7 @@ import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
 import { logger } from '../../observability/logger.js';
 import { publishInvalidation } from '../config/invalidation-publisher.js';
+import { teardownAllJarvisSessions, JARVIS_TEARDOWN_SWITCHES } from '../voice/session-registry.js';
 
 const TABLE = process.env.TABLE_KILL_SWITCHES ?? 'claudeclaw-kill-switches';
 const CACHE_TTL_MS = 30_000;
@@ -209,6 +210,23 @@ export async function setKillSwitch(
     }),
   );
   cache.delete(name);
+  // Tear down THIS task's own live Jarvis sessions on a teardown-relevant switch.
+  // The fanout listener skips self-origin messages (and prod has no SNS topic),
+  // so without this the writer task's own voice sessions would survive the kill
+  // until a per-turn re-check or timeout (Codex review). Peers are covered by the
+  // fanout / 30s cache poll. Only on activation; idempotent so the panic batch's
+  // extra sweeps are harmless.
+  if (active) {
+    const reason = JARVIS_TEARDOWN_SWITCHES[name];
+    if (reason) {
+      void teardownAllJarvisSessions(reason).catch((err) => {
+        logger.warn(
+          { switch: name, err: err instanceof Error ? err.message : String(err) },
+          'jarvis local teardown after kill-switch set failed',
+        );
+      });
+    }
+  }
   // Best-effort SNS fanout so peer tasks invalidate immediately instead of
   // waiting out the 30s cache TTL. Never throws; the local delete above is the
   // writer's own invalidation and the 30s poll covers correctness if this fails.

@@ -30,6 +30,14 @@ import {
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
 import { logger } from '../../observability/logger.js';
 
+/** Cumulative token counts from a Nova Sonic `usageEvent`, split speech vs text. */
+export interface NovaSonicUsage {
+  speechInputTokens: number;
+  speechOutputTokens: number;
+  textInputTokens: number;
+  textOutputTokens: number;
+}
+
 export interface NovaSonicCallbacks {
   onAudioOut(base64Pcm24k: string): void;
   onTextTranscript(text: string, role: 'USER' | 'ASSISTANT'): void;
@@ -41,6 +49,42 @@ export interface NovaSonicCallbacks {
   ): Promise<Record<string, unknown>>;
   onError(err: Error): void;
   onClose(): void;
+  /** Cumulative usage from a `usageEvent`, for per-token billing (H5). */
+  onUsage?(usage: NovaSonicUsage): void;
+}
+
+/**
+ * Parse a Nova Sonic `usageEvent` payload into cumulative token counts. The
+ * counts are split by speech vs text under `details.total.{input,output}`; when
+ * that split is absent (SCHEMA-TBD), fall back to the flat `total*Tokens` and
+ * attribute the unknown split to SPEECH — the pricier rate — so a casing
+ * surprise never UNDER-charges.
+ */
+export function parseUsageEvent(u: Record<string, unknown>): NovaSonicUsage {
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  const details = (u.details ?? {}) as Record<string, unknown>;
+  const total = (details.total ?? {}) as Record<string, unknown>;
+  const input = (total.input ?? {}) as Record<string, unknown>;
+  const output = (total.output ?? {}) as Record<string, unknown>;
+  const hasSplit =
+    input.speechTokens !== undefined ||
+    input.textTokens !== undefined ||
+    output.speechTokens !== undefined ||
+    output.textTokens !== undefined;
+  if (hasSplit) {
+    return {
+      speechInputTokens: num(input.speechTokens),
+      textInputTokens: num(input.textTokens),
+      speechOutputTokens: num(output.speechTokens),
+      textOutputTokens: num(output.textTokens),
+    };
+  }
+  return {
+    speechInputTokens: num(u.totalInputTokens ?? u.inputTokens),
+    textInputTokens: 0,
+    speechOutputTokens: num(u.totalOutputTokens ?? u.outputTokens),
+    textOutputTokens: 0,
+  };
 }
 
 export interface NovaSonicSessionOptions {
@@ -212,6 +256,10 @@ export function createNovaSonicSession(
         callbacks.onBargeIn();
       }
       callbacks.onTextTranscript(content, role);
+      return;
+    }
+    if (e.usageEvent) {
+      callbacks.onUsage?.(parseUsageEvent(e.usageEvent as Record<string, unknown>));
       return;
     }
     if (e.toolUse) {

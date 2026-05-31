@@ -76,6 +76,8 @@ export interface DynamoOutputs {
   queueLeaseTable: ITable;
   /** C4: cross-surface identity mapping. */
   identitiesTable: ITable;
+  /** Per-operator dashboard tokens (read at auth time, root-token seed write). */
+  dashboardTokensTable: ITable;
   // v5.6 tables
   hookIdempotencyTable: ITable;
   spawnLedgerTable: ITable;

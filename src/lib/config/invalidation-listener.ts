@@ -65,7 +65,7 @@ import { invalidateAgentCache } from './agent-loader.js';
 import {
   teardownAllJarvisSessions,
   teardownSessionsForToken,
-  type JarvisTeardownReason,
+  JARVIS_TEARDOWN_SWITCHES,
 } from '../voice/session-registry.js';
 import { invalidateCanaryCache } from '../jarvis/jarvis-flags.js';
 
@@ -130,15 +130,6 @@ let subscriptionArn: string | undefined;
  * Apply one invalidation message to the matching local cache. "all" clears
  * every config cache for the panic path.
  */
-// Jarvis switches whose ACTIVATION must tear down live voice sessions (H13/H8).
-// dashboard_read_disabled / bedrock_global stop the model + reads; jarvis_disabled
-// is the emergency kill; jarvis_voice_disabled drops audio (close 4012).
-const JARVIS_TEARDOWN_SWITCHES: Partial<Record<KillSwitchName, JarvisTeardownReason>> = {
-  jarvis_disabled: 'jarvis_disabled',
-  jarvis_voice_disabled: 'jarvis_voice_disabled',
-  dashboard_read_disabled: 'dashboard_read_disabled',
-  bedrock_global: 'bedrock_global',
-};
 
 /**
  * On a kill-switch invalidation for a Jarvis-relevant switch, read the FRESH

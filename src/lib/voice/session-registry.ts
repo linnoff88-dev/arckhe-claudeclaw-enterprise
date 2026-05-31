@@ -17,6 +17,7 @@
 
 import type { WebSocket } from 'ws';
 import { logger } from '../../observability/logger.js';
+import type { KillSwitchName } from '../state/kill-switches-repo.js';
 
 export type JarvisTeardownReason =
   | 'jarvis_disabled'
@@ -30,6 +31,18 @@ export type JarvisTeardownReason =
   // Mid-session eviction: the lease was reclaimed after expiry (not an operator
   // kill). The client reconnects.
   | 'lost_lease';
+
+// Kill switches whose ACTIVATION tears down live voice sessions (H13/H8). Shared
+// by the fanout listener (peer tasks) AND the kill-switch writer (its own local
+// sessions, which never see a self-origin fanout message), so a flip is honoured
+// on every task. dashboard_read_disabled / bedrock_global stop reads + the model;
+// jarvis_disabled is the emergency kill; jarvis_voice_disabled drops audio (4012).
+export const JARVIS_TEARDOWN_SWITCHES: Partial<Record<KillSwitchName, JarvisTeardownReason>> = {
+  jarvis_disabled: 'jarvis_disabled',
+  jarvis_voice_disabled: 'jarvis_voice_disabled',
+  dashboard_read_disabled: 'dashboard_read_disabled',
+  bedrock_global: 'bedrock_global',
+};
 
 export interface JarvisSessionHandle {
   ws: WebSocket;

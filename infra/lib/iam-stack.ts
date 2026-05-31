@@ -65,6 +65,11 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.compactionEventsTable.tableArn,
       props.dynamo.queueLeaseTable.tableArn,
       props.dynamo.identitiesTable.tableArn,
+      // Dashboard tokens: read at auth time (lookupToken) and written by the
+      // root-token seed. Without this grant the fail-closed Jarvis WS handshake
+      // and every per-operator token login fail, so the task role must read and
+      // write it.
+      props.dynamo.dashboardTokensTable.tableArn,
       // v5.6 tables
       props.dynamo.hookIdempotencyTable.tableArn,
       props.dynamo.spawnLedgerTable.tableArn,
