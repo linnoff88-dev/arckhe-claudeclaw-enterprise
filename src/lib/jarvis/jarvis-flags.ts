@@ -48,7 +48,7 @@ interface RawSwitch {
  * so the caller can deny. This is deliberately not the fail-open
  * `isKillSwitchActive`.
  */
-async function readSwitchFailClosed(name: KillSwitchName): Promise<RawSwitch> {
+export async function readSwitchFailClosed(name: KillSwitchName): Promise<RawSwitch> {
   const out = await ddb().send(
     new GetCommand({
       TableName: KILL_SWITCH_TABLE,

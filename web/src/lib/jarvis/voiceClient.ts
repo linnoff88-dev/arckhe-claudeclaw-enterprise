@@ -42,10 +42,11 @@ export class VoiceClient {
   // socket or the mic after the user left the widget (Codex review).
   private gen = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  // Whether the user currently wants the mic live — set on connect, cleared on
-  // stop/release/disconnect. Gates the auto-start on session_ready so a
-  // push-to-talk release before the socket is ready never opens the mic.
-  private listenIntent = false;
+  // Whether the user wants the mic capturing RIGHT NOW (continuous on, or PTT
+  // held). Set ONLY by the explicit entry points requestMic()/releaseMic() —
+  // NOT by connect() — so a reconnect never re-arms the mic and a release before
+  // the socket is ready never opens it. Connection establishment is separate.
+  private wantMic = false;
 
   async connect(): Promise<void> {
     // Guard against double-connect (e.g. rapid PTT taps): a live/connecting
@@ -53,7 +54,6 @@ export class VoiceClient {
     // reconnect the server rejects with 4000.
     if (this.ws && this.ws.readyState !== WebSocket.CLOSED) return;
     this.closing = false;
-    this.listenIntent = true;
     const g = this.gen;
     setState('connecting');
     this.glow.setState('connecting');
@@ -85,15 +85,39 @@ export class VoiceClient {
     const ws = new WebSocket(url, [ticket]);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
-    ws.onmessage = (e) => this.handleMessage(e.data);
-    ws.onclose = (e) => this.onClose(e.code);
+    // Capture the socket instance and ignore callbacks from a superseded socket,
+    // so a delayed old onclose/onmessage cannot stop the new capture, spawn a
+    // phantom reconnect, or dispatch through the replacement (Codex review).
+    ws.onmessage = (e) => {
+      if (this.ws === ws) this.handleMessage(e.data);
+    };
+    ws.onclose = (e) => {
+      if (this.ws === ws) this.onClose(e.code);
+    };
     ws.onerror = () => {
       /* close handler runs next */
     };
   }
 
+  /** Explicit "start capturing now": continuous start, or a push-to-talk press. */
+  requestMic(): void {
+    this.wantMic = true;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      void this.startListening(); // live socket → a repeat PTT press starts at once
+    } else {
+      void this.connect(); // not connected → connect; session_ready starts if wantMic
+    }
+  }
+
+  /** Explicit "stop capturing" (push-to-talk release): mic off, session stays. */
+  releaseMic(): void {
+    this.wantMic = false;
+    this.stopListening();
+  }
+
   disconnect(): void {
     this.gen++; // cancel any in-flight connect()/startListening()
+    this.wantMic = false;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -132,13 +156,13 @@ export class VoiceClient {
     jarvisMicPermission.value = 'granted';
     // The permission prompt can resolve long after the user released push-to-talk
     // or disconnected — never open the mic in that case; stop the late stream.
-    if (g !== this.gen || !this.listenIntent || this.closing) {
+    if (g !== this.gen || !this.wantMic || this.closing) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     this.stream = stream;
     await this.initAudio();
-    if (g !== this.gen || !this.listenIntent || this.closing) {
+    if (g !== this.gen || !this.wantMic || this.closing) {
       this.stopListening();
       return;
     }
@@ -147,8 +171,10 @@ export class VoiceClient {
     this.glow.setState('listening');
   }
 
+  // Mechanical: stop capture but DON'T touch wantMic, so a transient-drop
+  // reconnect can resume continuous capture. PTT release clears wantMic via
+  // releaseMic(); disconnect() clears it explicitly.
   stopListening(): void {
-    this.listenIntent = false;
     this.listening = false;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
@@ -237,7 +263,7 @@ export class VoiceClient {
         this.bargingIn = false;
         // Only open the mic if the user still wants it (push-to-talk may already
         // have been released before the socket became ready).
-        if (this.listenIntent) void this.startListening();
+        if (this.wantMic) void this.startListening();
         break;
       case 'audio_out':
         if (this.bargingIn) break; // discard until barge_in_ack

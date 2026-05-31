@@ -49,7 +49,13 @@ export interface UsageRow {
   userId?: string;
 }
 
-export async function recordUsage(row: UsageRow): Promise<void> {
+/**
+ * Persist a usage row. Returns true on a confirmed write, false on failure, so
+ * a caller enforcing a soft cap (e.g. Jarvis text) can stop when spend cannot be
+ * confirmed instead of running on past the limit (Codex review). Existing
+ * fire-and-forget callers ignore the return.
+ */
+export async function recordUsage(row: UsageRow): Promise<boolean> {
   const id = randomUUID();
   const ts = new Date().toISOString();
   const day = ts.slice(0, 10);
@@ -77,6 +83,7 @@ export async function recordUsage(row: UsageRow): Promise<void> {
     if (entry && entry.expiresAt > Date.now()) {
       entry.total += row.costUsd;
     }
+    return true;
   } catch (err) {
     logger.warn(
       {
@@ -85,6 +92,7 @@ export async function recordUsage(row: UsageRow): Promise<void> {
       },
       'usage record write failed',
     );
+    return false;
   }
 }
 

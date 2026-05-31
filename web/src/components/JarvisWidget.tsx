@@ -54,7 +54,7 @@ export function JarvisWidget(): preact.JSX.Element | null {
     const c = clientRef.current;
     if (!c) return;
     if (state === 'idle' || state === 'error' || state === 'disabled') {
-      void c.connect();
+      c.requestMic();
     } else if (state === 'speaking') {
       c.bargein();
     } else {
@@ -99,8 +99,20 @@ export function JarvisWidget(): preact.JSX.Element | null {
           class="jarvis-orb"
           aria-label={`Jarvis (${state})`}
           onClick={ptt ? undefined : onMicClick}
-          onPointerDown={ptt ? () => void clientRef.current?.connect() : undefined}
-          onPointerUp={ptt ? () => clientRef.current?.stopListening() : undefined}
+          // Capture the pointer so release/cancel always fire on THIS button even
+          // if the finger drifts off it; stop capture on up, cancel, AND lost
+          // capture so a drag-away or gesture cancellation never leaves the mic on.
+          onPointerDown={
+            ptt
+              ? (e) => {
+                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+                  clientRef.current?.requestMic();
+                }
+              : undefined
+          }
+          onPointerUp={ptt ? () => clientRef.current?.releaseMic() : undefined}
+          onPointerCancel={ptt ? () => clientRef.current?.releaseMic() : undefined}
+          onLostPointerCapture={ptt ? () => clientRef.current?.releaseMic() : undefined}
         >
           {icon}
         </button>
