@@ -2,8 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { ALL_KILL_SWITCHES, KILL_SWITCH_META, type KillSwitchName } from './kill-switches-repo.js';
 
 describe('kill switches inventory', () => {
-  it('exports all 35 named switches (19 pre-v5.6 + 14 v5.6 + 2 v5.7)', () => {
-    expect(ALL_KILL_SWITCHES.length).toBe(35);
+  it('exports all 38 named switches (19 pre-v5.6 + 14 v5.6 + 2 v5.7 + 3 jarvis)', () => {
+    expect(ALL_KILL_SWITCHES.length).toBe(38);
+  });
+
+  it('includes the 3 Jarvis switches', () => {
+    const jarvis: KillSwitchName[] = ['jarvis_disabled', 'jarvis_voice_disabled', 'jarvis_canary_mode'];
+    for (const s of jarvis) {
+      expect(ALL_KILL_SWITCHES).toContain(s);
+      expect(KILL_SWITCH_META[s].category).toBe('Agent Behavior');
+    }
   });
 
   it('includes the v5.7 incident switches', () => {

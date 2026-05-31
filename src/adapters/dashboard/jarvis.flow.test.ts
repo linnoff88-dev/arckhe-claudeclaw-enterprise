@@ -1,0 +1,100 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * Phase 0 exit-criterion proof, fully deterministic (Bedrock mocked):
+ *   1. a text prompt drives a `navigate` tool_call over SSE and writes a
+ *      `jarvis_navigate` audit row tagged origin:'jarvis';
+ *   2. the fail-closed gate blocks the call with 503 when Jarvis is disabled.
+ */
+
+const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken } = vi.hoisted(() => ({
+  send: vi.fn(),
+  isJarvisEnabled: vi.fn(),
+  writeAudit: vi.fn(async (_event: unknown) => {}),
+  authenticateDashboardToken: vi.fn(async () => ({
+    tokenHash: 'h',
+    label: 'Root token',
+    hashPrefix16: 'h',
+    role: 'admin' as const,
+  })),
+}));
+
+vi.mock('../../lib/bedrock/client.js', () => ({ bedrockClient: () => ({ send }) }));
+vi.mock('../../lib/jarvis/jarvis-flags.js', () => ({
+  isJarvisEnabled,
+  isJarvisLaunchEnabled: () => true,
+}));
+vi.mock('../../lib/audit/audit-writer.js', () => ({ writeAudit }));
+vi.mock('../../lib/auth/dashboard-auth.js', () => ({
+  authenticateDashboardToken,
+  extractBearerToken: (h?: string) => (h ? h.replace(/^Bearer\s+/i, '') : ''),
+}));
+
+import { buildJarvisRouter } from './jarvis.js';
+
+function req(body: unknown) {
+  return new Request('http://local/text-turn', {
+    method: 'POST',
+    headers: { authorization: 'Bearer test', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
+  beforeEach(() => {
+    send.mockReset();
+    writeAudit.mockClear();
+    isJarvisEnabled.mockReset();
+    process.env.BEDROCK_DEFAULT_MODEL = 'us.anthropic.claude-sonnet-4-6-v1:0';
+  });
+
+  it('drives a navigate tool_call and writes a jarvis_navigate audit row', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    // Turn 1: the model asks to navigate. Turn 2: it narrates and stops.
+    send
+      .mockResolvedValueOnce({
+        output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }] } },
+        stopReason: 'tool_use',
+      })
+      .mockResolvedValueOnce({
+        output: { message: { content: [{ text: 'Now showing agents. Two are healthy.' }] } },
+        stopReason: 'end_turn',
+      });
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'go to agents and tell me how they are doing' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    // The relay told the browser to navigate to /agents (setLocation) …
+    expect(sse).toContain('event: tool_call');
+    expect(sse).toContain('"toolName":"navigate"');
+    expect(sse).toContain('"route":"/agents"');
+    // … narrated a final transcript …
+    expect(sse).toContain('event: transcript');
+    expect(sse).toContain('event: done');
+
+    // … and wrote the immutable jarvis_navigate row tagged origin:'jarvis'.
+    const navRows = writeAudit.mock.calls
+      .map((c) => c[0] as { action: string; detail?: Record<string, unknown> })
+      .filter((e) => e.action === 'jarvis_navigate');
+    expect(navRows).toHaveLength(1);
+    expect(navRows[0].detail).toMatchObject({ origin: 'jarvis', route: '/agents', allowed: true });
+    expect(navRows[0]).toMatchObject({ surface: 'dashboard', result: 'ok' });
+
+    // session_start + session_end bookend the turn.
+    const actions = writeAudit.mock.calls.map((c) => (c[0] as { action: string }).action);
+    expect(actions).toContain('jarvis_session_start');
+    expect(actions).toContain('jarvis_session_end');
+  });
+
+  it('blocks with 503 when jarvis_disabled (fail-closed gate)', async () => {
+    isJarvisEnabled.mockResolvedValue(false);
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'go to agents' }));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('jarvis_disabled');
+    expect(send).not.toHaveBeenCalled();
+  });
+});

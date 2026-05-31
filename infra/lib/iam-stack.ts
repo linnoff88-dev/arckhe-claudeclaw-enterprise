@@ -76,6 +76,14 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.rateLimitsTable.tableArn,
       props.dynamo.agentsTable.tableArn,
       props.dynamo.runtimeConfigTable.tableArn,
+      // Jarvis (Phase 1). Canary is read-mostly, but the admin-gated
+      // POST/DELETE /api/jarvis/canary endpoint runs as this same task role, so
+      // it is granted RW like the rest (the admin wall is the app-layer
+      // requiredRole check, consistent with every other dashboard write).
+      props.dynamo.jarvisTicketsTable.tableArn,
+      props.dynamo.jarvisLeasesTable.tableArn,
+      props.dynamo.jarvisLedgerTable.tableArn,
+      props.dynamo.jarvisCanaryTable.tableArn,
     ];
     const tableArnsWithIndexes = tableArns.flatMap((arn) => [arn, `${arn}/index/*`]);
     const bucketArns = [
@@ -134,6 +142,26 @@ export class IamStack extends Stack implements IamOutputs {
           // Inference profile + guardrail in our account
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
           `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
+        ],
+      }),
+    );
+    // Jarvis voice co-pilot (Nova 2 Sonic) — a SEPARATE statement so it can be
+    // revoked independently of the text models (JARVIS-PLAN.md §5 / 03-security).
+    // The bidirectional InvokeModelWithBidirectionalStream operation requires the
+    // `bedrock:InvokeModel` action — there is NO `*WithBidirectionalStream` IAM
+    // action (§1c). Scoped to Nova Sonic (v1 legacy + the nova-2 target) across
+    // its In-Region homes only: us-east-1, us-west-2, eu-north-1, ap-northeast-1
+    // (NOT us-east-2 — Nova Sonic is not offered there).
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'BedrockBidirectionalStream',
+        effect: Effect.ALLOW,
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:us-west-2::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova*sonic*',
+          'arn:aws:bedrock:ap-northeast-1::foundation-model/amazon.nova*sonic*',
         ],
       }),
     );

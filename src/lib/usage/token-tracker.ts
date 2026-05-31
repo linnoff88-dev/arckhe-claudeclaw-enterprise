@@ -26,10 +26,14 @@ interface DailyTotalCacheEntry {
 }
 const dailyTotalCache = new Map<string, DailyTotalCacheEntry>();
 
+/** Synthetic agentId Jarvis voice usage rows are stored under so the daily
+ * cost aggregation (which walks per-agent PKs) picks them up. */
+export const JARVIS_USAGE_AGENT = 'jarvis';
+
 export interface UsageRow {
   agentId: string;
   chatId: string;
-  surface: 'telegram' | 'slack' | 'dashboard' | 'system';
+  surface: 'telegram' | 'slack' | 'dashboard' | 'system' | 'jarvis';
   modelId: string;
   inputTokens: number;
   outputTokens: number;
@@ -38,6 +42,9 @@ export interface UsageRow {
   costUsd: number;
   latencyMs: number;
   toolCallCount?: number;
+  /** Jarvis voice (Nova Sonic bills per token; seconds are for reporting). */
+  audioInputSeconds?: number;
+  audioOutputSeconds?: number;
   /** Optional speaker id (Slack user, Telegram chat, etc.). */
   userId?: string;
 }
@@ -101,7 +108,10 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   // loader, which includes both built-in agents and any custom agents
   // loaded from S3. The list is small (single digits at v1) and reads
   // are strongly consistent; query results stream cheaply.
-  const agents = listKnownAgents();
+  // Walk every registered agent PK plus the synthetic `jarvis` PK so voice
+  // cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) is included in
+  // the daily total even though it is not a registered agent (H5).
+  const agents = [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT])];
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;

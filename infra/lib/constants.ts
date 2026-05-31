@@ -93,6 +93,13 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       agents: `${app}-agents`,
       dashboardTokens: `${app}-dashboard-tokens`,
       runtimeConfig: `${app}-runtime-config`,
+      // Jarvis voice co-pilot (Phase 1) — single-use WS tickets, transactional
+      // concurrency leases, the strongly-consistent spend ledger, and the
+      // canary allowlist (Reference Contracts B / D).
+      jarvisTickets: `${app}-jarvis-tickets`,
+      jarvisLeases: `${app}-jarvis-leases`,
+      jarvisLedger: `${app}-jarvis-ledger`,
+      jarvisCanary: `${app}-jarvis-canary`,
     },
 
     // ECS / compute

@@ -87,6 +87,11 @@ export interface DynamoOutputs {
   rateLimitsTable: ITable;
   agentsTable: ITable;
   runtimeConfigTable: ITable;
+  // Jarvis voice co-pilot (Phase 1).
+  jarvisTicketsTable: ITable;
+  jarvisLeasesTable: ITable;
+  jarvisLedgerTable: ITable;
+  jarvisCanaryTable: ITable;
 }
 
 /**

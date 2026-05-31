@@ -30,6 +30,7 @@ import { buildIamPostureRouter } from './adapters/dashboard/posture-iam.js';
 import { buildObservabilityPostureRouter } from './adapters/dashboard/posture-observability.js';
 import { buildAlertsRouter } from './adapters/dashboard/alerts.js';
 import { buildIntegrationsRouter } from './adapters/dashboard/integrations.js';
+import { buildJarvisRouter } from './adapters/dashboard/jarvis.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
 // issue where `tools` was undefined under ESM hoisting.
@@ -72,6 +73,10 @@ export function buildApp(env: Env): Hono {
   // the /api catch-all so the specific paths match first.
   app.route('/api/alerts', buildAlertsRouter());
   app.route('/api/integrations', buildIntegrationsRouter());
+  // Jarvis voice co-pilot. Mounted before the /api catch-all so the manifest +
+  // text-turn routes match first. The live WS relay (attachJarvisWebSocket) is
+  // wired in src/index.ts in Phase 1; Phase 0 is the text/SSE path only.
+  app.route('/api/jarvis', buildJarvisRouter());
   app.route('/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());

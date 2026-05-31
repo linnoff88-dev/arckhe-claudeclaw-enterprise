@@ -1,6 +1,8 @@
 import { PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { createHash, randomBytes } from 'node:crypto';
 import { ddb } from './ddb.js';
+import { publishInvalidation } from '../config/invalidation-publisher.js';
+import { teardownSessionsForToken } from '../voice/session-registry.js';
 
 const TABLE = process.env.TABLE_DASHBOARD_TOKENS ?? 'claudeclaw-dashboard-tokens';
 
@@ -228,6 +230,10 @@ export async function revokeToken(tokenHash: string): Promise<boolean> {
         ConditionExpression: 'attribute_exists(PK)',
       }),
     );
+    // Jarvis H4: fan out a token_revoked invalidation so peer tasks drop any
+    // live voice session for this tokenHash, and tear down our own immediately.
+    void publishInvalidation('token_revoked', tokenHash);
+    void teardownSessionsForToken(tokenHash, 'token_revoked');
     return true;
   } catch {
     return false;

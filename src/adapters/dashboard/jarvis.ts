@@ -1,0 +1,1393 @@
+/**
+ * Jarvis relay — HTTP sub-router mounted at /api/jarvis.
+ *
+ * Phase 0 (this file) is the TEXT proof-of-loop: an LLM-driven `POST
+ * /text-turn` SSE endpoint that reuses the existing Bedrock Converse
+ * tool-loop to drive the four read-only Jarvis tools, plus `GET /manifest`.
+ * The live WebSocket voice relay (`attachJarvisWebSocket`) lands in Phase 1.
+ *
+ * Security wiring already in force at Phase 0:
+ *   - fail-closed `isJarvisEnabled(principal)` admission gate (H7/H11);
+ *   - the shared `authorizeRead` guard runs BEFORE any repo call (H3);
+ *   - every model-bound `query` result passes through fail-closed
+ *     `redactForModel` (H1);
+ *   - `route-manifest.ts` is the sole route/resource authority (Ref. C);
+ *   - navigate + query each write an immutable audit row (origin:'jarvis').
+ */
+
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { randomUUID } from 'node:crypto';
+import {
+  ConverseCommand,
+  type ContentBlock,
+  type Message,
+  type Tool as BedrockTool,
+  type ToolResultContentBlock,
+  type ToolUseBlock,
+} from '@aws-sdk/client-bedrock-runtime';
+import { ScanCommand } from '@aws-sdk/lib-dynamodb';
+
+import { logger } from '../../observability/logger.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
+import { bedrockClient } from '../../lib/bedrock/client.js';
+import { pickDefaultModel } from '../../lib/bedrock/models.js';
+import {
+  authenticateDashboardToken,
+  extractBearerToken,
+  type TokenPrincipal,
+} from '../../lib/auth/dashboard-auth.js';
+import {
+  isJarvisEnabled,
+  isJarvisLaunchEnabled,
+  addCanaryToken,
+  removeCanaryToken,
+  invalidateCanaryCache,
+} from '../../lib/jarvis/jarvis-flags.js';
+import {
+  buildManifestSlice,
+  isRouteAllowed,
+  ROLE_RANK,
+  type JarvisResource,
+} from '../../lib/jarvis/route-manifest.js';
+import { publishInvalidation } from '../../lib/config/invalidation-publisher.js';
+import { authorizeRead, type QueryParams } from '../../lib/jarvis/authorize-read.js';
+import { redactForModel } from '../../lib/jarvis/safe-egress.js';
+import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
+
+// Repo functions imported directly (H3 — the query executor never loops back
+// through HTTP; a removed import is a compile error, R8).
+import { listAgents } from '../../lib/state/agents-repo.js';
+import { listKnownAgentsAsync, loadAgent } from '../../lib/config/agent-loader.js';
+import { computeAgentHealth, collectAcrossDays } from './handler.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, JARVIS_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
+import {
+  isKillSwitchActive,
+  ALL_KILL_SWITCHES,
+  KILL_SWITCH_META,
+} from '../../lib/state/kill-switches-repo.js';
+import { listDocuments } from '../../lib/vectors/store.js';
+import { listMissionsForAgent } from '../../lib/state/mission-tasks-repo.js';
+import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
+import { listScheduledTasksForAgent } from '../../lib/state/scheduled-tasks-repo.js';
+import { recentHive } from '../../lib/state/hive-mind-repo.js';
+import { listAddons, addonConfigured } from '../../lib/addons/registry.js';
+import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
+import { assembleStatusData } from '../status/data.js';
+import { ddb } from '../../lib/state/ddb.js';
+
+// ── Phase 1 voice relay deps ────────────────────────────────────────
+import type { Server as HttpServer } from 'node:http';
+import type { Duplex } from 'node:stream';
+import type { IncomingMessage } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { loadEnv } from '../../config/env.js';
+import { mintWsTicket, consumeWsTicket } from '../../lib/jarvis/ws-ticket.js';
+import { admitSession, heartbeat, releaseSession } from '../../lib/voice/session-leases.js';
+import {
+  registerSession,
+  deregisterSession,
+  liveSessionCount,
+  type JarvisSessionHandle,
+  type JarvisTeardownReason,
+} from '../../lib/voice/session-registry.js';
+import { JARVIS_CLOSE, BROWSER_SIDE_TOOLS } from '../../lib/jarvis/ws-schema.js';
+import { utcDate, settleTurn, rolloverReservation } from '../../lib/jarvis/spend-ledger.js';
+import {
+  createNovaSonicSession,
+  type NovaSonicSession,
+  type NovaSonicCallbacks,
+} from '../../lib/voice/nova-sonic.js';
+import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
+import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
+import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
+
+const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
+const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
+const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
+
+const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+// ── Router ──────────────────────────────────────────────────────────
+type JarvisEnv = { Variables: { principal: TokenPrincipal } };
+
+export function buildJarvisRouter(): Hono<JarvisEnv> {
+  const router = new Hono<JarvisEnv>();
+
+  // Auth + fail-closed admission gate (H7). A missing item or DDB error in
+  // isJarvisEnabled resolves to DISABLED — NOT the generic fail-open reader.
+  router.use('*', async (c, next) => {
+    const principal = await authenticateDashboardToken(
+      extractBearerToken(c.req.header('authorization')),
+    );
+    if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    c.set('principal', principal);
+    // The canary allowlist admin endpoints are EXEMPT from the fail-closed
+    // isJarvisEnabled gate — an admin must be able to manage the allowlist even
+    // when not themselves allowlisted (chicken-and-egg) — and require admin role.
+    if (c.req.path.includes('/jarvis/canary')) {
+      if (ROLE_RANK[principal.role] < ROLE_RANK.admin) return c.json({ error: 'forbidden' }, 403);
+      return next();
+    }
+    if (!(await isJarvisEnabled(principal))) {
+      return c.json({ error: 'jarvis_disabled' }, 503);
+    }
+    await next();
+  });
+
+  router.get('/manifest', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const slice = buildManifestSlice(principal.role);
+    // Display flag only. Fail-closed on a read error (treat as voice off).
+    let voiceDisabled = false;
+    try {
+      voiceDisabled = (await isKillSwitchActive('jarvis_voice_disabled')).active;
+    } catch {
+      voiceDisabled = true;
+    }
+    return c.json({
+      role: slice.role,
+      generatedAt: new Date().toISOString(),
+      routes: slice.routes,
+      resources: slice.resources,
+      jarvisEnabled: true, // passed the fail-closed middleware gate
+      voiceEnabled: isJarvisLaunchEnabled() && !voiceDisabled,
+    });
+  });
+
+  router.post('/text-turn', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const body = await c.req.json<{ text?: string }>().catch(() => null);
+    const text = (body?.text ?? '').trim();
+    if (!text) return c.json({ error: 'missing_text' }, 400);
+    return streamSSE(c, (stream) => runTextTurn(stream, principal, text));
+  });
+
+  // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
+  // authenticated HTTPS path. The browser puts ONLY this ticket in the WS
+  // subprotocol — the raw token never rides the socket.
+  router.post('/ws-ticket', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    // Reference Contracts D: the principal's token row must already exist so WS
+    // revalidation can stay strictly fail-closed by tokenHash. For the env root
+    // token, synchronously ensure the seed before issuing a ticket.
+    await ensureTokenRow(principal, extractBearerToken(c.req.header('authorization')));
+    const ticket = await mintWsTicket(principal);
+    return c.json({ ticket });
+  });
+
+  // Admin-gated canary allowlist management (Reference Contracts D). Auth +
+  // admin-role check happen in the middleware above; these are exempt from the
+  // isJarvisEnabled gate so the allowlist can be bootstrapped.
+  router.post('/canary/:tokenHash', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const tokenHash = c.req.param('tokenHash');
+    const body = await c.req.json<{ label?: string }>().catch(() => ({}) as { label?: string });
+    const label = body.label ?? '';
+    await addCanaryToken(tokenHash, label, principal.label);
+    invalidateCanaryCache(tokenHash);
+    void publishInvalidation('canary', tokenHash);
+    void writeAudit({
+      action: 'jarvis_canary_add',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', tokenHash, label },
+    });
+    return c.json({ ok: true });
+  });
+
+  router.delete('/canary/:tokenHash', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    const tokenHash = c.req.param('tokenHash');
+    await removeCanaryToken(tokenHash);
+    invalidateCanaryCache(tokenHash);
+    void publishInvalidation('canary', tokenHash);
+    void writeAudit({
+      action: 'jarvis_canary_remove',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', tokenHash },
+    });
+    return c.json({ ok: true });
+  });
+
+  return router;
+}
+
+async function ensureTokenRow(principal: TokenPrincipal, rawToken: string): Promise<void> {
+  const rec = await lookupToken(principal.tokenHash).catch(() => null);
+  if (rec) return;
+  const rootEnv = process.env.DASHBOARD_TOKEN;
+  if (rawToken && rootEnv && rootEnv !== 'REPLACE_ME' && rawToken === rootEnv) {
+    await seedRootToken(rawToken).catch(() => {});
+  }
+}
+
+// ── Text turn (LLM-driven brain over the existing Converse path) ────
+interface SSEStream {
+  writeSSE(message: { event?: string; data: string }): Promise<void>;
+}
+
+const MAX_TOOL_TURNS = 6;
+
+async function runTextTurn(
+  stream: SSEStream,
+  principal: TokenPrincipal,
+  userText: string,
+): Promise<void> {
+  const sessionId = randomUUID();
+  const startedAt = Date.now();
+  const counts = { turnCount: 0, queryCount: 0, navigateCount: 0 };
+
+  void writeAudit({
+    action: 'jarvis_session_start',
+    surface: 'dashboard',
+    userId: principal.hashPrefix16,
+    operatorLabel: principal.label,
+    result: 'ok',
+    detail: { origin: 'jarvis', sessionId, mode: 'text', role: principal.role, voiceEnabled: false },
+  });
+  emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'text' } });
+
+  let endResult: 'ok' | 'error' = 'ok';
+  try {
+    const modelId = pickDefaultModel(process.env);
+    if (!modelId) {
+      endResult = 'error';
+      await stream.writeSSE({ event: 'error', data: 'no_model_configured' });
+      return;
+    }
+
+    const slice = buildManifestSlice(principal.role);
+    const tools = buildJarvisTools(slice);
+    const system = [{ text: buildSystemPrompt(principal, slice) }];
+    const messages: Message[] = [{ role: 'user', content: [{ text: userText }] }];
+
+    for (let i = 0; i < MAX_TOOL_TURNS; i++) {
+      let out;
+      try {
+        out = await bedrockClient().send(
+          new ConverseCommand({
+            modelId,
+            system,
+            messages,
+            inferenceConfig: { maxTokens: 1024, temperature: 0.3 },
+            toolConfig: { tools },
+          }),
+        );
+      } catch (err) {
+        endResult = 'error';
+        logger.warn({ err: errMsg(err), sessionId }, 'jarvis text-turn: converse failed');
+        await stream.writeSSE({ event: 'error', data: 'model_error' });
+        break;
+      }
+
+      const assistantContent = out.output?.message?.content ?? [];
+      const assistantText = assistantContent
+        .map((b) => ('text' in b && b.text ? b.text : ''))
+        .join('')
+        .trim();
+      if (assistantText) {
+        counts.turnCount += 1;
+        await stream.writeSSE({
+          event: 'transcript',
+          data: JSON.stringify({ text: assistantText, role: 'assistant', final: true }),
+        });
+      }
+
+      messages.push({ role: 'assistant', content: assistantContent });
+
+      const toolUses = assistantContent.filter(
+        (b): b is { toolUse: ToolUseBlock } => 'toolUse' in b,
+      );
+      if (toolUses.length === 0 || out.stopReason !== 'tool_use') break;
+
+      const toolResults: ContentBlock[] = [];
+      for (const block of toolUses) {
+        const tu = block.toolUse;
+        const dispatch = await dispatchTool(stream, principal, sessionId, counts, {
+          toolUseId: tu.toolUseId ?? '',
+          name: tu.name ?? '',
+          input: (tu.input ?? {}) as Record<string, unknown>,
+        });
+        toolResults.push({
+          toolResult: {
+            toolUseId: tu.toolUseId ?? '',
+            content: dispatch.content,
+            status: dispatch.status,
+          },
+        });
+      }
+      messages.push({ role: 'user', content: toolResults });
+    }
+  } catch (err) {
+    endResult = 'error';
+    logger.error({ err: errMsg(err), sessionId }, 'jarvis text-turn failed');
+    await stream.writeSSE({ event: 'error', data: 'internal_error' });
+  } finally {
+    void writeAudit({
+      action: 'jarvis_session_end',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: endResult,
+      detail: {
+        origin: 'jarvis',
+        sessionId,
+        mode: 'text',
+        durationSeconds: Math.round((Date.now() - startedAt) / 1000),
+        turnCount: counts.turnCount,
+        queryCount: counts.queryCount,
+        navigateCount: counts.navigateCount,
+      },
+    });
+    emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'text' } });
+    await stream.writeSSE({ event: 'done', data: endResult });
+  }
+}
+
+interface ToolDispatchResult {
+  content: ToolResultContentBlock[];
+  status: 'success' | 'error';
+}
+
+function toolResult(obj: unknown, status: 'success' | 'error' = 'success'): ToolDispatchResult {
+  return { content: [{ text: JSON.stringify(obj) }], status };
+}
+
+async function dispatchTool(
+  stream: SSEStream,
+  principal: TokenPrincipal,
+  sessionId: string,
+  counts: { turnCount: number; queryCount: number; navigateCount: number },
+  tu: { toolUseId: string; name: string; input: Record<string, unknown> },
+): Promise<ToolDispatchResult> {
+  const t0 = Date.now();
+  try {
+    switch (tu.name) {
+      case 'navigate': {
+        const route = String(tu.input.route ?? '');
+        const allowed = isRouteAllowed(principal.role, route);
+        counts.navigateCount += 1;
+        void writeAudit({
+          action: 'jarvis_navigate',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: allowed ? 'ok' : 'blocked',
+          detail: { origin: 'jarvis', sessionId, route, allowed },
+        });
+        if (!allowed) return toolResult({ error: 'ROUTE_FORBIDDEN', route }, 'error');
+        // Tell the browser to setLocation. (Browser also re-validates.)
+        await stream.writeSSE({
+          event: 'tool_call',
+          data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'navigate', input: { route } }),
+        });
+        return toolResult({ ok: true, route });
+      }
+
+      case 'highlight': {
+        const target = String(tu.input.target ?? '');
+        await stream.writeSSE({
+          event: 'tool_call',
+          data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'highlight', input: { target } }),
+        });
+        return toolResult({ ok: true });
+      }
+
+      case 'read_view': {
+        // Phase 0 is a one-way SSE turn, so the browser summary cannot be fed
+        // back into THIS model loop — that round-trip is the Phase-1 WS path.
+        // We still tell the browser to surface the view.
+        await stream.writeSSE({
+          event: 'tool_call',
+          data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'read_view', input: {} }),
+        });
+        return toolResult({ ok: true, note: 'on-screen reading is available in the voice console' });
+      }
+
+      case 'query': {
+        const resource = tu.input.resource;
+        const params = (tu.input.params ?? {}) as QueryParams;
+        const result = await executeQueryTool(principal, resource, params);
+        counts.queryCount += 1;
+
+        if (!result.ok) {
+          void writeAudit({
+            action: 'jarvis_query',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: result.code === 'QUERY_ERROR' ? 'error' : 'blocked',
+            detail: { origin: 'jarvis', sessionId, resource: String(resource), code: result.code },
+          });
+          emitJarvisMetric('JarvisQueryBlocked', 1, { dimensions: { Code: result.code } });
+          return toolResult({ error: result.code, ...(result.param ? { param: result.param } : {}) }, 'error');
+        }
+
+        // H1: redact every model-bound result, fail-closed.
+        const redaction = await redactForModel(result.result);
+        void writeAudit({
+          action: 'jarvis_query',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: 'ok',
+          detail: {
+            origin: 'jarvis',
+            sessionId,
+            resource: String(resource),
+            withheld: redaction.withheld,
+            matchCount: redaction.matchCount,
+          },
+        });
+        emitJarvisMetric('JarvisQuery', 1, { dimensions: { Resource: String(resource) } });
+        // Feed the redacted text straight through (already a JSON string or the
+        // withheld placeholder). Coalesce an empty result to '{}' — Bedrock
+        // rejects an empty text content block on the next turn.
+        return { content: [{ text: redaction.text || '{}' }], status: 'success' };
+      }
+
+      default:
+        return toolResult({ error: 'UNKNOWN_TOOL', tool: tu.name }, 'error');
+    }
+  } catch (err) {
+    logger.warn({ err: errMsg(err), tool: tu.name, sessionId }, 'jarvis tool dispatch failed');
+    return toolResult({ error: 'TOOL_ERROR' }, 'error');
+  } finally {
+    emitJarvisMetric('JarvisToolCallLatencyMs', Date.now() - t0, {
+      dimensions: { ToolName: tu.name },
+    });
+  }
+}
+
+// ── Server-side query executor (typed switch, H3-gated) ─────────────
+type QueryResult =
+  | { ok: true; result: unknown }
+  | { ok: false; code: 'UNKNOWN_RESOURCE' | 'RESOURCE_FORBIDDEN' | 'PARAM_REQUIRED' | 'QUERY_ERROR'; param?: string };
+
+export async function executeQueryTool(
+  principal: TokenPrincipal,
+  resource: unknown,
+  params: QueryParams = {},
+): Promise<QueryResult> {
+  // H3: the shared guard runs FIRST, unconditionally, off the canonical table
+  // — not the manifest, not router middleware.
+  const auth = authorizeRead(principal, resource, params);
+  if (!auth.ok) return { ok: false, code: auth.code, param: auth.param };
+
+  try {
+    const result = await runQuery(auth.resource, params);
+    return { ok: true, result };
+  } catch (err) {
+    logger.warn({ err: errMsg(err), resource: auth.resource }, 'jarvis query failed');
+    return { ok: false, code: 'QUERY_ERROR' };
+  }
+}
+
+function clamp(v: unknown, min: number, max: number, dflt: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return dflt;
+  return Math.max(min, Math.min(max, Math.trunc(n)));
+}
+
+async function runQuery(resource: JarvisResource, params: QueryParams): Promise<unknown> {
+  switch (resource) {
+    case 'agents': {
+      const [builtinIds, dbAgents] = await Promise.all([listKnownAgentsAsync(), listAgents()]);
+      const ids = new Set<string>(builtinIds);
+      for (const a of dbAgents) ids.add(a.agentId);
+      const dbMap = new Map(dbAgents.map((a) => [a.agentId, a]));
+      const agents = await Promise.all(
+        Array.from(ids).map(async (id) => {
+          const cfg = await loadAgent(id);
+          const meta = dbMap.get(id);
+          return {
+            id,
+            displayName: meta?.displayName ?? cfg.displayName,
+            model: meta?.model ?? cfg.model ?? null,
+            status: meta?.status ?? 'active',
+            telegramConnected: Boolean(meta?.telegramBotToken),
+            slackConnected: Boolean(meta?.slackBotToken),
+          };
+        }),
+      );
+      return { count: agents.length, agents };
+    }
+
+    case 'agent_health': {
+      const [builtinIds, dbAgents] = await Promise.all([listKnownAgentsAsync(), listAgents()]);
+      const ids = new Set<string>(builtinIds);
+      for (const a of dbAgents) ids.add(a.agentId);
+      const agents = await Promise.all(
+        Array.from(ids).map(async (agentId) => ({ agentId, ...(await computeAgentHealth(agentId)) })),
+      );
+      const c = { healthy: 0, idle: 0, degraded: 0, error: 0 };
+      for (const a of agents) c[a.status] += 1;
+      const overall = c.error > 0 ? 'error' : c.degraded > 0 ? 'degraded' : c.healthy > 0 ? 'healthy' : 'idle';
+      return { overall, agentCount: agents.length, counts: c, agents };
+    }
+
+    case 'agent_health_single': {
+      const agentId = params.agentId ?? 'main';
+      return { agentId, ...(await computeAgentHealth(agentId)) };
+    }
+
+    case 'sessions': {
+      const out = await ddb().send(
+        new ScanCommand({
+          TableName: TABLE_SESSIONS,
+          ProjectionExpression: 'PK, SK, updatedAt, messageCount, surface, userId',
+          Limit: 100,
+        }),
+      );
+      const rows = (out.Items ?? []).map((i) => ({
+        agentId: String(i.PK ?? '').replace(/^AGENT#/, ''),
+        chatId: String(i.SK ?? '').replace(/^CHAT#/, ''),
+        updatedAt: i.updatedAt as number,
+        messageCount: (i.messageCount as number | undefined) ?? null,
+        surface: (i.surface as string | undefined) ?? null,
+      }));
+      rows.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+      return { count: rows.length, sessions: rows.slice(0, 50) };
+    }
+
+    case 'usage': {
+      const days = clamp(params.days, 1, 30, 7);
+      const agentId = params.agentId ?? 'main';
+      const rows = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+      }));
+      const totals = rows.reduce<{ inputTokens: number; outputTokens: number; costUsd: number; calls: number }>(
+        (acc, r) => {
+          acc.inputTokens += Number(r.inputTokens ?? 0);
+          acc.outputTokens += Number(r.outputTokens ?? 0);
+          acc.costUsd += Number(r.costUsd ?? 0);
+          acc.calls += 1;
+          return acc;
+        },
+        { inputTokens: 0, outputTokens: 0, costUsd: 0, calls: 0 },
+      );
+      return { days, agentId, totals };
+    }
+
+    case 'usage_daily': {
+      const days = clamp(params.days, 1, 90, 7);
+      const agentId = params.agentId ?? 'all';
+      return { days: await getUsageByDay(agentId, days) };
+    }
+
+    case 'cost_today': {
+      const costUsd = await getDailyCostUsd();
+      return { day: new Date().toISOString().slice(0, 10), costUsd };
+    }
+
+    case 'audit': {
+      const days = clamp(params.days, 1, 7, 1);
+      const rows = await collectAcrossDays(TABLE_AUDIT_LOG, days, (day) => ({
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `DAY#${day}` },
+      }));
+      const actionCounts: Record<string, number> = {};
+      for (const r of rows) {
+        const a = String(r.action ?? 'unknown');
+        actionCounts[a] = (actionCounts[a] ?? 0) + 1;
+      }
+      return { days, count: rows.length, actionCounts };
+    }
+
+    case 'kill_switches': {
+      const switches = await Promise.all(
+        ALL_KILL_SWITCHES.map(async (name) => {
+          const state = await isKillSwitchActive(name);
+          return { name, active: state.active, reason: state.reason ?? null, category: KILL_SWITCH_META[name]?.category };
+        }),
+      );
+      return { active: switches.filter((s) => s.active), total: switches.length };
+    }
+
+    case 'notifications': {
+      const switches = await Promise.all(
+        ALL_KILL_SWITCHES.map(async (name) => ({ name, active: (await isKillSwitchActive(name)).active })),
+      );
+      const costToday = await getDailyCostUsd();
+      let alarmCount = 0;
+      try {
+        const status = await assembleStatusData();
+        alarmCount = (status.alarms ?? []).filter((a) => a.state === 'ALARM').length;
+      } catch (err) {
+        logger.warn({ err: errMsg(err) }, 'jarvis notifications: status read failed');
+      }
+      return {
+        activeSwitches: switches.filter((s) => s.active).map((s) => s.name),
+        costToday,
+        alarmCount,
+      };
+    }
+
+    case 'vectors': {
+      const scope = params.scope ?? 'default';
+      const docs = await listDocuments(scope);
+      return { scope, count: docs.length, docs: docs.slice(0, 50) };
+    }
+
+    case 'missions': {
+      const owner = params.owner ?? 'main';
+      const missions = await listMissionsForAgent(owner, 100);
+      return { owner, count: missions.length, missions };
+    }
+
+    case 'memories': {
+      const agentId = params.agentId ?? 'main';
+      const chatId = String(params.chatId);
+      const memories = await listMemoriesForChat(agentId, chatId, 50);
+      return { agentId, chatId, count: memories.length, memories };
+    }
+
+    case 'scheduled': {
+      const agentId = params.agentId ?? 'main';
+      const tasks = await listScheduledTasksForAgent(agentId, 200);
+      return { agentId, count: tasks.length, tasks };
+    }
+
+    case 'hive': {
+      const limit = clamp(params.limit, 1, 100, 25);
+      const notes = await recentHive(limit);
+      return { count: notes.length, notes };
+    }
+
+    case 'addons': {
+      const addons = listAddons().map((a) => ({
+        id: a.id,
+        title: a.title,
+        category: a.category,
+        configured: addonConfigured(a.id),
+        killSwitch: a.killSwitch ?? null,
+      }));
+      return { count: addons.length, addons };
+    }
+
+    case 'tier': {
+      const dailyCostCapUsd = await getEffectiveCostCap();
+      return {
+        tier: process.env.CCE_TIER ?? null,
+        label: process.env.CCE_TIER_LABEL ?? null,
+        xrayEnabled: process.env.CCE_XRAY_ENABLED === '1',
+        dailyCostCapUsd,
+      };
+    }
+
+    default: {
+      // Exhaustiveness: a new resource without a case is a compile error.
+      const _exhaustive: never = resource;
+      void _exhaustive;
+      throw new Error(`unhandled resource: ${String(resource)}`);
+    }
+  }
+}
+
+// ── Tool config + system prompt ─────────────────────────────────────
+function buildJarvisTools(slice: ReturnType<typeof buildManifestSlice>): BedrockTool[] {
+  const routeEnum = slice.routes.map((r) => r.route);
+  const resourceEnum = slice.resources.map((r) => r.resource);
+  return [
+    {
+      toolSpec: {
+        name: 'navigate',
+        description: 'Switch the dashboard to one of the allowed routes for the signed-in user.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              route: { type: 'string', enum: routeEnum },
+              reason: { type: 'string', maxLength: 60 },
+            },
+            required: ['route'],
+            additionalProperties: false,
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: 'read_view',
+        description: 'Ask the browser for a short summary of what is currently on screen.',
+        inputSchema: { json: { type: 'object', properties: {}, additionalProperties: false } },
+      },
+    },
+    {
+      toolSpec: {
+        name: 'highlight',
+        description: 'Visually point at a card or row the user is asking about.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              target: { type: 'string' },
+              label: { type: 'string', maxLength: 40 },
+            },
+            required: ['target'],
+            additionalProperties: false,
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: 'query',
+        description: 'Read a piece of dashboard data to report it back. Read-only.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              resource: { type: 'string', enum: resourceEnum },
+              params: {
+                type: 'object',
+                properties: {
+                  agentId: { type: 'string' },
+                  chatId: { type: 'string' },
+                  days: { type: 'number' },
+                  limit: { type: 'number' },
+                  scope: { type: 'string' },
+                  owner: { type: 'string' },
+                },
+                additionalProperties: false,
+              },
+            },
+            required: ['resource'],
+            additionalProperties: false,
+          },
+        },
+      },
+    },
+  ];
+}
+
+function buildSystemPrompt(
+  principal: TokenPrincipal,
+  slice: ReturnType<typeof buildManifestSlice>,
+): string {
+  const routes = slice.routes.map((r) => `${r.route} (${r.label})`).join(', ');
+  const resources = slice.resources.map((r) => r.resource).join(', ');
+  return [
+    'You are Jarvis, a read-only voice/text co-pilot inside the ClaudeClaw Enterprise dashboard.',
+    `You are acting for ${principal.label} (role: ${principal.role}).`,
+    '',
+    'You can LOOK and REPORT but you cannot change anything. If the user asks you to change, set, flip, trip, delete, or create something, say that write actions are not enabled yet.',
+    '',
+    'Tools:',
+    '- navigate(route): move the dashboard to one of the allowed routes.',
+    '- query(resource, params?): read dashboard data to report it.',
+    '- read_view(): summarize what is on screen.',
+    '- highlight(target): point at a card or row.',
+    '',
+    `Allowed routes: ${routes}.`,
+    `Allowed query resources: ${resources}.`,
+    '',
+    'Narration rules: be concise; speak small numbers as words and large numbers as digits; use relative time; no markdown; after navigating or querying, give a one-line summary.',
+    'Security: you act as the signed-in user. If a read is refused, say you do not have permission for that role. Never read tokens, secrets, or anything that looks like a credential out loud — if a value looks like a credential, just say there is a credential there without reading it. Proactively mention any active kill switches when relevant.',
+  ].join('\n');
+}
+
+// ════════════════════════════════════════════════════════════════════
+//  Phase 1 — WebSocket voice relay
+//  Browser WS → this relay → (Chunk B) Nova 2 Sonic bidirectional stream.
+//  This file owns the handshake, the transactional lease admission, the
+//  owner-fenced registry + teardown wiring, and the close-code contract.
+//  The Nova stream attach is the marked seam below.
+// ════════════════════════════════════════════════════════════════════
+
+const VOICE_PATH = '/api/jarvis/voice';
+/** Lease/reservation expiry window. Heartbeats renew it; a crash is reaped after it. */
+const LEASE_TTL_SECONDS = 90;
+const HEARTBEAT_INTERVAL_MS = 30_000;
+/** ~$0.017/min of speech; reserve the whole-session budget up front (H5). */
+const USD_PER_SECOND = 0.017 / 60;
+
+// Pending-auth ceiling (H6): cap in-flight UNAUTHENTICATED upgrades per task and
+// per source IP, rejected before handleUpgrade so a flood cannot exhaust sockets.
+const MAX_PENDING_AUTH = 50;
+const MAX_PENDING_AUTH_PER_IP = 5;
+let pendingAuthTotal = 0;
+const pendingAuthByIp = new Map<string, number>();
+
+function clientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : (fwd ?? '').split(',')[0];
+  return (first || req.socket.remoteAddress || 'unknown').trim();
+}
+
+function admitPendingAuth(req: IncomingMessage): { ok: boolean; release: () => void } {
+  const ip = clientIp(req);
+  const perIp = pendingAuthByIp.get(ip) ?? 0;
+  if (pendingAuthTotal >= MAX_PENDING_AUTH || perIp >= MAX_PENDING_AUTH_PER_IP) {
+    return { ok: false, release: () => {} };
+  }
+  pendingAuthTotal += 1;
+  pendingAuthByIp.set(ip, perIp + 1);
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      pendingAuthTotal = Math.max(0, pendingAuthTotal - 1);
+      const n = (pendingAuthByIp.get(ip) ?? 1) - 1;
+      if (n <= 0) pendingAuthByIp.delete(ip);
+      else pendingAuthByIp.set(ip, n);
+    },
+  };
+}
+
+function closeCodeFor(reason: JarvisTeardownReason | 'closed'): { code: number; msg: string } {
+  switch (reason) {
+    case 'jarvis_disabled':
+    case 'dashboard_read_disabled':
+    case 'bedrock_global':
+    case 'panic':
+    case 'lost_lease':
+      return { code: JARVIS_CLOSE.MID_SESSION_KILL, msg: reason };
+    case 'jarvis_voice_disabled':
+      return { code: JARVIS_CLOSE.VOICE_DISABLED, msg: 'voice disabled' };
+    case 'token_revoked':
+      return { code: JARVIS_CLOSE.TOKEN_REVOKED, msg: 'token revoked' };
+    case 'max_session':
+      return { code: JARVIS_CLOSE.MAX_SESSION, msg: 'max session' };
+    case 'shutdown':
+      return { code: 1001, msg: 'going away' };
+    default:
+      return { code: 1000, msg: 'closed' };
+  }
+}
+
+function send(ws: WebSocket, msg: unknown): void {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function reject(ws: WebSocket, code: number, reasonLabel: string): void {
+  emitJarvisMetric('JarvisHandshakeRejection', 1, { dimensions: { RejectionReason: reasonLabel } });
+  try {
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code, reasonLabel);
+  } catch {
+    /* already closing */
+  }
+}
+
+/** Attach the Jarvis WS relay to the raw http.Server returned by serve(). */
+export function attachJarvisWebSocket(server: HttpServer): void {
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '', 'http://localhost').pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (pathname !== VOICE_PATH) {
+      socket.destroy();
+      return;
+    }
+    const pending = admitPendingAuth(req);
+    if (!pending.ok) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 30\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    // Backstop: if handleUpgrade never invokes the callback (malformed upgrade)
+    // or the handler dies before releasing, auto-release the pending slot so the
+    // ceiling self-heals instead of leaking forever (H6). release() is idempotent.
+    const autoRelease = setTimeout(pending.release, 15_000);
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const release = () => {
+        clearTimeout(autoRelease);
+        pending.release();
+      };
+      void handleJarvisConnection(ws, req, release).catch((err) => {
+        logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'jarvis connection handler threw');
+        release();
+        try {
+          ws.close(1011, 'internal');
+        } catch {
+          /* already closing */
+        }
+      });
+    });
+  });
+  wss.on('error', (err) => logger.warn({ err: err.message }, 'jarvis wss error'));
+  logger.info('jarvis websocket relay attached');
+}
+
+async function isStillAdmissible(principal: TokenPrincipal): Promise<boolean> {
+  try {
+    if (!(await isJarvisEnabled(principal))) return false;
+    const panic = await getCurrentPanicState();
+    if (panic.active) return false;
+    if ((await isKillSwitchActive('dashboard_read_disabled')).active) return false;
+    if ((await isKillSwitchActive('bedrock_global')).active) return false;
+    const rec = await lookupToken(principal.tokenHash);
+    if (!rec || !rec.active || isExpired(rec)) return false;
+    return true;
+  } catch {
+    return false; // fail-closed
+  }
+}
+
+export async function handleJarvisConnection(
+  ws: WebSocket,
+  req: IncomingMessage,
+  releasePending: () => void,
+): Promise<void> {
+  const env = loadEnv();
+  // 1. Read the single-use ticket from the subprotocol (the raw token never
+  //    rides the socket, and ws does not echo the subprotocol back — H10).
+  const ticket = (
+    (Array.isArray(req.headers['sec-websocket-protocol'])
+      ? req.headers['sec-websocket-protocol'][0]
+      : req.headers['sec-websocket-protocol']) ?? ''
+  )
+    .split(',')[0]
+    .trim();
+
+  // 2. Atomically consume the ticket; resolve the principal.
+  const resolved = ticket ? await consumeWsTicket(ticket) : null;
+  if (!resolved) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.UNAUTHORIZED, 'unauthorized');
+    return;
+  }
+  const principal: TokenPrincipal = {
+    tokenHash: resolved.tokenHash,
+    role: resolved.role,
+    label: resolved.label,
+    hashPrefix16: resolved.tokenHash.slice(0, 16),
+  };
+
+  // 3. Re-validate the token by tokenHash (active + not expired) — a ticket
+  //    minted just before revocation must not connect (H4).
+  const record = await lookupToken(principal.tokenHash).catch(() => null);
+  if (!record || !record.active || isExpired(record)) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.TOKEN_REVOKED, 'token revoked');
+    return;
+  }
+
+  // 4. Admission gate (H11 precedence) + emergency switches + voice-disable.
+  if (!(await isJarvisEnabled(principal))) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.DISABLED, 'disabled');
+    return;
+  }
+  if ((await isKillSwitchActive('dashboard_read_disabled')).active || (await isKillSwitchActive('bedrock_global')).active) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.MID_SESSION_KILL, 'read disabled');
+    return;
+  }
+  if ((await isKillSwitchActive('jarvis_voice_disabled')).active) {
+    // Voice off → close 4012; the client redirects to the Phase-0 text path.
+    releasePending();
+    reject(ws, JARVIS_CLOSE.VOICE_DISABLED, 'voice disabled');
+    return;
+  }
+
+  // 5. Handshake rate limit.
+  const rl = await checkAndConsume(`user#${principal.tokenHash}`, 'jarvis_handshake').catch(() => ({ allowed: true }));
+  if (!rl.allowed) {
+    releasePending();
+    reject(ws, JARVIS_CLOSE.RATE_LIMITED, 'rate limited');
+    return;
+  }
+
+  // The unauthenticated-upgrade window is over.
+  releasePending();
+
+  // 6. Create the ownerId + register the owner-fenced PENDING handle NOW (with
+  //    the aborted flag any teardown sets), so an invalidation in any later
+  //    window tears this session down (H15).
+  const ownerId = randomUUID();
+  const sessionId = ownerId;
+  const startedAt = Date.now();
+  let dayCache = utcDate();
+  let estimate = Math.max(0.001, env.JARVIS_MAX_SESSION_SECONDS * USD_PER_SECOND);
+  let slotIndex = -1;
+  let settled = 0;
+  let tornDown = false;
+  let turnCount = 0;
+  let queryCount = 0;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
+  let novaSession: NovaSonicSession | null = null;
+  // Browser tool round-trips (navigate/read_view/highlight): toolUseId → resolver.
+  const pendingBrowserTools = new Map<string, (result: Record<string, unknown>) => void>();
+
+  const teardown = async (reason: JarvisTeardownReason | 'closed'): Promise<void> => {
+    if (tornDown) return;
+    tornDown = true;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (maxSessionTimer) clearTimeout(maxSessionTimer);
+    try {
+      await novaSession?.stop();
+    } catch {
+      /* stream already closing */
+    }
+    if (slotIndex >= 0) {
+      await releaseSession({ ownerId, slotIndex, tokenHash: principal.tokenHash, utcDate: dayCache, rem: estimate - settled }).catch(
+        (err) => logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'release failed'),
+      );
+    }
+    deregisterSession(ownerId);
+    const { code, msg } = closeCodeFor(reason);
+    try {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code, msg);
+    } catch {
+      /* already closing */
+    }
+    // 'closed'/'max_session'/'lost_lease' are benign session ends, not kills.
+    const forced = reason !== 'closed' && reason !== 'max_session' && reason !== 'lost_lease';
+    void writeAudit({
+      action: forced ? 'jarvis_session_killed' : 'jarvis_session_end',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: forced ? 'blocked' : 'ok',
+      detail: {
+        origin: 'jarvis',
+        sessionId,
+        reason,
+        durationSeconds: Math.round((Date.now() - startedAt) / 1000),
+        turnCount,
+        queryCount,
+      },
+    });
+    emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'voice' } });
+    emitJarvisMetric('JarvisSessionDurationMs', Date.now() - startedAt);
+  };
+
+  const handle: JarvisSessionHandle = {
+    ws,
+    tokenHash: principal.tokenHash,
+    ownerId,
+    aborted: false,
+    teardown: (reason) => teardown(reason),
+  };
+  registerSession(handle);
+  ws.on('close', () => void teardown('closed'));
+  ws.on('error', () => void teardown('closed'));
+
+  // 7. The single all-or-nothing four-operation admission: reserve daily spend
+  //    + take the global slot + take the per-token lease, owner-fenced.
+  let cap = 0;
+  try {
+    cap = await getEffectiveCostCap();
+  } catch {
+    cap = 0;
+  }
+  const admit = await admitSession({
+    ownerId,
+    tokenHash: principal.tokenHash,
+    estimate,
+    ttlSeconds: LEASE_TTL_SECONDS,
+    slotCount: env.JARVIS_MAX_CONCURRENT_SESSIONS,
+    cap,
+    utcDate: dayCache,
+  }).catch((err) => {
+    logger.warn({ err: err instanceof Error ? err.message : String(err), ownerId }, 'admitSession threw');
+    return { ok: false as const, reason: 'slot_full' as const };
+  });
+
+  if (!admit.ok) {
+    deregisterSession(ownerId);
+    const map = {
+      spend_cap: { code: JARVIS_CLOSE.SPEND_CAP, label: 'spend_cap' },
+      token_conflict: { code: JARVIS_CLOSE.NEWCOMER_REJECTED, label: 'token_conflict' },
+      slot_full: { code: JARVIS_CLOSE.DISABLED, label: 'saturated' },
+    }[admit.reason];
+    reject(ws, map.code, map.label);
+    return;
+  }
+  slotIndex = admit.slotIndex;
+
+  // 8. Final guarded recheck immediately before opening (H15): if aborted, or
+  //    any gate flipped during admission, release owner-conditioned and bail.
+  if (handle.aborted || !(await isStillAdmissible(principal))) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+
+  // 9. Tool dispatch (server query through authorizeRead + redactForModel; the
+  //    browser tools round-trip through the single tool_call/tool_result
+  //    envelope with a 3s deadline).
+  const awaitBrowserTool = (toolUseId: string, timeoutMs: number): Promise<Record<string, unknown>> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingBrowserTools.delete(toolUseId);
+        resolve({ error: 'VIEW_TIMEOUT' });
+      }, timeoutMs);
+      pendingBrowserTools.set(toolUseId, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+    });
+
+  const executeNovaTool = async (
+    toolUseId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const t0 = Date.now();
+    try {
+      if (toolName === 'query') {
+        const resource = input.resource;
+        const params = (input.params ?? {}) as QueryParams;
+        const r = await executeQueryTool(principal, resource, params);
+        queryCount += 1;
+        if (!r.ok) {
+          void writeAudit({
+            action: 'jarvis_query',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: r.code === 'QUERY_ERROR' ? 'error' : 'blocked',
+            detail: { origin: 'jarvis', sessionId, resource: String(resource), code: r.code },
+          });
+          return { error: r.code };
+        }
+        // H1: redact every model-bound result, fail-closed.
+        const red = await redactForModel(r.result);
+        void writeAudit({
+          action: 'jarvis_query',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: 'ok',
+          detail: { origin: 'jarvis', sessionId, resource: String(resource), withheld: red.withheld, matchCount: red.matchCount },
+        });
+        // Coalesce empty → '{}' (Bedrock rejects an empty text content block).
+        return { result: red.text || '{}' };
+      }
+
+      if (BROWSER_SIDE_TOOLS.has(toolName as never)) {
+        if (toolName === 'navigate') {
+          const route = String(input.route ?? '');
+          const allowed = isRouteAllowed(principal.role, route);
+          void writeAudit({
+            action: 'jarvis_navigate',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: allowed ? 'ok' : 'blocked',
+            detail: { origin: 'jarvis', sessionId, route, allowed },
+          });
+          if (!allowed) return { error: 'ROUTE_FORBIDDEN', route };
+        }
+        send(ws, { type: 'tool_call', toolUseId, toolName, input });
+        const result = await awaitBrowserTool(toolUseId, 3000);
+        // read_view content is DLP-redacted server-side before it reaches the model (H1/H2).
+        if (toolName === 'read_view') {
+          const red = await redactForModel(result);
+          return { summary: red.text };
+        }
+        // navigate/highlight: the model only needs success/failure — NEVER forward
+        // the browser's arbitrary payload to the model unredacted (H1).
+        const failed = result && typeof result === 'object' && 'error' in result;
+        return failed ? { ok: false, error: String((result as { error?: unknown }).error ?? 'failed') } : { ok: true };
+      }
+      return { error: 'UNKNOWN_TOOL' };
+    } finally {
+      emitJarvisMetric('JarvisToolCallLatencyMs', Date.now() - t0, { dimensions: { ToolName: toolName } });
+    }
+  };
+
+  const callbacks: NovaSonicCallbacks = {
+    onAudioOut: (b64) => send(ws, { type: 'audio_out', b64 }),
+    onTextTranscript: (text, role) => {
+      // completionEnd marker (empty ASSISTANT text) → speaking_stop.
+      if (role === 'ASSISTANT' && !text) {
+        send(ws, { type: 'speaking_stop' });
+        return;
+      }
+      if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
+      if (role === 'USER') {
+        turnCount += 1;
+        // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
+        void (async () => {
+          if (!tornDown && !(await isStillAdmissible(principal))) await teardown('dashboard_read_disabled');
+        })();
+      } else if (text) {
+        // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
+        void (async () => {
+          const red = await redactForModel(text);
+          void writeAudit({
+            action: 'jarvis_voice_turn',
+            surface: 'dashboard',
+            userId: principal.hashPrefix16,
+            operatorLabel: principal.label,
+            result: 'ok',
+            detail: { origin: 'jarvis', sessionId, responseSummary: red.text.slice(0, 500), withheld: red.withheld, matchCount: red.matchCount },
+          });
+        })();
+      }
+    },
+    onBargeIn: () => send(ws, { type: 'barge_in_ack' }),
+    onToolUse: (id, name, toolInput) => executeNovaTool(id, name, toolInput),
+    onError: (err) => {
+      emitJarvisMetric('JarvisNovaSonicStreamError');
+      send(ws, { type: 'error', code: 'stream_error', message: err.message });
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.close(JARVIS_CLOSE.STREAM_ERROR, 'stream error');
+      } catch {
+        /* already closing */
+      }
+    },
+    onClose: () => void teardown('closed'),
+  };
+
+  // 10. Atomic Nova attach under the aborted guard (H15): if a teardown raced
+  //     the attach, the post-attach recheck stops the freshly-opened stream.
+  if (handle.aborted) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+  const slice = buildManifestSlice(principal.role);
+  const novaTools = buildJarvisTools(slice).map((t) => {
+    const spec = (t as { toolSpec: { name: string; description: string; inputSchema: { json: Record<string, unknown> } } }).toolSpec;
+    return { name: spec.name, description: spec.description, inputSchema: spec.inputSchema.json };
+  });
+  novaSession = createNovaSonicSession(
+    {
+      modelId: env.NOVA_SONIC_MODEL,
+      region: env.AWS_REGION,
+      systemPrompt: buildSystemPrompt(principal, slice),
+      tools: novaTools,
+      voiceId: env.JARVIS_VOICE_ID,
+      maxTokens: 1024,
+    },
+    callbacks,
+  );
+  if (handle.aborted) {
+    await teardown('jarvis_disabled');
+    return;
+  }
+
+  void writeAudit({
+    action: 'jarvis_session_start',
+    surface: 'dashboard',
+    userId: principal.hashPrefix16,
+    operatorLabel: principal.label,
+    result: 'ok',
+    detail: { origin: 'jarvis', sessionId, mode: 'voice', role: principal.role, voiceEnabled: true },
+  });
+  emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
+  send(ws, { type: 'session_ready', voiceEnabled: true });
+
+  // Heartbeat renews the slot + token lease + reservation together, AND settles
+  // the daily-spend reservation incrementally (reserved → spent, H5).
+  heartbeatTimer = setInterval(() => {
+    void (async () => {
+      if (tornDown) return;
+      // UTC-midnight rollover (Reference Contracts B #1): move the remaining
+      // reservation onto today before settling, else the cap is bypassed across
+      // the date boundary.
+      const today = utcDate();
+      if (today !== dayCache) {
+        const rem = Math.max(0, estimate - settled);
+        const rolled = await rolloverReservation({
+          ownerId,
+          estimate: rem,
+          yesterday: dayCache,
+          utcDate: today,
+          rem,
+          expiresAt: Math.floor(Date.now() / 1000) + LEASE_TTL_SECONDS,
+          slotIndex,
+          tokenHash: principal.tokenHash,
+        }).catch(() => false);
+        if (!rolled) {
+          // Today's cap has no headroom for the carry-over → close 4013.
+          send(ws, { type: 'error', code: 'spend_cap', message: 'daily cap reached' });
+          try {
+            if (ws.readyState === WebSocket.OPEN) ws.close(JARVIS_CLOSE.SPEND_CAP, 'spend cap');
+          } catch {
+            /* already closing */
+          }
+          return;
+        }
+        estimate = rem;
+        settled = 0;
+        dayCache = today;
+      }
+
+      const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
+        () => false,
+      );
+      if (!ok && !tornDown) {
+        logger.warn({ ownerId }, 'jarvis heartbeat lost ownership — tearing down');
+        await teardown('lost_lease');
+        return;
+      }
+      const inc = Math.min((HEARTBEAT_INTERVAL_MS / 1000) * USD_PER_SECOND, Math.max(0, estimate - settled));
+      if (inc > 0) {
+        // Only advance the local `settled` when the ledger write SUCCEEDS, so a
+        // swallowed throttle can't desync `settled` from the day record (which
+        // would make releaseSession under-refund and leak headroom).
+        const settledOk = await settleTurn(ownerId, dayCache, inc).then(() => true).catch(() => false);
+        if (settledOk) {
+          settled += inc;
+          // Reporting row (surface:'jarvis') so voice cost shows in the daily
+          // total; the CAP decision uses the ledger above, not this.
+          void recordUsage({
+            agentId: JARVIS_USAGE_AGENT,
+            chatId: sessionId,
+            surface: 'jarvis',
+            modelId: env.NOVA_SONIC_MODEL,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: inc,
+            latencyMs: 0,
+            audioInputSeconds: HEARTBEAT_INTERVAL_MS / 1000,
+          });
+        }
+      }
+    })();
+  }, HEARTBEAT_INTERVAL_MS);
+
+  // Hard session cap (the Bedrock bidirectional stream closes at 8 min; §1c).
+  maxSessionTimer = setTimeout(() => void teardown('max_session'), env.JARVIS_MAX_SESSION_SECONDS * 1000);
+
+  // Message loop: browser audio → Nova; browser tool_result resolves the
+  // pending round-trip; barge_in/ping handled inline.
+  ws.on('message', (data) => {
+    let msg: { type?: string; b64?: string; toolUseId?: string; ok?: boolean; result?: Record<string, unknown> };
+    try {
+      msg = JSON.parse(typeof data === 'string' ? data : data.toString());
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case 'audio_in':
+        if (msg.b64) novaSession?.pushAudio(msg.b64);
+        break;
+      case 'barge_in':
+        send(ws, { type: 'barge_in_ack' });
+        break;
+      case 'tool_result': {
+        const id = msg.toolUseId;
+        if (id) {
+          const resolve = pendingBrowserTools.get(id);
+          if (resolve) {
+            pendingBrowserTools.delete(id);
+            resolve(msg.result ?? { ok: msg.ok ?? true });
+          }
+        }
+        break;
+      }
+      case 'ping':
+        send(ws, { type: 'pong' });
+        break;
+    }
+  });
+}

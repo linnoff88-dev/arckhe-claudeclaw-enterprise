@@ -168,6 +168,22 @@ const envSchema = z.object({
 
   // ── Config cache ────────────────────────────────────────────────
   CONFIG_CACHE_TTL_SECONDS: z.coerce.number().int().min(10).default(300),
+
+  // ── Jarvis voice co-pilot (Nova 2 Sonic) ────────────────────────
+  // NOVA_SONIC_MODEL: amazon.nova-2-sonic-v1:0 is the launch target
+  // (v1, amazon.nova-sonic-v1:0, is legacy/EOL 2026-09-14 — see
+  // JARVIS-PLAN.md §1c). The bidirectional stream HARD-CLOSES at 8 min,
+  // so JARVIS_MAX_SESSION_SECONDS defaults to 420s with a hard 480s ceiling
+  // and NOVA_HTTP2_TIMEOUT_MS aligns to ≥ the session length.
+  NOVA_SONIC_MODEL: z.string().default('amazon.nova-2-sonic-v1:0'),
+  JARVIS_MAX_SESSION_SECONDS: z.coerce.number().int().min(1).max(480).default(420),
+  JARVIS_VOICE_ID: z.string().default('Tiffany'),
+  JARVIS_MAX_CONCURRENT_SESSIONS: z.coerce.number().int().min(1).default(5),
+  // Fail-closed launch gate (H7). Default OFF: a fresh deploy never exposes
+  // Jarvis regardless of DDB state. String-flag convention ("true" = on);
+  // interpreted by src/lib/jarvis/jarvis-flags.ts.
+  JARVIS_LAUNCH_ENABLED: z.string().optional(),
+  NOVA_HTTP2_TIMEOUT_MS: z.coerce.number().int().min(1000).default(470_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -47,7 +47,11 @@ export type InvalidationKind =
   | 'kill_switch'
   | 'runtime_config'
   | 'rate_limit'
-  | 'all';
+  | 'all'
+  // Jarvis H4: a revoked token's live voice sessions are torn down by tokenHash.
+  | 'token_revoked'
+  // Jarvis: the canary allowlist changed — peers bust their membership cache.
+  | 'canary';
 
 export interface InvalidationMessage {
   kind: InvalidationKind;

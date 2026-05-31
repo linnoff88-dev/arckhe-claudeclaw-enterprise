@@ -29,6 +29,9 @@ import {
   stopInvalidationListener,
 } from './lib/config/invalidation-listener.js';
 import { initXray } from './lib/observability/xray.js';
+import { attachJarvisWebSocket } from './adapters/dashboard/jarvis.js';
+import { teardownAllJarvisSessions } from './lib/voice/session-registry.js';
+import type { Server as HttpServer } from 'node:http';
 
 // Sanity check: the build target uses NodeNext, every relative import in src/
 // must end with `.js`. CI catches missing extensions via `npx tsc --noEmit`.
@@ -54,6 +57,10 @@ async function main(): Promise<void> {
     hostname: '0.0.0.0',
   });
   logger.info({ port: env.PORT }, 'listening');
+
+  // Jarvis voice relay: intercept the WS upgrade on the raw http.Server. The
+  // upgrade event fires before Hono's fetch handler, so the two coexist.
+  attachJarvisWebSocket(server as unknown as HttpServer);
 
   // A1: scheduler backend selection.
   //   default              → EventBridge Scheduler + SQS queue drain
@@ -106,6 +113,8 @@ async function main(): Promise<void> {
     stopQueueDrain();
     stopCanary();
     stopWebhookMonitor();
+    // Close any live Jarvis voice sessions cleanly before the socket closes.
+    await teardownAllJarvisSessions('shutdown').catch(() => {});
     // Await the listener teardown (unsubscribe + delete the ephemeral queue) so
     // those two AWS round-trips are not abandoned on the next-tick process.exit
     // below, which would leak a queue + subscription on every clean shutdown.

@@ -91,7 +91,15 @@ export type KillSwitchName =
   // integration signature verification
   | 'telegram_signature_check_disabled'
   // session processing
-  | 'sessions_frozen';
+  | 'sessions_frozen'
+  // Jarvis voice co-pilot (read-only navigator). jarvis_disabled is the
+  // runtime emergency kill (denies everyone incl. canary, tears down live
+  // sessions); jarvis_voice_disabled drops audio → text-only; jarvis_canary_mode
+  // active = staged rollout (admit allowlisted tokens only). See JARVIS-PLAN.md
+  // §1b H7/H8/H11.
+  | 'jarvis_disabled'
+  | 'jarvis_voice_disabled'
+  | 'jarvis_canary_mode';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -129,6 +137,9 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'chaos_secrets_throttle',
   'telegram_signature_check_disabled',
   'sessions_frozen',
+  'jarvis_disabled',
+  'jarvis_voice_disabled',
+  'jarvis_canary_mode',
 ];
 
 interface CacheEntry {
@@ -235,6 +246,9 @@ export const KILL_SWITCH_META: Record<KillSwitchName, KillSwitchMeta> = {
   hooks_disabled: { description: 'Skip all hook dispatch for agent events.', category: 'Agent Behavior' },
   skills_disabled: { description: 'Skip all skill invocations during agent turns.', category: 'Agent Behavior' },
   sessions_frozen: { description: 'Block new agent turns from being processed.', category: 'Agent Behavior' },
+  jarvis_disabled: { description: 'Jarvis emergency kill. Refuses new voice/text sessions and tears down live ones (denies everyone including canary).', category: 'Agent Behavior' },
+  jarvis_voice_disabled: { description: 'Disable Jarvis audio. Live sessions close 4012 and drop to the text path; text Jarvis still works.', category: 'Agent Behavior' },
+  jarvis_canary_mode: { description: 'Jarvis staged rollout. When active, only allowlisted tokens may open a session.', category: 'Agent Behavior' },
   telegram_posting: { description: 'Block outbound Telegram message sends.', category: 'Integrations' },
   slack_posting: { description: 'Block outbound Slack message sends.', category: 'Integrations' },
   slack_signature_check_disabled: { description: 'Skip HMAC verification on Slack webhooks. Break-glass only.', category: 'Integrations' },

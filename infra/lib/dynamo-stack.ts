@@ -1,4 +1,4 @@
-import { Stack, RemovalPolicy, CfnOutput } from 'aws-cdk-lib';
+import { Stack, RemovalPolicy, CfnOutput, Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import {
   AttributeType,
@@ -8,6 +8,15 @@ import {
   ProjectionType,
 } from 'aws-cdk-lib/aws-dynamodb';
 import type { IKey } from 'aws-cdk-lib/aws-kms';
+import {
+  AwsCustomResource,
+  AwsCustomResourcePolicy,
+  PhysicalResourceId,
+} from 'aws-cdk-lib/custom-resources';
+import { Function as LambdaFunction, Runtime, Code } from 'aws-cdk-lib/aws-lambda';
+import { Rule, Schedule } from 'aws-cdk-lib/aws-events';
+import { LambdaFunction as LambdaTarget } from 'aws-cdk-lib/aws-events-targets';
+import { Role, ServicePrincipal, PolicyStatement, Effect, ManagedPolicy } from 'aws-cdk-lib/aws-iam';
 import { RESOURCE_NAMES, TAGS } from './constants.js';
 import type { BaseStackProps, DynamoOutputs } from './interfaces.js';
 
@@ -57,6 +66,11 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly dashboardTokensTable: Table;
   /** Generic key-value runtime config (daily cost cap, idle timeout, ...). */
   public readonly runtimeConfigTable: Table;
+  // Jarvis voice co-pilot (Phase 1).
+  public readonly jarvisTicketsTable: Table;
+  public readonly jarvisLeasesTable: Table;
+  public readonly jarvisLedgerTable: Table;
+  public readonly jarvisCanaryTable: Table;
 
   constructor(scope: Construct, id: string, props: DynamoStackProps) {
     super(scope, id, props);
@@ -375,6 +389,51 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       sortKey: { name: 'SK', type: AttributeType.STRING },
     });
 
+    // ── Jarvis: WS tickets (H10) ─────────────────────────────────
+    // PK attribute is `ticket` (random 256-bit); single item per ticket, no SK.
+    // TTL=expiresAt (GC only — consume is conditioned on expiresAt>=:now, so
+    // async TTL deletion is NOT the expiry check).
+    this.jarvisTicketsTable = new Table(this, 'JarvisTicketsTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.jarvisTickets,
+      partitionKey: { name: 'ticket', type: AttributeType.STRING },
+      timeToLiveAttribute: 'expiresAt',
+    });
+
+    // ── Jarvis: concurrency leases (H6) ──────────────────────────
+    // PK=`SLOT#<i>` | `TOK#<hash>`. TTL=expiresAt (GC only — the acquire
+    // condition `expiresAt < :now` is the correctness mechanism).
+    this.jarvisLeasesTable = new Table(this, 'JarvisLeasesTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.jarvisLeases,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'expiresAt',
+    });
+
+    // ── Jarvis: spend ledger (H5) ────────────────────────────────
+    // PK=`DAY#<utcDate>` (running aggregate, NO TTL) | `RES#<ownerId>`
+    // (reaped, not TTL'd). GSI res-by-expiry (gpk='RES', expiresAt) drives
+    // the reaper sweep.
+    this.jarvisLedgerTable = new Table(this, 'JarvisLedgerTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.jarvisLedger,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+    });
+    this.jarvisLedgerTable.addGlobalSecondaryIndex({
+      indexName: 'res-by-expiry',
+      partitionKey: { name: 'gpk', type: AttributeType.STRING },
+      sortKey: { name: 'expiresAt', type: AttributeType.NUMBER },
+      projectionType: ProjectionType.ALL,
+    });
+
+    // ── Jarvis: canary allowlist (Reference Contracts D) ─────────
+    // PK=tokenHash. Seeded empty; fail-closed membership check.
+    this.jarvisCanaryTable = new Table(this, 'JarvisCanaryTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.jarvisCanary,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+    });
+
     // ── CfnOutputs for deploy-script consumption ─────────────────
     const tables: Record<string, Table> = {
       Sessions: this.sessionsTable,
@@ -403,9 +462,125 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       Agents: this.agentsTable,
       DashboardTokens: this.dashboardTokensTable,
       RuntimeConfig: this.runtimeConfigTable,
+      JarvisTickets: this.jarvisTicketsTable,
+      JarvisLeases: this.jarvisLeasesTable,
+      JarvisLedger: this.jarvisLedgerTable,
+      JarvisCanary: this.jarvisCanaryTable,
     };
     for (const [name, table] of Object.entries(tables)) {
       new CfnOutput(this, `${name}TableName`, { value: table.tableName });
     }
+
+    // ── Jarvis H7: create-only seed of the launch gate rows ──────
+    // isJarvisEnabled() is fail-closed and DENIES on a MISSING jarvis_disabled
+    // item, so a fresh table would stay disabled even with LAUNCH_ENABLED=true.
+    // We seed BOTH jarvis_canary_mode=active AND jarvis_disabled=inactive,
+    // create-only (ConditionExpression attribute_not_exists + ignore the
+    // conditional-fail) so a redeploy never clobbers an operator-tripped kill.
+    const ksTableName = RESOURCE_NAMES.ddb.killSwitches;
+    const seedKmsActions = ['kms:GenerateDataKey', 'kms:Encrypt', 'kms:Decrypt'];
+    const seedSwitch = (logicalId: string, switchName: string, active: boolean): void => {
+      const call = {
+        service: 'DynamoDB',
+        action: 'putItem',
+        parameters: {
+          TableName: ksTableName,
+          Item: {
+            PK: { S: `SWITCH#${switchName}` },
+            SK: { S: 'STATUS' },
+            active: { BOOL: active },
+            reason: { S: 'seeded by CDK (create-only)' },
+            setBy: { S: 'cdk' },
+            setAt: { S: '1970-01-01T00:00:00.000Z' },
+          },
+          ConditionExpression: 'attribute_not_exists(PK)',
+        },
+        physicalResourceId: PhysicalResourceId.of(`seed-${switchName}`),
+        ignoreErrorCodesMatching: 'ConditionalCheckFailedException',
+      };
+      new AwsCustomResource(this, logicalId, {
+        onCreate: call,
+        onUpdate: call,
+        installLatestAwsSdk: false,
+        policy: AwsCustomResourcePolicy.fromStatements([
+          new PolicyStatement({ effect: Effect.ALLOW, actions: ['dynamodb:PutItem'], resources: [this.killSwitchesTable.tableArn] }),
+          new PolicyStatement({ effect: Effect.ALLOW, actions: seedKmsActions, resources: [props.dataKey.keyArn] }),
+        ]),
+      });
+    };
+    seedSwitch('SeedJarvisCanaryMode', 'jarvis_canary_mode', true);
+    seedSwitch('SeedJarvisDisabled', 'jarvis_disabled', false);
+
+    // ── Jarvis H5: spend-reservation reaper ──────────────────────
+    // Scheduled backstop that returns crashed sessions' unspent estimate to
+    // headroom (the relay also reaps opportunistically at each handshake). The
+    // ledger reclaim is owner-conditioned, so it never frees a replacement's
+    // reservation (mirrors the unit-tested reapReservation()).
+    const appPrefix = RESOURCE_NAMES.ddb.jarvisLedger.replace(/-jarvis-ledger$/, '');
+    const reaperRole = new Role(this, 'JarvisReaperRole', {
+      assumedBy: new ServicePrincipal('lambda.amazonaws.com'),
+      description: 'Jarvis spend-ledger reservation reaper',
+      managedPolicies: [ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaBasicExecutionRole')],
+    });
+    reaperRole.addToPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['dynamodb:Query', 'dynamodb:TransactWriteItems'],
+        resources: [this.jarvisLedgerTable.tableArn, `${this.jarvisLedgerTable.tableArn}/index/*`],
+      }),
+    );
+    reaperRole.addToPolicy(
+      new PolicyStatement({ effect: Effect.ALLOW, actions: seedKmsActions, resources: [props.dataKey.keyArn] }),
+    );
+
+    const reaperSource = [
+      "const { DynamoDBClient, QueryCommand, TransactWriteItemsCommand } = require('@aws-sdk/client-dynamodb');",
+      'const TABLE = process.env.LEDGER_TABLE;',
+      'exports.handler = async () => {',
+      '  const ddb = new DynamoDBClient({});',
+      '  const now = Math.floor(Date.now() / 1000);',
+      '  const q = await ddb.send(new QueryCommand({',
+      '    TableName: TABLE, IndexName: "res-by-expiry",',
+      '    KeyConditionExpression: "gpk = :g AND expiresAt < :now",',
+      '    ExpressionAttributeValues: { ":g": { S: "RES" }, ":now": { N: String(now) } }, Limit: 50,',
+      '  }));',
+      '  let reaped = 0;',
+      '  for (const it of (q.Items || [])) {',
+      '    const ownerId = it.ownerId.S; const utcDate = it.utcDate.S;',
+      '    const rem = Math.max(0, Number(it.estimate?.N || 0) - Number(it.settled?.N || 0));',
+      '    try {',
+      '      await ddb.send(new TransactWriteItemsCommand({ TransactItems: [',
+      '        { Update: { TableName: TABLE, Key: { PK: { S: "DAY#" + utcDate } },',
+      '          ConditionExpression: "reserved >= :rem",',
+      '          UpdateExpression: "SET headroom = headroom + :rem, reserved = reserved - :rem",',
+      '          ExpressionAttributeValues: { ":rem": { N: String(rem) } } } },',
+      '        { Delete: { TableName: TABLE, Key: { PK: { S: "RES#" + ownerId } },',
+      '          ConditionExpression: "ownerId = :o",',
+      '          ExpressionAttributeValues: { ":o": { S: ownerId } } } },',
+      '      ] }));',
+      '      reaped++;',
+      '    } catch (e) { /* concurrent settle/release — skip, owner-conditioned */ }',
+      '  }',
+      '  return { reaped };',
+      '};',
+    ].join('\n');
+
+    const reaper = new LambdaFunction(this, 'JarvisReaperLambda', {
+      functionName: `${appPrefix}-jarvis-reaper`,
+      runtime: Runtime.NODEJS_20_X,
+      handler: 'index.handler',
+      code: Code.fromInline(reaperSource),
+      role: reaperRole,
+      timeout: Duration.minutes(2),
+      memorySize: 256,
+      environment: { LEDGER_TABLE: RESOURCE_NAMES.ddb.jarvisLedger },
+      description: 'Reclaims expired Jarvis spend reservations (H5 crash reaper)',
+    });
+    new Rule(this, 'JarvisReaperSchedule', {
+      ruleName: `${appPrefix}-jarvis-reaper`,
+      description: 'Sweeps expired Jarvis reservations every 5 minutes',
+      schedule: Schedule.rate(Duration.minutes(5)),
+      targets: [new LambdaTarget(reaper)],
+    });
   }
 }

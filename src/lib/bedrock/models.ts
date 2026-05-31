@@ -123,3 +123,29 @@ export function turnCost(
     (cacheWriteInputTokens / 1_000_000) * m.cacheWritePricePer1M
   );
 }
+
+/**
+ * Nova 2 Sonic pricing — per TOKEN, split by speech vs text (verified
+ * JARVIS-PLAN.md §1c, NOT the audio-seconds model). USD per 1K tokens.
+ */
+export const NOVA_SONIC_PRICING = {
+  speechInputPer1K: 0.0034,
+  speechOutputPer1K: 0.0136,
+  textInputPer1K: 0.00006,
+  textOutputPer1K: 0.00024,
+} as const;
+
+/** USD cost for one Nova Sonic turn, reusing the per-token cost path. */
+export function novaSonicTurnCost(
+  speechInTokens: number,
+  speechOutTokens: number,
+  textInTokens: number,
+  textOutTokens: number,
+): number {
+  return (
+    (speechInTokens / 1000) * NOVA_SONIC_PRICING.speechInputPer1K +
+    (speechOutTokens / 1000) * NOVA_SONIC_PRICING.speechOutputPer1K +
+    (textInTokens / 1000) * NOVA_SONIC_PRICING.textInputPer1K +
+    (textOutTokens / 1000) * NOVA_SONIC_PRICING.textOutputPer1K
+  );
+}

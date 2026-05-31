@@ -104,7 +104,19 @@ export interface AuditEvent {
     | 'alert_recipient_removed'
     // v5.7: audit self-silence marker — emitted when a non-allowlisted
     // event is dropped while audit_log_disabled is active.
-    | 'audit_suppressed';
+    | 'audit_suppressed'
+    // Jarvis voice co-pilot (JARVIS-PLAN.md §5). All carry surface:'dashboard'
+    // + detail.origin:'jarvis'. session_start + session_killed are always-audited
+    // (an attacker tripping audit_log_disabled must not hide that a Jarvis session
+    // opened or was force-killed).
+    | 'jarvis_session_start'
+    | 'jarvis_session_end'
+    | 'jarvis_voice_turn'
+    | 'jarvis_query'
+    | 'jarvis_navigate'
+    | 'jarvis_session_killed'
+    | 'jarvis_canary_add'
+    | 'jarvis_canary_remove';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */
@@ -139,6 +151,8 @@ const ALWAYS_AUDITED_ACTIONS: ReadonlySet<AuditEvent['action']> = new Set([
   'panic_force_released',
   'auth_failure',
   'audit_suppressed',
+  'jarvis_session_start',
+  'jarvis_session_killed',
 ]);
 
 // Dedupe window for the 'audit_suppressed' marker so a flood of dropped
