@@ -177,7 +177,7 @@ const envSchema = z.object({
   // and NOVA_HTTP2_TIMEOUT_MS aligns to ≥ the session length.
   NOVA_SONIC_MODEL: z.string().default('amazon.nova-2-sonic-v1:0'),
   JARVIS_MAX_SESSION_SECONDS: z.coerce.number().int().min(1).max(480).default(420),
-  JARVIS_VOICE_ID: z.string().default('Tiffany'),
+  JARVIS_VOICE_ID: z.string().default('tiffany'), // Nova voice ids are lowercase
   JARVIS_MAX_CONCURRENT_SESSIONS: z.coerce.number().int().min(1).default(5),
   // Jarvis renders its spoken voice through Amazon Polly (not Nova's native
   // audio) so it can use a British-male butler voice that Nova's roster lacks.

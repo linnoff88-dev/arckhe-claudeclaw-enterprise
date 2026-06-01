@@ -197,7 +197,10 @@ export function createNovaSonicSession(
         sampleRateHertz: 24000,
         sampleSizeBits: 16,
         channelCount: 1,
-        voiceId: opts.voiceId ?? 'Tiffany',
+        // Nova Sonic voice ids are lowercase (e.g. 'tiffany'); 'Tiffany' is
+        // rejected as an invalid id. This voice is vestigial — Jarvis's spoken
+        // audio comes from Polly — but Nova still requires a VALID id here.
+        voiceId: (opts.voiceId ?? 'tiffany').toLowerCase(),
         encoding: 'base64',
         audioType: 'SPEECH',
       },

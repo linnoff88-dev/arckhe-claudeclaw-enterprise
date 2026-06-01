@@ -314,7 +314,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // Operability knobs — defaults mirror src/config/env.ts so the task is
         // behaviourally identical to today until an operator overrides one.
         NOVA_SONIC_MODEL: process.env.NOVA_SONIC_MODEL ?? 'amazon.nova-2-sonic-v1:0',
-        JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'Tiffany',
+        JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'tiffany',
         JARVIS_MAX_SESSION_SECONDS: process.env.JARVIS_MAX_SESSION_SECONDS ?? '420',
         JARVIS_MAX_CONCURRENT_SESSIONS: process.env.JARVIS_MAX_CONCURRENT_SESSIONS ?? '5',
         // Jarvis spoken voice (Amazon Polly, British-male). Nova does the
