@@ -104,6 +104,7 @@ import {
 import { synthesize } from '../../lib/polly/synth.js';
 import type { Engine, LanguageCode, VoiceId } from '@aws-sdk/client-polly';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
+import { isRootTokenHash } from '../../lib/auth/dashboard-auth.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
 import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
 
@@ -1013,8 +1014,12 @@ async function isStillAdmissible(principal: TokenPrincipal): Promise<boolean> {
     if (panic.active) return false;
     if ((await isKillSwitchActive('dashboard_read_disabled')).active) return false;
     if ((await isKillSwitchActive('bedrock_global')).active) return false;
-    const rec = await lookupToken(principal.tokenHash);
-    if (!rec || !rec.active || isExpired(rec)) return false;
+    // Operators fail-CLOSED on a missing/revoked record; the root/env token is
+    // fail-OPEN (same as step 3 + the HTTP auth path), since it may have no row
+    // in the dashboard-tokens table. Honor an explicit inactive/expired record.
+    const rec = await lookupToken(principal.tokenHash).catch(() => undefined);
+    const explicitlyRevoked = !!rec && (!rec.active || isExpired(rec));
+    if (explicitlyRevoked || (!isRootTokenHash(principal.tokenHash) && !rec)) return false;
     return true;
   } catch {
     return false; // fail-closed
@@ -1051,10 +1056,17 @@ export async function handleJarvisConnection(
     hashPrefix16: resolved.tokenHash.slice(0, 16),
   };
 
-  // 3. Re-validate the token by tokenHash (active + not expired) — a ticket
-  //    minted just before revocation must not connect (H4).
-  const record = await lookupToken(principal.tokenHash).catch(() => null);
-  if (!record || !record.active || isExpired(record)) {
+  // 3. Re-validate the token by tokenHash. Operators are fail-CLOSED — a ticket
+  //    minted just before revocation must not connect (H4). The root/env token is
+  //    env-authenticated and is fail-OPEN exactly like the HTTP auth path
+  //    (dashboard-auth.ts): allow it unless a DDB record explicitly marks it
+  //    inactive/expired, so voice works before/without the dashboard-tokens table
+  //    being seeded (it is empty by default). Without this the strict lookup 4011s
+  //    every root-token voice session — the real reason voice never connected.
+  const record = await lookupToken(principal.tokenHash).catch(() => undefined);
+  const explicitlyRevoked = !!record && (!record.active || isExpired(record));
+  const isRoot = isRootTokenHash(principal.tokenHash);
+  if (explicitlyRevoked || (!isRoot && !record)) {
     releasePending();
     reject(ws, JARVIS_CLOSE.TOKEN_REVOKED, 'token revoked');
     return;

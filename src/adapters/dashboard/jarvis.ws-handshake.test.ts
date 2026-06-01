@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 
 /**
  * Phase 1 WS handshake close-code contract (H4/H6/H8/H11/H15). Drives
@@ -140,6 +141,19 @@ describe('jarvis WS handshake — close codes', () => {
     m.lookupToken.mockResolvedValue(activeToken);
     m.isExpired.mockReturnValue(true);
     expect((await run())._closes[0].code).toBe(4011);
+  });
+
+  it('root/env token connects when the tokens table is empty (fail-open like HTTP, H4)', async () => {
+    const prev = process.env.DASHBOARD_TOKEN;
+    process.env.DASHBOARD_TOKEN = 'root-secret-token-1234567890';
+    const rootHash = createHash('sha256').update(process.env.DASHBOARD_TOKEN).digest('hex');
+    m.consumeWsTicket.mockResolvedValue({ tokenHash: rootHash, role: 'admin', label: 'Root token' });
+    m.lookupToken.mockResolvedValue(null); // dashboard-tokens table is empty / root unseeded
+    const ws = await run();
+    expect(ws._closes.find((c) => c.code === 4011), 'root must not be 4011-rejected').toBeUndefined();
+    expect(ws._sends.some((s) => s.type === 'session_ready')).toBe(true);
+    ws._listeners.close?.();
+    process.env.DASHBOARD_TOKEN = prev;
   });
 
   it('4003 — isJarvisEnabled false (launch flag / kill / canary, H11)', async () => {

@@ -75,6 +75,20 @@ export async function authenticateDashboardToken(
   return null;
 }
 
+/**
+ * True if `hash` is the sha256 of the env root token (DASHBOARD_TOKEN). The root
+ * token is env-authenticated and may have no row in the dashboard-tokens table,
+ * so callers that re-validate a token by hash (e.g. the Jarvis voice handshake)
+ * must treat it the way authenticateDashboardToken does — allow it, honoring only
+ * an explicit inactive/expired DDB record — instead of failing closed on a
+ * missing row. Recovery from an accidental revoke is rotating DASHBOARD_TOKEN.
+ */
+export function isRootTokenHash(hash: string): boolean {
+  const envToken = process.env.DASHBOARD_TOKEN;
+  if (!envToken || envToken === 'REPLACE_ME') return false;
+  return createHash('sha256').update(envToken).digest('hex') === hash;
+}
+
 export function extractBearerToken(
   authHeader: string | undefined,
   queryToken?: string,
