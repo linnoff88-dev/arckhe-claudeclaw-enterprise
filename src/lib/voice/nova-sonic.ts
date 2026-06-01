@@ -203,8 +203,12 @@ export function createNovaSonicSession(
       },
       toolUseOutputConfiguration: { mediaType: 'application/json' },
       toolConfiguration: {
+        // Nova Sonic's bidirectional API wants the tool input schema as a JSON
+        // STRING (unlike Converse, which takes an object). Passing the raw object
+        // makes Nova fail to deserialize the promptStart chunk ("Unable to parse
+        // input chunk"), which tore down every voice turn with a stream error.
         tools: opts.tools.map((t) => ({
-          toolSpec: { name: t.name, description: t.description, inputSchema: { json: t.inputSchema } },
+          toolSpec: { name: t.name, description: t.description, inputSchema: { json: JSON.stringify(t.inputSchema) } },
         })),
       },
     },
