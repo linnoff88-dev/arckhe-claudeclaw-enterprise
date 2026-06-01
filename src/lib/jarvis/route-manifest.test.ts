@@ -5,11 +5,30 @@ import { fileURLToPath } from 'node:url';
 import {
   buildManifestSlice,
   isRouteAllowed,
+  resolveRoute,
   RESOURCE_META,
   JARVIS_RESOURCES,
   ROUTE_TABLE,
   type JarvisRole,
 } from './route-manifest.js';
+
+describe('resolveRoute (fuzzy navigate target)', () => {
+  it('resolves labels, paths, and near-misses to the allowed route', () => {
+    expect(resolveRoute('admin', 'Memories')).toBe('/memories');
+    expect(resolveRoute('admin', 'memories')).toBe('/memories');
+    expect(resolveRoute('admin', '/memories')).toBe('/memories');
+    expect(resolveRoute('admin', 'memory')).toBe('/memories');
+    expect(resolveRoute('admin', 'overview')).toBe('/');
+    expect(resolveRoute('admin', 'audit log')).toBe('/audit');
+  });
+  it('returns null for a gross mishearing rather than guessing wrong', () => {
+    expect(resolveRoute('admin', 'knowledge')).toBeNull();
+    expect(resolveRoute('admin', '')).toBeNull();
+  });
+  it('does not resolve an above-role route for a viewer', () => {
+    expect(resolveRoute('viewer', 'kill switches')).toBeNull();
+  });
+});
 
 describe('route-manifest — canonical resource matrix (Reference Contracts C)', () => {
   it('gates every launch resource at viewer EXCEPT audit (operator)', () => {

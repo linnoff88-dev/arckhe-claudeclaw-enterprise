@@ -41,6 +41,8 @@ export class VoiceClient {
   private closing = false;
   private listening = false;
   private bargingIn = false;
+  // Consecutive loud mic frames while Jarvis is speaking → client-side barge-in.
+  private bargeFrames = 0;
   // Cancellation generation: bumped by disconnect() so any in-flight connect()
   // or startListening() that resolves afterwards bails instead of opening a
   // socket or the mic after the user left the widget (Codex review).
@@ -234,7 +236,18 @@ export class VoiceClient {
     this.glow.attachInput(this.source); // parallel tap (must NOT disconnect source)
     this.worklet.port.onmessage = (e: MessageEvent) => {
       const data = e.data as { type?: string; buffer?: ArrayBuffer };
-      if (data.type === 'audio' && data.buffer) this.send({ type: 'audio_in', b64: toBase64(data.buffer) });
+      if (data.type !== 'audio' || !data.buffer) return;
+      // Instant barge-in: if Jarvis is mid-speech and the user starts talking,
+      // cut Jarvis off right away rather than waiting for Nova's slower signal.
+      if (this.isSpeaking() && rms16(data.buffer) > BARGEIN_RMS) {
+        if (++this.bargeFrames >= BARGEIN_FRAMES) {
+          this.bargeFrames = 0;
+          this.bargein();
+        }
+      } else {
+        this.bargeFrames = 0;
+      }
+      this.send({ type: 'audio_in', b64: toBase64(data.buffer) });
     };
   }
 
@@ -260,7 +273,8 @@ export class VoiceClient {
     src.onended = () => this.activeSources.delete(src);
   }
 
-  bargein(): void {
+  /** Stop + drop all scheduled Jarvis audio immediately. */
+  private stopPlayback(): void {
     for (const s of this.activeSources) {
       try {
         s.stop();
@@ -270,6 +284,15 @@ export class VoiceClient {
     }
     this.activeSources.clear();
     this.playbackUntil = 0;
+  }
+
+  /** True while Jarvis's audio is still scheduled to play. */
+  private isSpeaking(): boolean {
+    return !!this.ctx && this.ctx.currentTime < this.playbackUntil;
+  }
+
+  bargein(): void {
+    this.stopPlayback();
     // Drop any in-flight audio_out until the server acks the barge-in, so a late
     // frame doesn't resume the response the user just interrupted.
     this.bargingIn = true;
@@ -303,6 +326,15 @@ export class VoiceClient {
         setState('speaking');
         this.glow.setState('speaking');
         this.playback(String(msg.b64 ?? ''), typeof msg.rate === 'number' ? msg.rate : 24000);
+        break;
+      case 'interrupt':
+        // The user started talking — stop Jarvis's audio now, but keep accepting
+        // the next reply (the server already superseded the interrupted one).
+        this.stopPlayback();
+        if (this.listening) {
+          setState('listening');
+          this.glow.setState('listening');
+        }
         break;
       case 'transcript': {
         const text = String(msg.text ?? '');
@@ -386,6 +418,24 @@ let _shared: VoiceClient | null = null;
 export function getVoiceClient(): VoiceClient {
   if (!_shared) _shared = new VoiceClient();
   return _shared;
+}
+
+// Client-side barge-in tuning: RMS over a 16-bit PCM frame (0..1). Normal speech
+// sits ~0.1-0.3; 0.08 over a few frames means the user is genuinely talking, not
+// room noise, so we cut Jarvis off without false-triggering on a stray sound.
+const BARGEIN_RMS = 0.08;
+const BARGEIN_FRAMES = 3;
+
+/** RMS amplitude (0..1) of a 16-bit little-endian PCM frame. */
+function rms16(buffer: ArrayBuffer): number {
+  const a = new Int16Array(buffer);
+  if (a.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const v = a[i] / 32768;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / a.length);
 }
 
 // ── base64 helpers ──────────────────────────────────────────────────

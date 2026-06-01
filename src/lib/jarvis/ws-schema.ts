@@ -54,6 +54,9 @@ export type JarvisRelayMessage =
   | { type: 'tool_call'; toolUseId: string; toolName: JarvisToolName; input: Record<string, unknown> }
   | { type: 'speaking_start' }
   | { type: 'speaking_stop' }
+  // Stop playing Jarvis's audio immediately (the user started talking). Distinct
+  // from barge_in_ack: the client stops playback but keeps accepting the NEXT reply.
+  | { type: 'interrupt' }
   | { type: 'barge_in_ack' }
   | { type: 'error'; code: string; message: string }
   | { type: 'close'; code: number; reason: string }

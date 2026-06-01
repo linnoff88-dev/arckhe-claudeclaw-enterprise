@@ -257,10 +257,18 @@ export function createNovaSonicSession(
     if (e.textOutput) {
       const content = String(e.textOutput.content ?? '');
       const role = (e.textOutput.role === 'USER' ? 'USER' : 'ASSISTANT') as 'USER' | 'ASSISTANT';
-      // Barge-in: Nova marks an interrupted assistant turn; forward once.
-      if (/interrupted/i.test(content) && !barInterrupted) {
-        barInterrupted = true;
-        callbacks.onBargeIn();
+      // A real user turn resets the per-turn barge-in latch so the next
+      // interruption is detected again.
+      if (role === 'USER') barInterrupted = false;
+      // Nova marks an interrupted assistant turn with an "{interrupted:true}"
+      // textOutput. Handle it as a barge-in, but NEVER forward it — otherwise the
+      // marker gets spoken/shown as a turn.
+      if (/interrupted/i.test(content)) {
+        if (!barInterrupted) {
+          barInterrupted = true;
+          callbacks.onBargeIn();
+        }
+        return;
       }
       callbacks.onTextTranscript(content, role);
       return;

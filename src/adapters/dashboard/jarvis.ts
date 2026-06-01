@@ -48,6 +48,7 @@ import {
 import {
   buildManifestSlice,
   isRouteAllowed,
+  resolveRoute,
   ROLE_RANK,
   type JarvisResource,
 } from '../../lib/jarvis/route-manifest.js';
@@ -457,7 +458,8 @@ async function dispatchTool(
   try {
     switch (tu.name) {
       case 'navigate': {
-        const route = String(tu.input.route ?? '');
+        const raw = String(tu.input.route ?? '');
+        const route = resolveRoute(principal.role, raw) ?? raw;
         const allowed = isRouteAllowed(principal.role, route);
         counts.navigateCount += 1;
         void writeAudit({
@@ -466,7 +468,7 @@ async function dispatchTool(
           userId: principal.hashPrefix16,
           operatorLabel: principal.label,
           result: allowed ? 'ok' : 'blocked',
-          detail: { origin: 'jarvis', sessionId, route, allowed },
+          detail: { origin: 'jarvis', sessionId, route, rawRoute: raw, allowed },
         });
         if (!allowed) return toolResult({ error: 'ROUTE_FORBIDDEN', route }, 'error');
         // Tell the browser to setLocation. (Browser also re-validates.)
@@ -862,22 +864,28 @@ function buildSystemPrompt(
   const routes = slice.routes.map((r) => `${r.route} (${r.label})`).join(', ');
   const resources = slice.resources.map((r) => r.resource).join(', ');
   return [
-    'You are Jarvis, a read-only voice/text co-pilot inside the ClaudeClaw Enterprise dashboard.',
-    `You are acting for ${principal.label} (role: ${principal.role}).`,
+    'You are Jarvis, a warm, concise British butler and read-only co-pilot inside the ClaudeClaw Enterprise dashboard.',
+    `You are speaking with ${principal.label} (role: ${principal.role}).`,
     '',
-    'You can LOOK and REPORT but you cannot change anything. If the user asks you to change, set, flip, trip, delete, or create something, say that write actions are not enabled yet.',
+    'STYLE — this is a spoken conversation, so sound like a person, not a menu:',
+    '- Keep replies to one or two short sentences. No lists, no markdown.',
+    '- NEVER read out routes, tabs, resources, or your capabilities. Do not recite what you can do unless explicitly asked, and even then keep it to a sentence.',
+    '- Speak small numbers as words, large numbers as digits, and use relative time.',
     '',
-    'Tools:',
-    '- navigate(route): move the dashboard to one of the allowed routes.',
+    'You can LOOK and REPORT but cannot change anything. If asked to change, set, flip, delete, or create something, say writing is not enabled yet.',
+    '',
+    'Tools (call them silently, do not talk about them):',
+    '- navigate(route): move the dashboard to a page. Pass the closest matching route; near-misses are resolved for you.',
     '- query(resource, params?): read dashboard data to report it.',
     '- read_view(): summarize what is on screen.',
     '- highlight(target): point at a card or row.',
     '',
-    `Allowed routes: ${routes}.`,
-    `Allowed query resources: ${resources}.`,
+    'NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short line (e.g. "Here is Memories, sir."). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.',
     '',
-    'Narration rules: be concise; speak small numbers as words and large numbers as digits; use relative time; no markdown; after navigating or querying, give a one-line summary.',
-    'Security: you act as the signed-in user. If a read is refused, say you do not have permission for that role. Never read tokens, secrets, or anything that looks like a credential out loud — if a value looks like a credential, just say there is a credential there without reading it. Proactively mention any active kill switches when relevant.',
+    `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
+    `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,
+    '',
+    'Security: you act as the signed-in user. If a read is refused, say you lack permission for that role. Never read tokens, secrets, or credentials aloud — if a value looks like a credential, just say there is one without reading it. Mention an active kill switch only when relevant.',
   ].join('\n');
 }
 
@@ -1136,10 +1144,12 @@ export async function handleJarvisConnection(
   // exact text (a leading text + a trailing spoken-transcript). We speak each NEW
   // utterance via Polly AS IT ARRIVES — Nova does not reliably emit an
   // end-of-turn marker, so buffering-until-end left responses transcribed but
-  // never spoken. `lastAssistantText` dedupes the repeat; `speakTurn` is bumped
-  // on every new user turn / barge-in so a synth resolving after the user moved
-  // on is discarded.
-  let lastAssistantText = '';
+  // never spoken. `spokenThisTurn` dedupes Nova's repeats across the WHOLE turn
+  // (the leading + trailing copies interleave, so a one-step check misses them);
+  // it's cleared at the start of each user turn. `speakTurn` is bumped on every
+  // new user turn / barge-in so a synth resolving after the user moved on is
+  // discarded.
+  const spokenThisTurn = new Set<string>();
   let speakTurn = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1344,7 +1354,11 @@ export async function handleJarvisConnection(
 
       if (BROWSER_SIDE_TOOLS.has(toolName as never)) {
         if (toolName === 'navigate') {
-          const route = String(input.route ?? '');
+          const raw = String(input.route ?? '');
+          // Resolve a misheard/loose target ("memories", "memory", a label) to
+          // the closest allowed route, and navigate THERE (not the raw string).
+          const route = resolveRoute(principal.role, raw) ?? raw;
+          input.route = route;
           const allowed = isRouteAllowed(principal.role, route);
           void writeAudit({
             action: 'jarvis_navigate',
@@ -1352,7 +1366,7 @@ export async function handleJarvisConnection(
             userId: principal.hashPrefix16,
             operatorLabel: principal.label,
             result: allowed ? 'ok' : 'blocked',
-            detail: { origin: 'jarvis', sessionId, route, allowed },
+            detail: { origin: 'jarvis', sessionId, route, rawRoute: raw, allowed },
           });
           if (!allowed) return { error: 'ROUTE_FORBIDDEN', route };
         }
@@ -1412,11 +1426,12 @@ export async function handleJarvisConnection(
     onTextTranscript: (text, role) => {
       if (role === 'USER') {
         if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
-        // A new user turn — the next assistant audio is fresh, stop suppressing,
-        // and supersede any in-flight Polly synth from the previous turn (barge-in).
+        // The user is talking → tell the browser to cut off any of Jarvis's audio
+        // still playing, supersede the in-flight synth, and start a fresh turn.
+        send(ws, { type: 'interrupt' });
         suppressAudioOut = false;
         speakTurn += 1;
-        lastAssistantText = '';
+        spokenThisTurn.clear();
         turnCount += 1;
         // H13: re-validate token + gates on EVERY user turn; trip → close 4009.
         void (async () => {
@@ -1425,10 +1440,10 @@ export async function handleJarvisConnection(
         return;
       }
       // ASSISTANT. The empty-text end-of-turn marker is a no-op now (we speak per
-      // utterance). Drop Nova's exact-duplicate text (leading + trailing), then
-      // show + SPEAK this utterance immediately so the reply is actually voiced.
-      if (!text || text === lastAssistantText) return;
-      lastAssistantText = text;
+      // utterance). Drop anything already spoken THIS turn (Nova repeats + the
+      // copies interleave), then show + SPEAK this utterance so the reply is voiced.
+      if (!text || spokenThisTurn.has(text)) return;
+      spokenThisTurn.add(text);
       send(ws, { type: 'transcript', text, role: 'assistant', final: true });
       void speakViaPolly(text, speakTurn);
       // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
@@ -1445,12 +1460,12 @@ export async function handleJarvisConnection(
       })();
     },
     onBargeIn: () => {
-      // Nova detected real speech and interrupted itself, so its old output has
-      // already stopped — resume forwarding and supersede any in-flight Polly
-      // synth so it never reaches the browser after the user spoke over it.
+      // Nova detected real speech over Jarvis — stop the browser playback,
+      // supersede any in-flight Polly synth, and ack so the client resumes.
       suppressAudioOut = false;
       speakTurn += 1;
-      lastAssistantText = '';
+      spokenThisTurn.clear();
+      send(ws, { type: 'interrupt' });
       send(ws, { type: 'barge_in_ack' });
     },
     onUsage: (u: NovaSonicUsage): void => {
@@ -1584,10 +1599,12 @@ export async function handleJarvisConnection(
         if (msg.b64) novaSession?.pushAudio(msg.b64);
         break;
       case 'barge_in':
-        // Suppress the interrupted response's remaining audio BEFORE acking, so
-        // no old frame is forwarded once the client resumes accepting (Codex
-        // review). Cleared on the next user turn.
+        // The client (its mic-level VAD or a tap) says the user interrupted.
+        // Supersede the in-flight Polly synth and any remaining reply so no old
+        // frame is voiced, then ack so the client resumes accepting audio.
         suppressAudioOut = true;
+        speakTurn += 1;
+        spokenThisTurn.clear();
         send(ws, { type: 'barge_in_ack' });
         break;
       case 'tool_result': {

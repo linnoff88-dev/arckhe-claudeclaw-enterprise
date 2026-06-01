@@ -179,3 +179,27 @@ export function isRouteAllowed(role: JarvisRole, target: string): boolean {
   }
   return false;
 }
+
+/**
+ * Resolve a loose navigate target to the closest ALLOWED route for the role.
+ * Speech mishears route names, so accept exact paths, label matches ("Memories"
+ * / "memories" / "memory"), and path tails. Returns null when nothing is a
+ * confident match (the caller then asks the user instead of guessing wrong).
+ */
+export function resolveRoute(role: JarvisRole, raw: string): string | null {
+  const cleaned = (raw ?? '').toLowerCase().trim();
+  if (!cleaned) return null;
+  const asPath = cleaned.startsWith('/') ? cleaned : '/' + cleaned;
+  if (isRouteAllowed(role, asPath)) return asPath.split('?')[0].replace(/\/+$/, '') || '/';
+  const allowed = ROUTE_TABLE.filter((r) => r.route === '/jarvis' || visible(r.minRole, role));
+  const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const w = norm(cleaned);
+  if (!w) return null;
+  // exact label / path-tail
+  let hit = allowed.find((r) => norm(r.label) === w || norm(r.route) === w);
+  // one contains the other (≥4 chars so short words don't over-match)
+  if (!hit && w.length >= 4) hit = allowed.find((r) => { const l = norm(r.label); return l.includes(w) || w.includes(l); });
+  // shared 4-char prefix (e.g. "memory" → "memories")
+  if (!hit && w.length >= 4) hit = allowed.find((r) => norm(r.label).startsWith(w.slice(0, 4)));
+  return hit ? hit.route : null;
+}
