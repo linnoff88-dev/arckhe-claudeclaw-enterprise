@@ -1133,6 +1133,10 @@ export async function handleJarvisConnection(
   // to speech at end-of-turn. `speakTurn` is bumped on every new user turn and on
   // barge-in so a synth that resolves after the user moved on is discarded.
   let assistantSpeech = '';
+  // Nova emits each assistant turn's text twice (a leading text + a trailing
+  // spoken-transcript), so dedupe the exact repeat to avoid Jarvis saying it
+  // twice and the transcript showing it twice.
+  let lastAssistantText = '';
   let speakTurn = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1408,17 +1412,25 @@ export async function handleJarvisConnection(
       if (role === 'ASSISTANT' && !text) {
         const toSpeak = assistantSpeech;
         assistantSpeech = '';
+        lastAssistantText = '';
         void speakViaPolly(toSpeak, speakTurn);
         return;
       }
+      // Drop Nova's exact-duplicate assistant text (leading + trailing transcript)
+      // so it isn't spoken or shown twice.
+      if (role === 'ASSISTANT' && text && text === lastAssistantText) return;
       if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
-      if (role === 'ASSISTANT' && text) assistantSpeech += text;
+      if (role === 'ASSISTANT' && text) {
+        lastAssistantText = text;
+        assistantSpeech += assistantSpeech ? ' ' + text : text;
+      }
       if (role === 'USER') {
         // A new user turn — the next assistant audio is fresh, stop suppressing,
         // and supersede any in-flight Polly synth from the previous turn.
         suppressAudioOut = false;
         speakTurn += 1;
         assistantSpeech = '';
+        lastAssistantText = '';
         turnCount += 1;
         // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
         void (async () => {

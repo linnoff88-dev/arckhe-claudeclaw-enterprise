@@ -309,7 +309,11 @@ export function createNovaSonicSession(
     }
     // Feed the result back into the stream (contentStart TOOL → toolResult → contentEnd).
     const toolContentName = randomUUID();
-    queue.push({ contentStart: { promptName, contentName: toolContentName, type: 'TOOL', role: 'TOOL', toolResultInputConfiguration: { toolUseId: id, type: 'TEXT', textInputConfiguration: { mediaType: 'application/json' } } } });
+    // Nova requires the tool-result media type to be text/plain (NOT
+    // application/json) — application/json fails the turn with "Tool result
+    // media type must be one of: [text/plain]" and kills the stream. The content
+    // is still the JSON string; Nova reads it as a text blob.
+    queue.push({ contentStart: { promptName, contentName: toolContentName, type: 'TOOL', role: 'TOOL', toolResultInputConfiguration: { toolUseId: id, type: 'TEXT', textInputConfiguration: { mediaType: 'text/plain' } } } });
     queue.push({ toolResult: { promptName, contentName: toolContentName, content: JSON.stringify(result) } });
     queue.push({ contentEnd: { promptName, contentName: toolContentName } });
   }
