@@ -33,9 +33,9 @@ describe('ws-ticket (H10)', () => {
   });
 
   it('consumes a valid ticket atomically and returns the principal', async () => {
-    send.mockResolvedValue({ Attributes: { tokenHash: 'h', role: 'viewer', label: 'V' } });
+    send.mockResolvedValue({ Attributes: { tokenHash: 'h', role: 'viewer', label: 'V', greet: true } });
     const p = await consumeWsTicket('some-ticket');
-    expect(p).toEqual({ tokenHash: 'h', role: 'viewer', label: 'V' });
+    expect(p).toEqual({ tokenHash: 'h', role: 'viewer', label: 'V', greet: true });
 
     const cmd = send.mock.calls[0][0];
     expect(cmd.constructor.name).toBe('DeleteCommand');

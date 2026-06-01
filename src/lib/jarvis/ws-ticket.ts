@@ -34,6 +34,9 @@ export interface TicketPrincipal {
   tokenHash: string;
   role: JarvisRole;
   label: string;
+  /** Whether the session should open with the spoken greeting. False on a
+   *  transient reconnect so "How are you, sir?" doesn't replay. Defaults true. */
+  greet?: boolean;
 }
 
 function nowSec(): number {
@@ -45,7 +48,7 @@ function nowSec(): number {
  * never stored — only the resolved {tokenHash, role, label}. Returns the opaque
  * ticket id the client passes as the subprotocol value.
  */
-export async function mintWsTicket(principal: TokenPrincipal): Promise<string> {
+export async function mintWsTicket(principal: TokenPrincipal, greet = true): Promise<string> {
   const ticket = randomBytes(32).toString('base64url'); // 256-bit
   const expiresAt = nowSec() + TICKET_TTL_SECONDS;
   await ddb().send(
@@ -56,6 +59,7 @@ export async function mintWsTicket(principal: TokenPrincipal): Promise<string> {
         tokenHash: principal.tokenHash,
         role: principal.role,
         label: principal.label,
+        greet,
         expiresAt,
       },
     }),
@@ -82,10 +86,10 @@ export async function consumeWsTicket(ticket: string): Promise<TicketPrincipal |
       }),
     );
     const item = out.Attributes as
-      | { tokenHash?: string; role?: JarvisRole; label?: string }
+      | { tokenHash?: string; role?: JarvisRole; label?: string; greet?: boolean }
       | undefined;
     if (!item?.tokenHash || !item.role) return null;
-    return { tokenHash: item.tokenHash, role: item.role, label: item.label ?? '' };
+    return { tokenHash: item.tokenHash, role: item.role, label: item.label ?? '', greet: item.greet !== false };
   } catch (err) {
     const name = (err as { name?: string }).name ?? '';
     if (name === 'ConditionalCheckFailedException') return null; // consumed or expired

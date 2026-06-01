@@ -328,8 +328,11 @@ export function createNovaSonicSession(
       const body = resp.body;
       if (!body) return;
       for await (const out of body as AsyncIterable<{ chunk?: { bytes?: Uint8Array } } & Record<string, unknown>>) {
-        if (out.modelStreamErrorException || out.internalServerException || out.validationException || out.throttlingException) {
-          callbacks.onError(new Error('nova stream error'));
+        const exc = out.modelStreamErrorException ?? out.internalServerException ?? out.validationException ?? out.throttlingException;
+        if (exc) {
+          const detail = errMessage(exc);
+          logger.warn({ detail }, 'nova-sonic stream error event');
+          callbacks.onError(new Error(`nova stream error: ${detail}`));
           continue;
         }
         const bytes = out.chunk?.bytes;
@@ -342,7 +345,11 @@ export function createNovaSonicSession(
         }
       }
     } catch (err) {
-      if (active) callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+      // Surface the REAL cause: the SDK can throw a non-Error object on a
+      // deserialization failure, which String()'d to "[object Object]" before.
+      const msg = errMessage(err);
+      logger.warn({ err: msg }, 'nova-sonic output stream threw');
+      if (active) callbacks.onError(new Error(msg));
     } finally {
       active = false;
       callbacks.onClose();
@@ -380,4 +387,20 @@ export function createNovaSonicSession(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+}
+
+/** Pull a readable string out of an unknown error/exception (the Bedrock SDK can
+ *  throw a non-Error object on a deserialization failure). */
+function errMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === 'object') {
+    const o = e as Record<string, unknown>;
+    if (typeof o.message === 'string') return o.message;
+    try {
+      return JSON.stringify(o).slice(0, 400);
+    } catch {
+      return '[unserializable error]';
+    }
+  }
+  return String(e);
 }

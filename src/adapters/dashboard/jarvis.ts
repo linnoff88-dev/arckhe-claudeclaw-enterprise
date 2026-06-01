@@ -180,7 +180,10 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     // revalidation can stay strictly fail-closed by tokenHash. For the env root
     // token, synchronously ensure the seed before issuing a ticket.
     await ensureTokenRow(principal, extractBearerToken(c.req.header('authorization')));
-    const ticket = await mintWsTicket(principal);
+    // The client asks to skip the spoken greeting on a transient reconnect so it
+    // doesn't replay "How are you, sir?" each time the stream blips.
+    const body = (await c.req.json().catch(() => ({}))) as { greet?: boolean };
+    const ticket = await mintWsTicket(principal, body.greet !== false);
     return c.json({ ticket });
   });
 
@@ -1530,8 +1533,9 @@ export async function handleJarvisConnection(
 
   // Greet the user the instant the session is live — Jarvis speaks first (the
   // butler "How are you, sir?" the user expects) instead of waiting for them to
-  // talk. Caption + British-voice audio go out on the current (greeting) turn.
-  if (env.JARVIS_GREETING.trim()) {
+  // talk. Skipped on a transient reconnect (ticket greet=false) so it never
+  // replays. Caption + British-voice audio go out on the current (greeting) turn.
+  if (resolved.greet !== false && env.JARVIS_GREETING.trim()) {
     send(ws, { type: 'transcript', text: env.JARVIS_GREETING, role: 'assistant', final: true });
     void speakViaPolly(env.JARVIS_GREETING, speakTurn);
   }

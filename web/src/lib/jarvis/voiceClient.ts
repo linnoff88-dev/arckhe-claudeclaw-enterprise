@@ -66,6 +66,9 @@ export class VoiceClient {
       const res = await fetch('/api/jarvis/ws-ticket', {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+        // Greet only on a fresh, user-initiated connect — not on a transient
+        // auto-reconnect (which would replay "How are you, sir?").
+        body: JSON.stringify({ greet: this.reconnectAttempts === 0 }),
       });
       if (g !== this.gen) return; // disconnected while the ticket was in flight
       if (res.status === 503) {
