@@ -76,10 +76,16 @@ export function drawHud(
   arcs(R * 0.74, -med * 1.35, 5, 0.4, 1.5, 0.32 + level * 0.45, CYAN);
   arcs(R * 0.66, med * 0.8, 2, 0.9, 1.2, 0.22 + level * 0.35, CYAN);
 
-  // 3 — reactive equalizer halo
+  // 3 — reactive equalizer halo. The AI (speaking) reads LOUDER than the user
+  // (listening): taller, brighter bars plus a closed "voiceprint" ring, so it's
+  // implicitly obvious who is talking — your voice vs Jarvis's.
+  const ai = state === 'speaking';
   const baseR = R * 0.52;
   const N = 72;
-  ctx.shadowBlur = 6;
+  const lenScale = ai ? 30 : 17;
+  const barW = ai ? 2.2 : 1.3;
+  const aBoost = ai ? 0.26 : 0.1;
+  ctx.shadowBlur = ai ? 9 : 5;
   ctx.shadowColor = `rgba(${tip},0.9)`;
   for (let i = 0; i < N; i++) {
     const a = (i / N) * Math.PI * 2 - Math.PI / 2 + med * 0.25;
@@ -87,18 +93,45 @@ export function drawHud(
     const bi = Math.floor(pos);
     const f = pos - bi;
     const b = (bands[bi % 5] || 0) * (1 - f) + (bands[(bi + 1) % 5] || 0) * f;
-    const len = 2.5 + b * 22 + level * 5;
+    const len = 2.5 + b * lenScale + level * (ai ? 8 : 4);
     const co = Math.cos(a);
     const si = Math.sin(a);
-    const al = 0.12 + b * 0.7 + level * 0.18;
+    const al = aBoost + b * 0.7 + level * 0.18;
     ctx.beginPath();
     ctx.moveTo(co * baseR, si * baseR);
     ctx.lineTo(co * (baseR + len), si * (baseR + len));
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = `rgba(${tip},${Math.min(0.95, al)})`;
+    ctx.lineWidth = barW;
+    ctx.strokeStyle = `rgba(${tip},${Math.min(0.97, al)})`;
     ctx.stroke();
   }
   ctx.shadowBlur = 0;
+
+  // AI voiceprint ring — a closed loop that breathes with the bands, drawn only
+  // while Jarvis speaks. Gives the AI an extra, distinct layer the user's input
+  // visual does not have.
+  if (ai) {
+    const wr = R * 0.49;
+    ctx.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2 - Math.PI / 2;
+      const pos = (i / N) * 5;
+      const bi = Math.floor(pos);
+      const f = pos - bi;
+      const b = (bands[bi % 5] || 0) * (1 - f) + (bands[(bi + 1) % 5] || 0) * f;
+      const r = wr + b * 12 + level * 4;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.lineWidth = 1.6;
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = `rgba(${accent},0.9)`;
+    ctx.strokeStyle = `rgba(${accent},${0.45 + level * 0.45})`;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
 
   // 4 — radar sweep (fading trailing wedge)
   const sweepR = R * 0.5;

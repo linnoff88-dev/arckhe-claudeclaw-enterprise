@@ -22,10 +22,8 @@ import {
   registerNavigate,
   loadJarvisManifest,
 } from '../lib/jarvis/tools';
-import { VoiceClient } from '../lib/jarvis/voiceClient';
-import { glowDriveRef } from '../lib/jarvis/glowEngine';
-import { drawHud } from '../lib/jarvis/hudRender';
-import type { JarvisSessionState } from '../lib/jarvis/tools';
+import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
+import { OrbCanvas } from './OrbCanvas';
 import '../lib/jarvis/jarvis.css';
 
 // Drag tuning: a press must travel this far before it counts as a drag (so a
@@ -34,7 +32,7 @@ const DRAG_THRESHOLD = 6;
 const ORB_SIZE = 76;
 
 export function JarvisWidget(): preact.JSX.Element | null {
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
   const clientRef = useRef<VoiceClient | null>(null);
   // Active drag gesture (null when not dragging). suppressClickRef swallows the
   // click that fires at the end of a drag so a reposition never toggles the mic.
@@ -44,8 +42,9 @@ export function JarvisWidget(): preact.JSX.Element | null {
   useEffect(() => {
     registerNavigate(setLocation);
     void loadJarvisManifest();
-    clientRef.current = new VoiceClient();
-    return () => clientRef.current?.disconnect();
+    // Shared client — do NOT disconnect on unmount; the /jarvis hero orb may own
+    // the same live session (the widget is global and effectively never unmounts).
+    clientRef.current = getVoiceClient();
   }, []);
 
   const state = jarvisState.value;
@@ -61,7 +60,9 @@ export function JarvisWidget(): preact.JSX.Element | null {
     if (!root.className.includes('jarvis-')) root.classList.add('jarvis-idle');
   }, []);
 
-  if (!enabled) return null;
+  // The /jarvis tab IS the orb (full immersive experience), so the floating
+  // widget steps aside there to avoid two orbs competing for one session.
+  if (!enabled || location === '/jarvis') return null;
 
   function onMicClick() {
     const c = clientRef.current;
@@ -205,34 +206,6 @@ function useNavChipDismiss(ts: number | undefined) {
     }, 4000);
     return () => clearTimeout(t);
   }, [ts]);
-}
-
-/** The arc-reactor HUD ring — a leaf that reads glowDriveRef each frame (no
- *  signals) and renders the cinematic Jarvis HUD via drawHud. `state` drives the
- *  accent colour + spin; it's read through a ref so the rAF loop never restarts. */
-function OrbCanvas({ state }: { state: JarvisSessionState }): preact.JSX.Element {
-  const ref = useRef<HTMLCanvasElement | null>(null);
-  const stateRef = useRef<JarvisSessionState>(state);
-  stateRef.current = state;
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const size = 132;
-    canvas.width = size * dpr;
-    canvas.height = size * dpr;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.scale(dpr, dpr);
-    let raf = 0;
-    const draw = (ts: number) => {
-      drawHud(ctx, ts, glowDriveRef, stateRef.current, size);
-      raf = requestAnimationFrame(draw);
-    };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, []);
-  return <canvas ref={ref} class="jarvis-orb-canvas" aria-hidden="true" style={{ width: 132, height: 132 }} />;
 }
 
 /** Draws a reticle around the element the voice referenced; tracks scroll/resize. */

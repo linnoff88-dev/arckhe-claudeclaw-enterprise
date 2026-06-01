@@ -375,6 +375,16 @@ export class VoiceClient {
   }
 }
 
+// Shared singleton: the floating widget AND the /jarvis hero orb drive ONE
+// client. A token gets exactly one live session (a second would be rejected at
+// the lease with close 4000), and the shared jarvisState/caption signals keep
+// both surfaces in sync — start a session on one, see it on the other.
+let _shared: VoiceClient | null = null;
+export function getVoiceClient(): VoiceClient {
+  if (!_shared) _shared = new VoiceClient();
+  return _shared;
+}
+
 // ── base64 helpers ──────────────────────────────────────────────────
 function toBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);

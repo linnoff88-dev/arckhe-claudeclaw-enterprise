@@ -34,8 +34,8 @@
 @keyframes orb-spin { to { transform: rotate(360deg); } }
 .jarvis-orb {
   position: relative;
-  width: 52px;
-  height: 52px;
+  width: var(--jarvis-orb-size, 52px);
+  height: var(--jarvis-orb-size, 52px);
   border-radius: 9999px;
   border: none;
   cursor: pointer;
@@ -58,7 +58,7 @@
 .jarvis-orb::before {
   content: '';
   position: absolute;
-  inset: 7px;
+  inset: 13.5%;
   border-radius: 9999px;
   background: conic-gradient(from 0deg,
     rgba(174, 243, 255, 0) 0deg, rgba(174, 243, 255, 0.55) 14deg, rgba(174, 243, 255, 0) 28deg,
@@ -76,8 +76,8 @@
 .jarvis-orb::after {
   content: '';
   position: absolute;
-  width: 9px;
-  height: 9px;
+  width: 17%;
+  height: 17%;
   border-radius: 9999px;
   background: #fff;
   box-shadow: 0 0 8px 2px #aef3ff, 0 0 16px 4px rgba(43, 210, 255, 0.8);
@@ -159,8 +159,90 @@
   transition: all 140ms var(--ease-out, ease-out);
 }
 
+/* ── Immersive /jarvis stage (the hero experience) ───────────────── */
+.jarvis-stage {
+  position: relative;
+  min-height: calc(100vh - 8rem);
+  border-radius: 20px;
+  overflow: hidden;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(120% 90% at 50% 16%, rgba(43, 210, 255, 0.10), transparent 55%),
+    radial-gradient(100% 100% at 50% 122%, rgba(10, 132, 200, 0.16), transparent 60%),
+    linear-gradient(180deg, #061320 0%, #03070e 100%);
+}
+/* faint scanning grid, masked to a soft vignette */
+.jarvis-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(43, 210, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(43, 210, 255, 0.05) 1px, transparent 1px);
+  background-size: 46px 46px;
+  -webkit-mask: radial-gradient(circle at 50% 44%, #000 0%, transparent 72%);
+          mask: radial-gradient(circle at 50% 44%, #000 0%, transparent 72%);
+  pointer-events: none;
+  z-index: -1;
+}
+.jarvis-hero { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; }
+.jarvis-hero-orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 420px;
+  height: 420px;
+  max-width: 86vw;
+  max-height: 86vw;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+.jarvis-hero-orb .jarvis-orb { --jarvis-orb-size: 132px; }
+.jarvis-hero-orb .jarvis-orb svg { width: 44px; height: 44px; }
+.jarvis-hero-status {
+  font: 600 12px/1 ui-monospace, monospace;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--jarvis-text-mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.jarvis-hero-status .dot { width: 7px; height: 7px; border-radius: 9999px; background: var(--jarvis-blue); box-shadow: 0 0 10px var(--jarvis-blue); }
+.jarvis-speaking .jarvis-hero-status { color: #ffd9a8; }
+.jarvis-speaking .jarvis-hero-status .dot { background: var(--jarvis-amber); box-shadow: 0 0 10px var(--jarvis-amber); }
+.jarvis-hero-caption {
+  max-width: 620px;
+  text-align: center;
+  font-size: 22px;
+  line-height: 1.45;
+  color: var(--jarvis-text);
+  text-shadow: 0 0 16px rgba(43, 210, 255, 0.28);
+  min-height: 2.2em;
+}
+.jarvis-hero-hint { color: #5e8198; font-size: 13px; }
+.jarvis-hero-log {
+  max-width: 560px; width: 100%; max-height: 116px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 12.5px; color: #7fa3b5; text-align: center;
+}
+.jarvis-hero-log .who-you { color: var(--jarvis-blue); font-weight: 600; }
+.jarvis-hero-log .who-jarvis { color: var(--jarvis-amber); font-weight: 600; }
+.jarvis-hero-foot {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 16px 22px;
+  display: flex; gap: 16px; align-items: center; justify-content: center; flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .jarvis-orb { animation: none !important; transition: none; }
+  .jarvis-orb::before { animation: none; }
   .jarvis-orb-ripple, .jarvis-caption, .jarvis-navchip { animation: none; }
   :root { --jarvis-level: 0.3; }
 }
