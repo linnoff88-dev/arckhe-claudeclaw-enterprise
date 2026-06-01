@@ -1131,14 +1131,14 @@ export async function handleJarvisConnection(
   let tornDown = false;
   let turnCount = 0;
   let queryCount = 0;
-  // Jarvis speaks through Polly (British-male voice), not Nova's native audio:
-  // Nova's text transcript for each assistant turn is buffered here and rendered
-  // to speech at end-of-turn. `speakTurn` is bumped on every new user turn and on
-  // barge-in so a synth that resolves after the user moved on is discarded.
-  let assistantSpeech = '';
-  // Nova emits each assistant turn's text twice (a leading text + a trailing
-  // spoken-transcript), so dedupe the exact repeat to avoid Jarvis saying it
-  // twice and the transcript showing it twice.
+  // Jarvis speaks through Polly (British-male voice), not Nova's native audio.
+  // Nova streams each assistant turn as one or more textOutputs and REPEATS the
+  // exact text (a leading text + a trailing spoken-transcript). We speak each NEW
+  // utterance via Polly AS IT ARRIVES — Nova does not reliably emit an
+  // end-of-turn marker, so buffering-until-end left responses transcribed but
+  // never spoken. `lastAssistantText` dedupes the repeat; `speakTurn` is bumped
+  // on every new user turn / barge-in so a synth resolving after the user moved
+  // on is discarded.
   let lastAssistantText = '';
   let speakTurn = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -1410,58 +1410,47 @@ export async function handleJarvisConnection(
       // listening + reasoning + tool-calling; its native audio frames are dropped.
     },
     onTextTranscript: (text, role) => {
-      // completionEnd marker (empty ASSISTANT text) → the assistant turn is done;
-      // render everything it "said" this turn in the British voice via Polly.
-      if (role === 'ASSISTANT' && !text) {
-        const toSpeak = assistantSpeech;
-        assistantSpeech = '';
-        lastAssistantText = '';
-        void speakViaPolly(toSpeak, speakTurn);
-        return;
-      }
-      // Drop Nova's exact-duplicate assistant text (leading + trailing transcript)
-      // so it isn't spoken or shown twice.
-      if (role === 'ASSISTANT' && text && text === lastAssistantText) return;
-      if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
-      if (role === 'ASSISTANT' && text) {
-        lastAssistantText = text;
-        assistantSpeech += assistantSpeech ? ' ' + text : text;
-      }
       if (role === 'USER') {
+        if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
         // A new user turn — the next assistant audio is fresh, stop suppressing,
-        // and supersede any in-flight Polly synth from the previous turn.
+        // and supersede any in-flight Polly synth from the previous turn (barge-in).
         suppressAudioOut = false;
         speakTurn += 1;
-        assistantSpeech = '';
         lastAssistantText = '';
         turnCount += 1;
-        // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
+        // H13: re-validate token + gates on EVERY user turn; trip → close 4009.
         void (async () => {
           if (!tornDown && !(await isStillAdmissible(principal))) await teardown('dashboard_read_disabled');
         })();
-      } else if (text) {
-        // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
-        void (async () => {
-          const red = await redactForModel(text);
-          void writeAudit({
-            action: 'jarvis_voice_turn',
-            surface: 'dashboard',
-            userId: principal.hashPrefix16,
-            operatorLabel: principal.label,
-            result: 'ok',
-            detail: { origin: 'jarvis', sessionId, responseSummary: red.text.slice(0, 500), withheld: red.withheld, matchCount: red.matchCount },
-          });
-        })();
+        return;
       }
+      // ASSISTANT. The empty-text end-of-turn marker is a no-op now (we speak per
+      // utterance). Drop Nova's exact-duplicate text (leading + trailing), then
+      // show + SPEAK this utterance immediately so the reply is actually voiced.
+      if (!text || text === lastAssistantText) return;
+      lastAssistantText = text;
+      send(ws, { type: 'transcript', text, role: 'assistant', final: true });
+      void speakViaPolly(text, speakTurn);
+      // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
+      void (async () => {
+        const red = await redactForModel(text);
+        void writeAudit({
+          action: 'jarvis_voice_turn',
+          surface: 'dashboard',
+          userId: principal.hashPrefix16,
+          operatorLabel: principal.label,
+          result: 'ok',
+          detail: { origin: 'jarvis', sessionId, responseSummary: red.text.slice(0, 500), withheld: red.withheld, matchCount: red.matchCount },
+        });
+      })();
     },
     onBargeIn: () => {
       // Nova detected real speech and interrupted itself, so its old output has
-      // already stopped — resume forwarding, drop the interrupted turn's pending
-      // speech, and supersede any in-flight Polly synth so it never reaches the
-      // browser after the user spoke over it.
+      // already stopped — resume forwarding and supersede any in-flight Polly
+      // synth so it never reaches the browser after the user spoke over it.
       suppressAudioOut = false;
       speakTurn += 1;
-      assistantSpeech = '';
+      lastAssistantText = '';
       send(ws, { type: 'barge_in_ack' });
     },
     onUsage: (u: NovaSonicUsage): void => {
