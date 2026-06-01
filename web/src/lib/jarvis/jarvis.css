@@ -30,39 +30,75 @@
 @keyframes jarvis-rise { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes jarvis-spin { to { transform: rotate(360deg); } }
 
-/* ── Mic orb ─────────────────────────────────────────────────────── */
+/* ── Arc-reactor mic core ────────────────────────────────────────── */
+@keyframes orb-spin { to { transform: rotate(360deg); } }
 .jarvis-orb {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: 52px;
+  height: 52px;
   border-radius: 9999px;
   border: none;
   cursor: pointer;
-  background: radial-gradient(circle at 50% 42%, var(--jarvis-blue-bright), var(--jarvis-blue-deep) 55%, var(--jarvis-blue-ink) 100%);
   display: grid;
   place-items: center;
-  color: var(--jarvis-text);
+  color: #eafcff;
+  background: radial-gradient(circle at 50% 50%, #ffffff 0%, var(--jarvis-blue-bright) 14%, var(--jarvis-blue) 40%, var(--jarvis-blue-deep) 66%, var(--jarvis-blue-ink) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(174, 243, 255, 0.55),
+    inset 0 0 8px 1px rgba(43, 210, 255, 0.65),
+    0 0 10px rgba(43, 210, 255, 0.7),
+    0 0 26px rgba(10, 132, 200, 0.55);
   /* brightness + scale track the live amplitude */
-  filter: brightness(calc(1 + var(--jarvis-level) * 0.7));
-  transform: scale(calc(1 + var(--jarvis-level) * 0.14));
+  filter: brightness(calc(1 + var(--jarvis-level) * 0.55));
+  transform: scale(calc(1 + var(--jarvis-level) * 0.12));
   transition: transform 90ms ease-out, filter 90ms ease-out;
   will-change: transform, filter;
 }
-/* static max-bloom layer, opacity cross-faded by level (compositor-only) */
+/* segmented arc-reactor blades, slowly spinning */
 .jarvis-orb::before {
   content: '';
   position: absolute;
-  inset: -34px;
+  inset: 7px;
   border-radius: 9999px;
-  box-shadow: 0 0 6px var(--jarvis-blue), 0 0 14px var(--jarvis-blue), 0 0 34px var(--jarvis-blue-deep), 0 0 72px var(--jarvis-blue-deep);
-  opacity: calc(0.28 + var(--jarvis-level) * 0.6 + var(--jarvis-peak) * 0.15);
+  background: conic-gradient(from 0deg,
+    rgba(174, 243, 255, 0) 0deg, rgba(174, 243, 255, 0.55) 14deg, rgba(174, 243, 255, 0) 28deg,
+    rgba(174, 243, 255, 0) 60deg, rgba(174, 243, 255, 0.55) 74deg, rgba(174, 243, 255, 0) 88deg,
+    rgba(174, 243, 255, 0) 120deg, rgba(174, 243, 255, 0.55) 134deg, rgba(174, 243, 255, 0) 148deg,
+    rgba(174, 243, 255, 0) 180deg, rgba(174, 243, 255, 0.55) 194deg, rgba(174, 243, 255, 0) 208deg,
+    rgba(174, 243, 255, 0) 240deg, rgba(174, 243, 255, 0.55) 254deg, rgba(174, 243, 255, 0) 268deg,
+    rgba(174, 243, 255, 0) 300deg, rgba(174, 243, 255, 0.55) 314deg, rgba(174, 243, 255, 0) 328deg);
+  -webkit-mask: radial-gradient(circle, transparent 56%, #000 58%, #000 82%, transparent 84%);
+          mask: radial-gradient(circle, transparent 56%, #000 58%, #000 82%, transparent 84%);
+  animation: orb-spin 9s linear infinite;
   pointer-events: none;
 }
+/* bright pinhole center */
+.jarvis-orb::after {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 8px 2px #aef3ff, 0 0 16px 4px rgba(43, 210, 255, 0.8);
+  pointer-events: none;
+}
+.jarvis-orb svg { position: relative; z-index: 2; filter: drop-shadow(0 0 3px rgba(3, 18, 31, 0.9)); }
 .jarvis-idle .jarvis-orb { animation: jarvis-breath 4s var(--ease-in-out, ease-in-out) infinite; }
-.jarvis-thinking .jarvis-orb { background: radial-gradient(circle at 50% 42%, #c0a6ff, var(--jarvis-purple) 55%, #1a1030 100%); }
-.jarvis-error .jarvis-orb { background: radial-gradient(circle at 50% 42%, #ffd9a8, var(--jarvis-amber) 55%, #2a1606 100%); }
+.jarvis-thinking .jarvis-orb {
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #d6c8ff 14%, var(--jarvis-purple) 44%, #2a1748 72%, #100a22 100%);
+  box-shadow: inset 0 0 0 1px rgba(214, 200, 255, 0.5), inset 0 0 8px 1px rgba(139, 92, 255, 0.6), 0 0 12px rgba(139, 92, 255, 0.6), 0 0 30px rgba(139, 92, 255, 0.4);
+}
+.jarvis-speaking .jarvis-orb {
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #ffe6c2 14%, var(--jarvis-amber) 42%, #c8761f 70%, #2a1606 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 224, 194, 0.6), inset 0 0 8px 1px rgba(255, 184, 102, 0.7), 0 0 12px rgba(255, 184, 102, 0.7), 0 0 30px rgba(200, 118, 31, 0.55);
+}
+.jarvis-error .jarvis-orb {
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #ffd9a8 16%, var(--jarvis-amber) 46%, #7a3a10 74%, #2a1606 100%);
+}
 
-.jarvis-orb-canvas { position: absolute; inset: -10px; pointer-events: none; }
+/* HUD ring canvas — 132px, centred on the 52px core */
+.jarvis-orb-canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 132px; height: 132px; pointer-events: none; }
 .jarvis-orb-ripple {
   position: absolute; inset: 0; border-radius: 9999px;
   border: 1px solid var(--jarvis-blue);
@@ -70,18 +106,36 @@
   pointer-events: none;
 }
 
-/* ── Caption strip ───────────────────────────────────────────────── */
+/* ── HUD caption readout ─────────────────────────────────────────── */
 .jarvis-caption {
+  position: relative;
   background: var(--jarvis-glass);
   border: 1px solid var(--jarvis-glass-border);
-  border-left: 2px solid var(--jarvis-blue);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
   color: var(--jarvis-text);
-  border-radius: 12px;
-  padding: 8px 12px;
-  box-shadow: 0 0 0 1px rgba(43, 210, 255, 0.1), 0 8px 28px rgba(4, 7, 13, 0.5);
+  padding: 9px 14px;
+  /* cut top-right + bottom-left corners for a targeting-readout silhouette */
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  box-shadow: 0 0 0 1px rgba(43, 210, 255, 0.08), 0 10px 30px rgba(3, 7, 14, 0.6), inset 0 0 18px rgba(43, 210, 255, 0.06);
   animation: jarvis-rise 0.32s var(--ease-out, ease-out);
 }
+/* the YOU / JARVIS tag → mono with a glowing status dot */
+.jarvis-caption > span {
+  color: var(--jarvis-text-mono) !important;
+  opacity: 0.9 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.jarvis-caption > span::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--jarvis-blue);
+  box-shadow: 0 0 6px var(--jarvis-blue);
+}
+.jarvis-caption > div { text-shadow: 0 0 10px rgba(43, 210, 255, 0.35); }
 
 /* ── Nav chip ────────────────────────────────────────────────────── */
 .jarvis-navchip {

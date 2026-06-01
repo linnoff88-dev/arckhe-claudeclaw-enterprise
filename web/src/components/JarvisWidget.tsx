@@ -24,6 +24,8 @@ import {
 } from '../lib/jarvis/tools';
 import { VoiceClient } from '../lib/jarvis/voiceClient';
 import { glowDriveRef } from '../lib/jarvis/glowEngine';
+import { drawHud } from '../lib/jarvis/hudRender';
+import type { JarvisSessionState } from '../lib/jarvis/tools';
 import '../lib/jarvis/jarvis.css';
 
 // Drag tuning: a press must travel this far before it counts as a drag (so a
@@ -150,7 +152,7 @@ export function JarvisWidget(): preact.JSX.Element | null {
       )}
 
       <div class="relative">
-        <OrbCanvas />
+        <OrbCanvas state={state} />
         <button
           data-testid="mic-button"
           type="button"
@@ -205,47 +207,32 @@ function useNavChipDismiss(ts: number | undefined) {
   }, [ts]);
 }
 
-/** The canvas dot-ring — a leaf that reads glowDriveRef each frame, no signals. */
-function OrbCanvas(): preact.JSX.Element {
+/** The arc-reactor HUD ring — a leaf that reads glowDriveRef each frame (no
+ *  signals) and renders the cinematic Jarvis HUD via drawHud. `state` drives the
+ *  accent colour + spin; it's read through a ref so the rAF loop never restarts. */
+function OrbCanvas({ state }: { state: JarvisSessionState }): preact.JSX.Element {
   const ref = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef<JarvisSessionState>(state);
+  stateRef.current = state;
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const size = 76;
+    const size = 132;
     canvas.width = size * dpr;
     canvas.height = size * dpr;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.scale(dpr, dpr);
-    const cx = size / 2;
-    const cy = size / 2;
-    const DOTS = 36;
     let raf = 0;
-    let angle = 0;
-    const draw = () => {
-      ctx.clearRect(0, 0, size, size);
-      const level = glowDriveRef.level;
-      angle += 0.01 + level * 0.05;
-      const baseR = 26;
-      for (let i = 0; i < DOTS; i++) {
-        const a = angle + (i / DOTS) * Math.PI * 2;
-        const band = glowDriveRef.bands[i % 5] || 0;
-        const r = baseR + band * 8 + level * 4;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * (r * 0.62); // tilt → faux 3D
-        const alpha = 0.25 + level * 0.6 + band * 0.4;
-        ctx.beginPath();
-        ctx.arc(x, y, 1.4 + level * 1.2, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(127,233,255,${Math.min(1, alpha)})`;
-        ctx.fill();
-      }
+    const draw = (ts: number) => {
+      drawHud(ctx, ts, glowDriveRef, stateRef.current, size);
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
   }, []);
-  return <canvas ref={ref} class="jarvis-orb-canvas" aria-hidden="true" style={{ width: 76, height: 76 }} />;
+  return <canvas ref={ref} class="jarvis-orb-canvas" aria-hidden="true" style={{ width: 132, height: 132 }} />;
 }
 
 /** Draws a reticle around the element the voice referenced; tracks scroll/resize. */
