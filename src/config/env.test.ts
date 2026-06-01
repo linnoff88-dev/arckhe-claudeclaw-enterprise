@@ -77,6 +77,10 @@ describe('env.ts', () => {
       JARVIS_MAX_SESSION_SECONDS: 420,
       JARVIS_VOICE_ID: 'Tiffany',
       JARVIS_MAX_CONCURRENT_SESSIONS: 5,
+      JARVIS_TTS_VOICE_ID: 'Brian',
+      JARVIS_TTS_ENGINE: 'neural',
+      JARVIS_TTS_LANGUAGE: 'en-GB',
+      JARVIS_GREETING: 'How are you, sir? What can I do for you?',
       NOVA_HTTP2_TIMEOUT_MS: 470_000,
     };
 

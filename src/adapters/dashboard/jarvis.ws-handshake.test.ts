@@ -28,6 +28,14 @@ const m = vi.hoisted(() => ({
   heartbeat: vi.fn(async () => true),
   releaseSession: vi.fn(async () => {}),
   writeAudit: vi.fn(async (_e: unknown) => {}),
+  // Jarvis now speaks via Polly (British-male), not Nova's native audio. Stub it
+  // so the greeting + assistant turns never reach AWS in the handshake test.
+  synthesize: vi.fn(async () => ({
+    bytes: Buffer.from([1, 0, 2, 0]),
+    contentType: 'audio/pcm',
+    format: 'pcm' as const,
+    sampleRate: 16000,
+  })),
   lastCallbacks: { value: null as any },
 }));
 
@@ -40,6 +48,7 @@ vi.mock('../../lib/state/rate-limits-repo.js', async (o) => ({ ...(await o<objec
 vi.mock('../../lib/state/cost-cap-repo.js', async (o) => ({ ...(await o<object>()), getEffectiveCostCap: m.getEffectiveCostCap }));
 vi.mock('../../lib/voice/session-leases.js', async (o) => ({ ...(await o<object>()), admitSession: m.admitSession, heartbeat: m.heartbeat, releaseSession: m.releaseSession }));
 vi.mock('../../lib/audit/audit-writer.js', async (o) => ({ ...(await o<object>()), writeAudit: m.writeAudit }));
+vi.mock('../../lib/polly/synth.js', async (o) => ({ ...(await o<object>()), synthesize: m.synthesize }));
 // Never open a real Nova stream in the handshake test — capture the callbacks
 // (so we can drive the voice dispatch) and return an inert session.
 vi.mock('../../lib/voice/nova-sonic.js', async (o) => ({
@@ -108,6 +117,12 @@ describe('jarvis WS handshake — close codes', () => {
     m.heartbeat.mockResolvedValue(true);
     m.releaseSession.mockResolvedValue(undefined);
     m.writeAudit.mockResolvedValue(undefined);
+    m.synthesize.mockResolvedValue({
+      bytes: Buffer.from([1, 0, 2, 0]),
+      contentType: 'audio/pcm',
+      format: 'pcm',
+      sampleRate: 16000,
+    });
   });
   afterEach(async () => { await teardownAllJarvisSessions('shutdown'); });
 
@@ -174,16 +189,23 @@ describe('jarvis WS handshake — close codes', () => {
     ws._listeners.close?.();
   });
 
-  it('voice callbacks: relays audio_out and blocks an above-role navigate (audited)', async () => {
+  it('voice callbacks: speaks assistant turns via Polly and blocks an above-role navigate (audited)', async () => {
     const ws = await run();
     const cb = m.lastCallbacks.value as {
       onAudioOut: (b: string) => void;
+      onTextTranscript: (text: string, role: 'USER' | 'ASSISTANT') => void;
       onToolUse: (id: string, name: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
     };
     expect(cb).toBeTruthy();
 
-    cb.onAudioOut('PCM24K');
-    expect(ws._sends.some((s) => (s as { type?: string; b64?: string }).type === 'audio_out')).toBe(true);
+    // Nova's native audio is discarded — the British voice comes from Polly,
+    // rendered from the assistant transcript at end-of-turn (empty marker).
+    cb.onAudioOut('PCM24K'); // dropped, no audio_out
+    cb.onTextTranscript('Right away, sir.', 'ASSISTANT');
+    cb.onTextTranscript('', 'ASSISTANT'); // end-of-turn → speakViaPolly
+    await new Promise((r) => setTimeout(r, 0)); // let the async synth resolve
+    expect(m.synthesize).toHaveBeenCalled();
+    expect(ws._sends.some((s) => (s as { type?: string }).type === 'audio_out')).toBe(true);
 
     // A viewer cannot navigate to /kill-switches — the relay re-validates the
     // route server-side (isRouteAllowed) and audits the block.

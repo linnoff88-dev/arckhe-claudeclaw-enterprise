@@ -317,6 +317,13 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'Tiffany',
         JARVIS_MAX_SESSION_SECONDS: process.env.JARVIS_MAX_SESSION_SECONDS ?? '420',
         JARVIS_MAX_CONCURRENT_SESSIONS: process.env.JARVIS_MAX_CONCURRENT_SESSIONS ?? '5',
+        // Jarvis spoken voice (Amazon Polly, British-male). Nova does the
+        // listening + reasoning; Polly renders the output audio.
+        JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Brian',
+        JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'neural',
+        JARVIS_TTS_LANGUAGE: process.env.JARVIS_TTS_LANGUAGE ?? 'en-GB',
+        JARVIS_GREETING:
+          process.env.JARVIS_GREETING ?? 'How are you, sir? What can I do for you?',
         NOVA_HTTP2_TIMEOUT_MS: process.env.NOVA_HTTP2_TIMEOUT_MS ?? '470000',
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy

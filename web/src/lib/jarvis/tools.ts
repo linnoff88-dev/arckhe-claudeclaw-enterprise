@@ -68,6 +68,30 @@ export const jarvisVoiceEnabled = signal<boolean>(true);
 export const jarvisPushToTalk = signal<boolean>(localStorage.getItem('cce_jarvis_ptm') === 'true');
 export const jarvisMicPermission = signal<'unknown' | 'granted' | 'denied' | 'unavailable'>('unknown');
 
+// Draggable widget position (viewport px, top-left of the widget). null → use the
+// default bottom-left CSS anchor. Persisted so a moved orb stays put across reloads.
+const WIDGET_POS_KEY = 'cce_jarvis_widget_pos';
+function loadWidgetPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem(WIDGET_POS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    return typeof p.x === 'number' && typeof p.y === 'number' ? { x: p.x, y: p.y } : null;
+  } catch {
+    return null;
+  }
+}
+export const jarvisWidgetPos = signal<{ x: number; y: number } | null>(loadWidgetPos());
+/** Persist the dragged position (called on drag end, not on every move). */
+export function saveWidgetPos(pos: { x: number; y: number }): void {
+  jarvisWidgetPos.value = pos;
+  try {
+    localStorage.setItem(WIDGET_POS_KEY, JSON.stringify(pos));
+  } catch {
+    /* storage unavailable — keep the in-memory position */
+  }
+}
+
 // ── Navigation binding (wouter setLocation, registered by the page) ──
 let navigateFn: ((route: string) => void) | null = null;
 export function registerNavigate(fn: (route: string) => void): void {

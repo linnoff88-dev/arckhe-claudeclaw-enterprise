@@ -29,6 +29,10 @@ export class VoiceClient {
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private worklet: AudioWorkletNode | null = null;
+  // The capture worklet module loads once per AudioContext; cached so playback
+  // (the greeting) can prime the context on the click gesture without waiting
+  // for the mic, and the mic path reuses the same load.
+  private workletReady: Promise<void> | null = null;
   private playbackGain: GainNode | null = null;
   private playbackUntil = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
@@ -101,6 +105,11 @@ export class VoiceClient {
 
   /** Explicit "start capturing now": continuous start, or a push-to-talk press. */
   requestMic(): void {
+    // Prime the AudioContext on THIS user gesture so Jarvis's greeting (which
+    // arrives moments after session_ready, before the mic stream resolves) has a
+    // live, resumed context to play through. Browsers only let audio start from
+    // a gesture, so this must run synchronously here, not in the async connect().
+    this.ensurePlaybackCtx();
     this.wantMic = true;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       void this.startListening(); // live socket → a repeat PTT press starts at once
@@ -133,6 +142,10 @@ export class VoiceClient {
     this.ws = null;
     void this.ctx?.close();
     this.ctx = null;
+    // A new session builds a fresh context, so the worklet must reload and the
+    // gain be recreated against it.
+    this.workletReady = null;
+    this.playbackGain = null;
     setState('idle');
   }
 
@@ -188,16 +201,30 @@ export class VoiceClient {
     this.worklet = null;
   }
 
-  private async initAudio(): Promise<void> {
+  /** Create + resume the playback context and gain. Synchronous + idempotent so
+   *  it can run inside a click gesture; the capture worklet loads separately. */
+  private ensurePlaybackCtx(): void {
     if (!this.ctx) {
       this.ctx = new AudioContext();
-      await this.ctx.audioWorklet.addModule(workletUrl);
       this.playbackGain = this.ctx.createGain();
       this.playbackGain.connect(this.ctx.destination);
       this.glow.attachOutput(this.playbackGain);
     }
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
-    if (!this.stream) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+  }
+
+  /** Load the capture AudioWorklet module once per context (mic path only). */
+  private ensureWorklet(): Promise<void> {
+    this.ensurePlaybackCtx();
+    if (!this.workletReady) this.workletReady = this.ctx!.audioWorklet.addModule(workletUrl);
+    return this.workletReady;
+  }
+
+  private async initAudio(): Promise<void> {
+    this.ensurePlaybackCtx();
+    await this.ensureWorklet();
+    if (this.ctx!.state === 'suspended') await this.ctx!.resume();
+    if (!this.stream || !this.ctx) return;
     this.source = this.ctx.createMediaStreamSource(this.stream);
     this.worklet = new AudioWorkletNode(this.ctx, 'jarvis-capture');
     this.source.connect(this.worklet); // capture path
@@ -208,12 +235,15 @@ export class VoiceClient {
     };
   }
 
-  // ── playback (24kHz PCM) ──────────────────────────────────────────
-  private playback(b64: string): void {
+  // ── playback (PCM; 24kHz Nova default, 16kHz for the Polly voice) ──
+  private playback(b64: string, sampleRate = 24000): void {
     if (!this.ctx || !this.playbackGain) return;
     const bytes = fromBase64(b64);
     const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
-    const buf = this.ctx.createBuffer(1, pcm.length, 24000);
+    if (pcm.length === 0) return;
+    // The buffer's native rate is the source rate; the AudioContext resamples to
+    // the device on playback, so 16kHz Polly audio plays correctly when tagged.
+    const buf = this.ctx.createBuffer(1, pcm.length, sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
     const src = this.ctx.createBufferSource();
@@ -269,7 +299,7 @@ export class VoiceClient {
         if (this.bargingIn) break; // discard until barge_in_ack
         setState('speaking');
         this.glow.setState('speaking');
-        this.playback(String(msg.b64 ?? ''));
+        this.playback(String(msg.b64 ?? ''), typeof msg.rate === 'number' ? msg.rate : 24000);
         break;
       case 'transcript': {
         const text = String(msg.text ?? '');

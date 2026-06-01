@@ -14,6 +14,7 @@ export type JarvisMetricName =
   | 'JarvisSessionDurationMs'
   | 'JarvisHandshakeRejection'
   | 'JarvisNovaSonicStreamError'
+  | 'JarvisTtsError'
   | 'JarvisToolCallLatencyMs'
   | 'JarvisQuery'
   | 'JarvisQueryBlocked'

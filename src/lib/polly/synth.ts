@@ -12,6 +12,7 @@ import {
   PollyClient,
   SynthesizeSpeechCommand,
   type Engine,
+  type LanguageCode,
   type OutputFormat,
   type VoiceId,
 } from '@aws-sdk/client-polly';
@@ -28,17 +29,29 @@ function polly(): PollyClient {
 
 export interface SynthInput {
   text: string;
-  /** OGG_VORBIS (Telegram voice) or MP3. */
+  /** OGG_VORBIS (Telegram voice), MP3, or PCM (raw signed-16 LE for the Jarvis browser path). */
   format?: OutputFormat;
   /** Neural by default; falls back to standard if Neural unsupported. */
   engine?: Engine;
   voiceId?: VoiceId;
+  /** BCP-47 language. Defaults to en-US to preserve the Telegram caller's behaviour. */
+  languageCode?: LanguageCode;
+  /** PCM sample rate as a string ('8000' | '16000'); Polly default applies for non-PCM. */
+  sampleRate?: string;
 }
 
 export interface SynthResult {
   bytes: Buffer;
   contentType: string;
   format: OutputFormat;
+  /** Numeric sample rate of the returned audio — what a raw-PCM consumer must decode at. */
+  sampleRate: number;
+}
+
+function contentTypeFor(format: OutputFormat): string {
+  if (format === 'mp3') return 'audio/mpeg';
+  if (format === 'pcm') return 'audio/pcm';
+  return 'audio/ogg';
 }
 
 export async function synthesize(input: SynthInput): Promise<SynthResult> {
@@ -48,6 +61,9 @@ export async function synthesize(input: SynthInput): Promise<SynthResult> {
   const format: OutputFormat = input.format ?? 'ogg_vorbis';
   const engine: Engine = input.engine ?? 'neural';
   const voice: VoiceId = input.voiceId ?? 'Ruth';
+  const languageCode: LanguageCode = input.languageCode ?? 'en-US';
+  // Polly PCM is signed-16 LE at 8 or 16 kHz; 16 kHz is the highest it offers.
+  const sampleRate = input.sampleRate ?? (format === 'pcm' ? '16000' : undefined);
 
   const resp = await polly().send(
     new SynthesizeSpeechCommand({
@@ -55,7 +71,8 @@ export async function synthesize(input: SynthInput): Promise<SynthResult> {
       OutputFormat: format,
       Engine: engine,
       VoiceId: voice,
-      LanguageCode: 'en-US',
+      LanguageCode: languageCode,
+      ...(sampleRate ? { SampleRate: sampleRate } : {}),
     }),
   );
   if (!resp.AudioStream) {
@@ -74,7 +91,8 @@ export async function synthesize(input: SynthInput): Promise<SynthResult> {
   );
   return {
     bytes: Buffer.from(bytes),
-    contentType: format === 'mp3' ? 'audio/mpeg' : 'audio/ogg',
+    contentType: contentTypeFor(format),
     format,
+    sampleRate: Number(sampleRate ?? (format === 'pcm' ? '16000' : '24000')),
   };
 }

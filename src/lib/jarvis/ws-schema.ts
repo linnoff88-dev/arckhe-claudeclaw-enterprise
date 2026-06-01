@@ -47,7 +47,9 @@ export type JarvisClientMessage =
 // ── Relay → client ──────────────────────────────────────────────────
 export type JarvisRelayMessage =
   | { type: 'session_ready'; voiceEnabled: boolean }
-  | { type: 'audio_out'; b64: string }
+  // `rate` is the PCM sample rate of this frame (Hz). Jarvis renders its voice
+  // through Polly at 16 kHz; absent → the browser decodes at the 24 kHz default.
+  | { type: 'audio_out'; b64: string; rate?: number }
   | { type: 'transcript'; text: string; role: TranscriptRole; final: boolean }
   | { type: 'tool_call'; toolUseId: string; toolName: JarvisToolName; input: Record<string, unknown> }
   | { type: 'speaking_start' }

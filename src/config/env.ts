@@ -179,6 +179,16 @@ const envSchema = z.object({
   JARVIS_MAX_SESSION_SECONDS: z.coerce.number().int().min(1).max(480).default(420),
   JARVIS_VOICE_ID: z.string().default('Tiffany'),
   JARVIS_MAX_CONCURRENT_SESSIONS: z.coerce.number().int().min(1).default(5),
+  // Jarvis renders its spoken voice through Amazon Polly (not Nova's native
+  // audio) so it can use a British-male butler voice that Nova's roster lacks.
+  // Nova still does the listening (ASR), reasoning, and tool-calling; only the
+  // OUTPUT audio is Polly. These are tunable via the task env (no rebuild):
+  // JARVIS_TTS_VOICE_ID=Brian|Arthur (en-GB male, neural), JARVIS_GREETING the
+  // line spoken the instant a session opens.
+  JARVIS_TTS_VOICE_ID: z.string().default('Brian'),
+  JARVIS_TTS_ENGINE: z.string().default('neural'),
+  JARVIS_TTS_LANGUAGE: z.string().default('en-GB'),
+  JARVIS_GREETING: z.string().default('How are you, sir? What can I do for you?'),
   // Fail-closed launch gate (H7). Default OFF: a fresh deploy never exposes
   // Jarvis regardless of DDB state. String-flag convention ("true" = on);
   // interpreted by src/lib/jarvis/jarvis-flags.ts.

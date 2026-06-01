@@ -101,6 +101,8 @@ import {
   type NovaSonicCallbacks,
   type NovaSonicUsage,
 } from '../../lib/voice/nova-sonic.js';
+import { synthesize } from '../../lib/polly/synth.js';
+import type { Engine, LanguageCode, VoiceId } from '@aws-sdk/client-polly';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
 import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
@@ -1114,6 +1116,12 @@ export async function handleJarvisConnection(
   let tornDown = false;
   let turnCount = 0;
   let queryCount = 0;
+  // Jarvis speaks through Polly (British-male voice), not Nova's native audio:
+  // Nova's text transcript for each assistant turn is buffered here and rendered
+  // to speech at end-of-turn. `speakTurn` is bumped on every new user turn and on
+  // barge-in so a synth that resolves after the user moved on is discarded.
+  let assistantSpeech = '';
+  let speakTurn = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
   let novaSession: NovaSonicSession | null = null;
@@ -1347,22 +1355,58 @@ export async function handleJarvisConnection(
     }
   };
 
+  // Render one assistant utterance to speech in the British-male Polly voice and
+  // stream it to the browser. Bound to the turn it was queued for: if the user
+  // spoke or barged in while Polly was synthesizing, `turn !== speakTurn` and the
+  // stale audio is dropped instead of talking over the user.
+  const speakViaPolly = async (text: string, turn: number): Promise<void> => {
+    const clean = text.trim();
+    if (!clean) {
+      if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
+      return;
+    }
+    try {
+      const tts = await synthesize({
+        text: clean,
+        format: 'pcm',
+        engine: env.JARVIS_TTS_ENGINE as Engine,
+        voiceId: env.JARVIS_TTS_VOICE_ID as VoiceId,
+        languageCode: env.JARVIS_TTS_LANGUAGE as LanguageCode,
+        sampleRate: '16000',
+      });
+      if (tornDown || turn !== speakTurn || ws.readyState !== WebSocket.OPEN) return;
+      send(ws, { type: 'audio_out', b64: tts.bytes.toString('base64'), rate: tts.sampleRate });
+    } catch (err) {
+      emitJarvisMetric('JarvisTtsError');
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'jarvis polly synth failed');
+    } finally {
+      if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
+    }
+  };
+
   const callbacks: NovaSonicCallbacks = {
-    onAudioOut: (b64) => {
-      // Drop the tail of an interrupted response after a manual barge-in.
-      if (suppressAudioOut) return;
-      send(ws, { type: 'audio_out', b64 });
+    onAudioOut: () => {
+      // Jarvis's spoken voice is rendered by Polly (see speakViaPolly) so it can
+      // use a British-male butler voice Nova's roster lacks. Nova still does the
+      // listening + reasoning + tool-calling; its native audio frames are dropped.
     },
     onTextTranscript: (text, role) => {
-      // completionEnd marker (empty ASSISTANT text) → speaking_stop.
+      // completionEnd marker (empty ASSISTANT text) → the assistant turn is done;
+      // render everything it "said" this turn in the British voice via Polly.
       if (role === 'ASSISTANT' && !text) {
-        send(ws, { type: 'speaking_stop' });
+        const toSpeak = assistantSpeech;
+        assistantSpeech = '';
+        void speakViaPolly(toSpeak, speakTurn);
         return;
       }
       if (text) send(ws, { type: 'transcript', text, role: role === 'USER' ? 'user' : 'assistant', final: true });
+      if (role === 'ASSISTANT' && text) assistantSpeech += text;
       if (role === 'USER') {
-        // A new user turn — the next assistant audio is fresh, stop suppressing.
+        // A new user turn — the next assistant audio is fresh, stop suppressing,
+        // and supersede any in-flight Polly synth from the previous turn.
         suppressAudioOut = false;
+        speakTurn += 1;
+        assistantSpeech = '';
         turnCount += 1;
         // H13: re-validate token + gates on EVERY user turn (even an empty one); trip → close 4009.
         void (async () => {
@@ -1385,8 +1429,12 @@ export async function handleJarvisConnection(
     },
     onBargeIn: () => {
       // Nova detected real speech and interrupted itself, so its old output has
-      // already stopped — resume forwarding and ack.
+      // already stopped — resume forwarding, drop the interrupted turn's pending
+      // speech, and supersede any in-flight Polly synth so it never reaches the
+      // browser after the user spoke over it.
       suppressAudioOut = false;
+      speakTurn += 1;
+      assistantSpeech = '';
       send(ws, { type: 'barge_in_ack' });
     },
     onUsage: (u: NovaSonicUsage): void => {
@@ -1455,6 +1503,14 @@ export async function handleJarvisConnection(
   });
   emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
   send(ws, { type: 'session_ready', voiceEnabled: true });
+
+  // Greet the user the instant the session is live — Jarvis speaks first (the
+  // butler "How are you, sir?" the user expects) instead of waiting for them to
+  // talk. Caption + British-voice audio go out on the current (greeting) turn.
+  if (env.JARVIS_GREETING.trim()) {
+    send(ws, { type: 'transcript', text: env.JARVIS_GREETING, role: 'assistant', final: true });
+    void speakViaPolly(env.JARVIS_GREETING, speakTurn);
+  }
 
   // Heartbeat renews the slot + token lease + reservation together, AND settles
   // the daily-spend reservation incrementally (reserved → spent, H5).

@@ -17,6 +17,8 @@ import {
   jarvisVoiceEnabled,
   jarvisPushToTalk,
   jarvisMicPermission,
+  jarvisWidgetPos,
+  saveWidgetPos,
   registerNavigate,
   loadJarvisManifest,
 } from '../lib/jarvis/tools';
@@ -24,9 +26,18 @@ import { VoiceClient } from '../lib/jarvis/voiceClient';
 import { glowDriveRef } from '../lib/jarvis/glowEngine';
 import '../lib/jarvis/jarvis.css';
 
+// Drag tuning: a press must travel this far before it counts as a drag (so a
+// tap still toggles the mic), and the orb is ~76px when clamping to the viewport.
+const DRAG_THRESHOLD = 6;
+const ORB_SIZE = 76;
+
 export function JarvisWidget(): preact.JSX.Element | null {
   const [, setLocation] = useLocation();
   const clientRef = useRef<VoiceClient | null>(null);
+  // Active drag gesture (null when not dragging). suppressClickRef swallows the
+  // click that fires at the end of a drag so a reposition never toggles the mic.
+  const dragRef = useRef<{ id: number; sx: number; sy: number; bx: number; by: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     registerNavigate(setLocation);
@@ -75,14 +86,61 @@ export function JarvisWidget(): preact.JSX.Element | null {
 
   const ptt = jarvisPushToTalk.value;
   const voiceOff = jarvisVoiceEnabled.value === false;
+  const pos = jarvisWidgetPos.value;
+
+  // ── Drag-to-move (coexists with click-to-talk and push-to-talk) ──────
+  function onOrbPointerDown(e: PointerEvent) {
+    const btn = e.currentTarget as HTMLElement;
+    btn.setPointerCapture?.(e.pointerId);
+    const widget = btn.closest('[data-testid="jarvis-widget"]') as HTMLElement | null;
+    const r = widget?.getBoundingClientRect();
+    dragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, bx: r?.left ?? 0, by: r?.top ?? 0, moved: false };
+    if (ptt) clientRef.current?.requestMic(); // a tap-hold is push-to-talk; a drag cancels it below
+  }
+  function onOrbPointerMove(e: PointerEvent) {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    if (!d.moved) {
+      d.moved = true;
+      if (ptt) clientRef.current?.releaseMic(); // press became a drag → not a PTT hold
+    }
+    const x = Math.max(4, Math.min(window.innerWidth - ORB_SIZE - 4, d.bx + dx));
+    const y = Math.max(4, Math.min(window.innerHeight - ORB_SIZE - 4, d.by + dy));
+    jarvisWidgetPos.value = { x, y }; // live move; persisted on pointer-up
+  }
+  function onOrbPointerUp() {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (d?.moved) {
+      suppressClickRef.current = true;
+      if (jarvisWidgetPos.value) saveWidgetPos(jarvisWidgetPos.value);
+    } else if (ptt) {
+      clientRef.current?.releaseMic(); // genuine PTT tap release
+    }
+  }
+  function onOrbPointerCancel() {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (ptt && !d?.moved) clientRef.current?.releaseMic();
+  }
+  function onOrbClick() {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return; // this click ends a drag, not a tap
+    }
+    if (!ptt) onMicClick();
+  }
 
   return (
     <div
       data-testid="jarvis-widget"
-      // Sits in the content area, clear of the fixed left sidebar (which it used
-      // to overlap and block) and the bottom-right toasts. On mobile the desktop
-      // sidebar is hidden, so bottom-left is fine.
+      // Default anchor: content area, clear of the fixed left sidebar and the
+      // bottom-right toasts. Once dragged, an inline left/top overrides it.
       class="fixed bottom-5 left-5 lg:left-[calc(var(--sidebar-width)_+_1.5rem)] z-[60] flex flex-col items-start gap-3 pointer-events-none [&_button]:pointer-events-auto"
+      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px`, right: 'auto', bottom: 'auto' } : undefined}
     >
       {caption && (
         <div data-testid="caption" class="jarvis-caption max-w-xs text-body-sm" role="status" aria-live="polite">
@@ -97,22 +155,18 @@ export function JarvisWidget(): preact.JSX.Element | null {
           data-testid="mic-button"
           type="button"
           class="jarvis-orb"
+          // touch-action:none so a drag on touch devices moves the orb instead of
+          // scrolling the page. Pointer capture (set on down) keeps move/up firing
+          // on THIS button even if the finger drifts off, and releasing on cancel/
+          // lost-capture means a drag-away never leaves push-to-talk mic on.
+          style={{ touchAction: 'none' }}
           aria-label={`Jarvis (${state})`}
-          onClick={ptt ? undefined : onMicClick}
-          // Capture the pointer so release/cancel always fire on THIS button even
-          // if the finger drifts off it; stop capture on up, cancel, AND lost
-          // capture so a drag-away or gesture cancellation never leaves the mic on.
-          onPointerDown={
-            ptt
-              ? (e) => {
-                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-                  clientRef.current?.requestMic();
-                }
-              : undefined
-          }
-          onPointerUp={ptt ? () => clientRef.current?.releaseMic() : undefined}
-          onPointerCancel={ptt ? () => clientRef.current?.releaseMic() : undefined}
-          onLostPointerCapture={ptt ? () => clientRef.current?.releaseMic() : undefined}
+          onClick={onOrbClick}
+          onPointerDown={onOrbPointerDown}
+          onPointerMove={onOrbPointerMove}
+          onPointerUp={onOrbPointerUp}
+          onPointerCancel={onOrbPointerCancel}
+          onLostPointerCapture={onOrbPointerCancel}
         >
           {icon}
         </button>
