@@ -17,6 +17,7 @@ import { AgentDetail } from './pages/AgentDetail';
 import { Chat } from './pages/Chat';
 import { Sessions } from './pages/Sessions';
 import { Usage } from './pages/Usage';
+import { Cost } from './pages/Cost';
 import { AuditLog } from './pages/AuditLog';
 import { KillSwitches } from './pages/KillSwitches';
 import { DLP } from './pages/DLP';
@@ -91,6 +92,7 @@ function AppShell() {
             <Route path="/chat/:agentId" component={Chat} />
             <Route path="/sessions" component={Sessions} />
             <Route path="/usage" component={Usage} />
+            <Route path="/cost"><RequireRole need="operator"><Cost /></RequireRole></Route>
             <Route path="/audit" component={AuditLog} />
             <Route path="/kill-switches"><RequireRole need="admin"><KillSwitches /></RequireRole></Route>
             <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>

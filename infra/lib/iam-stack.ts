@@ -887,6 +887,32 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // ─── Read-only cost visibility (Tier B cost dashboard) ───────────
+    // The /api/cost router reads Cost Explorer for spend + projection and
+    // runs a handful of ec2/elb describes to flag wasteful resources (idle
+    // NAT, redundant endpoints, unattached EIPs, orphaned EBS, surplus
+    // load balancers). Every action here is READ-ONLY and cannot mutate
+    // AWS state; the reader fails soft (returns available:false) on denial.
+    // Cost Explorer (ce:*) does not support resource-level scoping.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'CostExplorerReadOnly',
+        effect: Effect.ALLOW,
+        actions: [
+          'ce:GetCostAndUsage',
+          'ce:GetCostForecast',
+          'ce:GetDimensionValues',
+          // Resource describes used only by the waste scan. These are reads;
+          // none can create, modify, or delete a resource.
+          'ec2:DescribeNatGateways',
+          'ec2:DescribeAddresses',
+          'ec2:DescribeVolumes',
+          'elasticloadbalancing:DescribeLoadBalancers',
+        ],
+        resources: ['*'],
+      }),
+    );
+
     // Narrow IAM read scoped to the task role's OWN posture only. Lets the
     // IAM posture card describe THIS role's inline + attached policies. The
     // role ARN is self-referential; policy ARNs cannot be pre-known, so the

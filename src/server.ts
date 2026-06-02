@@ -23,6 +23,7 @@ import { buildPanicRouter } from './adapters/dashboard/panic.js';
 import { buildDlpRouter } from './adapters/dashboard/dlp.js';
 import { buildWarroomRouter } from './adapters/dashboard/warroom.js';
 import { buildCostCapRouter } from './adapters/dashboard/cost-cap.js';
+import { buildCostRouter } from './adapters/dashboard/cost.js';
 import { buildRateLimitsRouter } from './adapters/dashboard/rate-limits.js';
 import { buildNetworkPostureRouter } from './adapters/dashboard/posture-network.js';
 import { buildSecurityPostureRouter } from './adapters/dashboard/posture-security.js';
@@ -62,6 +63,7 @@ export function buildApp(env: Env): Hono {
   app.route('/api/panic', buildPanicRouter());
   app.route('/api/dlp', buildDlpRouter());
   app.route('/api/cost-cap', buildCostCapRouter());
+  app.route('/api/cost', buildCostRouter());
   app.route('/api/rate-limits', buildRateLimitsRouter());
   // Tier B read-only posture: GET-only status cards. Mounted before the
   // /api catch-all so the specific posture paths match first.

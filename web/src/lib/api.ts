@@ -184,6 +184,53 @@ export interface SecretsPostureResponse {
   secrets: SecretPosture[];
 }
 
+// AWS cost summary. Mirrors GET /api/cost/summary (CostSummary in
+// src/lib/aws/cost-reader.ts). `available` is false when Cost Explorer is
+// denied/errored, in which case `note` explains why and the figures are 0.
+export interface CostServiceSlice {
+  service: string;
+  amountUsd: number;
+}
+export interface CostDailyPoint {
+  date: string;
+  amountUsd: number;
+}
+export interface CostSummary {
+  generatedAt: string;
+  currency: 'USD';
+  available: boolean;
+  note?: string;
+  monthToDateUsd: number;
+  lastMonthUsd: number;
+  projectedMonthUsd: number;
+  daysElapsed: number;
+  daysInMonth: number;
+  byService: CostServiceSlice[];
+  daily: CostDailyPoint[];
+}
+
+// One flagged cost risk. Mirrors CostRisk in src/lib/aws/cost-reader.ts.
+// estMonthlyUsd is what the resource costs now; estMonthlySavingsUsd is the
+// recoverable portion. resourceIds identify what to act on.
+export interface CostRisk {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+  detail: string;
+  region: string;
+  estMonthlyUsd: number;
+  estMonthlySavingsUsd: number;
+  resourceIds: string[];
+}
+export interface CostRisksResult {
+  generatedAt: string;
+  available: boolean;
+  note?: string;
+  regionsScanned: string[];
+  risks: CostRisk[];
+  totalMonthlySavingsUsd: number;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -226,6 +273,14 @@ export const api = {
         { method: 'POST', body: JSON.stringify({ dailyCapUsd, ...(reason ? { reason } : {}) }) },
         signal,
       ),
+  },
+
+  // AWS cost visibility. Reads are operator-gated by the backend. summary is
+  // live Cost Explorer spend + projection; risks is the waste scan. Both fail
+  // soft (available:false) when Cost Explorer permission is missing.
+  cost: {
+    summary: (signal?: AbortSignal) => request<CostSummary>('/cost/summary', {}, signal),
+    risks: (signal?: AbortSignal) => request<CostRisksResult>('/cost/risks', {}, signal),
   },
 
   // Rate-limit policies and live usage backed by claudeclaw-rate-limits.
