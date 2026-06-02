@@ -19,9 +19,10 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { randomUUID } from 'node:crypto';
 import {
-  ConverseCommand,
+  ConverseStreamCommand,
   type ContentBlock,
   type Message,
+  type SystemContentBlock,
   type Tool as BedrockTool,
   type ToolResultContentBlock,
   type ToolUseBlock,
@@ -102,8 +103,6 @@ import {
   type NovaSonicCallbacks,
   type NovaSonicUsage,
 } from '../../lib/voice/nova-sonic.js';
-import { synthesize } from '../../lib/polly/synth.js';
-import type { Engine, LanguageCode, VoiceId } from '@aws-sdk/client-polly';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { isRootTokenHash } from '../../lib/auth/dashboard-auth.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
@@ -242,6 +241,8 @@ async function ensureTokenRow(principal: TokenPrincipal, rawToken: string): Prom
 // ── Text turn (LLM-driven brain over the existing Converse path) ────
 interface SSEStream {
   writeSSE(message: { event?: string; data: string }): Promise<void>;
+  /** Hono sets this true once the client disconnects; we stop generating then. */
+  readonly aborted?: boolean;
 }
 
 const MAX_TOOL_TURNS = 6;
@@ -280,7 +281,14 @@ async function runTextTurn(
     // kill-switch flip or cap crossing mid-loop must stop the NEXT call, not only
     // the first (Codex review). Returns the SSE error code to emit, or null.
     const modelStop = async (): Promise<string | null> => {
-      const k = await isKillSwitchActive('bedrock_global');
+      // Both gate reads in parallel — they are independent and (after the first
+      // hit) served from the 30s kill-switch cache, so this trims a serial DDB
+      // round-trip off every model call in the loop. bedrock_global still takes
+      // precedence over the cap (checked first below).
+      const [k, cap] = await Promise.all([
+        isKillSwitchActive('bedrock_global'),
+        isKillSwitchActive('cost_cap_per_day'),
+      ]);
       if (k.active) {
         void writeAudit({
           action: 'kill_switch_blocked',
@@ -292,10 +300,8 @@ async function runTextTurn(
         });
         return 'bedrock_disabled';
       }
-      const cap = await isKillSwitchActive('cost_cap_per_day');
       if (cap.active) {
-        const capUsd = await getEffectiveCostCap();
-        const spendUsd = await getDailyCostUsd();
+        const [capUsd, spendUsd] = await Promise.all([getEffectiveCostCap(), getDailyCostUsd()]);
         if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
           void writeAudit({
             action: 'kill_switch_blocked',
@@ -322,21 +328,41 @@ async function runTextTurn(
     }
 
     const slice = buildManifestSlice(principal.role);
-    const tools = buildJarvisTools(slice);
-    const system = [{ text: buildSystemPrompt(principal, slice) }];
+    // Prompt caching (default on; CCE_PROMPT_CACHE=0 disables): the system prompt
+    // and tool schemas are identical on every iteration of THIS turn's tool loop
+    // and across same-role sessions, so a cachePoint after each lets Bedrock reuse
+    // the prefix — cheaper and lower-latency on iterations 2..N. A no-op (just
+    // regular pricing) if the prefix is under the model's cache threshold.
+    const cacheOn = process.env.CCE_PROMPT_CACHE !== '0';
+    const baseTools = buildJarvisTools(slice);
+    const tools = cacheOn
+      ? [...baseTools, { cachePoint: { type: 'default' as const } } as unknown as BedrockTool]
+      : baseTools;
+    const sys = buildSystemPrompt(principal, slice);
+    const system: SystemContentBlock[] = cacheOn
+      ? [{ text: sys }, { cachePoint: { type: 'default' } }]
+      : [{ text: sys }];
     const messages: Message[] = [{ role: 'user', content: [{ text: userText }] }];
 
     for (let i = 0; i < MAX_TOOL_TURNS; i++) {
+      // The client closed the SSE connection (widget dismissed, page left). Stop
+      // before spending another Bedrock call on a turn nobody will read.
+      if (stream.aborted) break;
       const stop = await modelStop();
       if (stop) {
         endResult = 'error';
         await stream.writeSSE({ event: 'error', data: stop });
         break;
       }
-      let out;
+      // Stream the model turn so the first words reach the user in a few hundred
+      // ms instead of after the whole 1024-token generation completes. We
+      // reconstruct the assistant content blocks (text + toolUse) from the delta
+      // events so the tool loop and the next-turn message history are identical to
+      // the old non-streaming path.
+      let streamResp;
       try {
-        out = await bedrockClient().send(
-          new ConverseCommand({
+        streamResp = await bedrockClient().send(
+          new ConverseStreamCommand({
             modelId,
             system,
             messages,
@@ -351,13 +377,60 @@ async function runTextTurn(
         break;
       }
 
+      type BlockAcc =
+        | { kind: 'text'; text: string }
+        | { kind: 'tool'; id: string; name: string; input: string };
+      const blocks = new Map<number, BlockAcc>();
+      let displayText = '';
+      let stopReason = 'end_turn';
+      let inTok = 0;
+      let outTok = 0;
+      let cacheReadTok = 0;
+      let cacheWriteTok = 0;
+      try {
+        for await (const ev of streamResp.stream ?? []) {
+          if (ev.contentBlockStart?.start?.toolUse) {
+            const idx = ev.contentBlockStart.contentBlockIndex ?? 0;
+            const tu = ev.contentBlockStart.start.toolUse;
+            blocks.set(idx, { kind: 'tool', id: tu.toolUseId ?? '', name: tu.name ?? '', input: '' });
+          } else if (ev.contentBlockDelta?.delta) {
+            const idx = ev.contentBlockDelta.contentBlockIndex ?? 0;
+            const d = ev.contentBlockDelta.delta;
+            if (typeof d.text === 'string') {
+              const cur = blocks.get(idx);
+              if (cur && cur.kind === 'text') cur.text += d.text;
+              else blocks.set(idx, { kind: 'text', text: d.text });
+              displayText += d.text;
+              // Incremental caption: cumulative assistant text so far, not final.
+              await stream.writeSSE({
+                event: 'transcript',
+                data: JSON.stringify({ text: displayText, role: 'assistant', final: false }),
+              });
+            } else if (d.toolUse?.input !== undefined) {
+              const cur = blocks.get(idx);
+              if (cur && cur.kind === 'tool') cur.input += d.toolUse.input;
+            }
+          } else if (ev.messageStop?.stopReason) {
+            stopReason = ev.messageStop.stopReason;
+          } else if (ev.metadata?.usage) {
+            inTok = ev.metadata.usage.inputTokens ?? 0;
+            outTok = ev.metadata.usage.outputTokens ?? 0;
+            cacheReadTok = ev.metadata.usage.cacheReadInputTokens ?? 0;
+            cacheWriteTok = ev.metadata.usage.cacheWriteInputTokens ?? 0;
+          }
+        }
+      } catch (err) {
+        endResult = 'error';
+        logger.warn({ err: errMsg(err), sessionId }, 'jarvis text-turn: stream failed');
+        await stream.writeSSE({ event: 'error', data: 'model_error' });
+        break;
+      }
+
       // Meter every model call so Jarvis text spend feeds getDailyCostUsd — and
       // therefore the per-call cost cap in modelStop(). Awaited; if the write is
       // NOT confirmed we stop the loop rather than make more calls whose spend the
-      // cap can't see (Codex review). Rolls up under AGENT#jarvis.
-      const usage = out.usage;
-      const inTok = usage?.inputTokens ?? 0;
-      const outTok = usage?.outputTokens ?? 0;
+      // cap can't see (Codex review). Cache read/write tokens are costed too so a
+      // cached prefix is billed correctly. Rolls up under AGENT#jarvis.
       const metered = await recordUsage({
         agentId: JARVIS_USAGE_AGENT,
         chatId: sessionId,
@@ -365,7 +438,7 @@ async function runTextTurn(
         modelId,
         inputTokens: inTok,
         outputTokens: outTok,
-        costUsd: turnCost(modelId, inTok, outTok),
+        costUsd: turnCost(modelId, inTok, outTok, cacheReadTok, cacheWriteTok),
         latencyMs: 0,
       }).catch(() => false);
       if (!metered) {
@@ -374,25 +447,42 @@ async function runTextTurn(
         break;
       }
 
-      const assistantContent = out.output?.message?.content ?? [];
-      const assistantText = assistantContent
-        .map((b) => ('text' in b && b.text ? b.text : ''))
-        .join('')
-        .trim();
+      // Rebuild the assistant message content in stream order (text then toolUse,
+      // sorted by content-block index) for the next-turn history + tool dispatch.
+      const assistantContent: ContentBlock[] = [];
+      for (const idx of [...blocks.keys()].sort((a, b) => a - b)) {
+        const b = blocks.get(idx)!;
+        if (b.kind === 'text') {
+          if (b.text) assistantContent.push({ text: b.text });
+        } else {
+          let parsedInput: unknown = {};
+          try {
+            parsedInput = b.input ? JSON.parse(b.input) : {};
+          } catch {
+            parsedInput = {};
+          }
+          assistantContent.push({
+            toolUse: { toolUseId: b.id, name: b.name, input: parsedInput as ToolUseBlock['input'] },
+          });
+        }
+      }
+
+      const assistantText = displayText.trim();
       if (assistantText) {
         counts.turnCount += 1;
+        // Final marker so the client commits the streamed bubble.
         await stream.writeSSE({
           event: 'transcript',
           data: JSON.stringify({ text: assistantText, role: 'assistant', final: true }),
         });
       }
 
-      messages.push({ role: 'assistant', content: assistantContent });
+      if (assistantContent.length > 0) messages.push({ role: 'assistant', content: assistantContent });
 
       const toolUses = assistantContent.filter(
         (b): b is { toolUse: ToolUseBlock } => 'toolUse' in b,
       );
-      if (toolUses.length === 0 || out.stopReason !== 'tool_use') break;
+      if (toolUses.length === 0 || stopReason !== 'tool_use') break;
 
       const toolResults: ContentBlock[] = [];
       for (const block of toolUses) {
@@ -1139,16 +1229,13 @@ export async function handleJarvisConnection(
   let tornDown = false;
   let turnCount = 0;
   let queryCount = 0;
-  // Jarvis speaks through Polly (British-male voice), not Nova's native audio.
-  // Nova streams each assistant turn as one or more textOutputs and REPEATS the
-  // exact text (a leading text + a trailing spoken-transcript). We speak each NEW
-  // utterance via Polly AS IT ARRIVES — Nova does not reliably emit an
-  // end-of-turn marker, so buffering-until-end left responses transcribed but
-  // never spoken. `spokenThisTurn` dedupes Nova's repeats across the WHOLE turn
-  // (the leading + trailing copies interleave, so a one-step check misses them);
-  // it's cleared at the start of each user turn. `speakTurn` is bumped on every
-  // new user turn / barge-in so a synth resolving after the user moved on is
-  // discarded.
+  // Jarvis speaks with Nova 2 Sonic's NATIVE audio (24kHz PCM, voice JARVIS_VOICE_ID)
+  // — true speech-to-speech, no Polly re-synthesis hop. Nova streams each assistant
+  // turn as one or more textOutputs and REPEATS the exact text (a leading text + a
+  // trailing spoken-transcript copy that interleave). `spokenThisTurn` dedupes those
+  // repeats across the WHOLE turn so the on-screen CAPTION shows each line once; it's
+  // cleared at the start of each user turn. `speakTurn` is bumped on every new user
+  // turn / barge-in (kept for turn-bookkeeping symmetry with the audio gate).
   const spokenThisTurn = new Set<string>();
   let speakTurn = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -1388,46 +1475,21 @@ export async function handleJarvisConnection(
     }
   };
 
-  // Render one assistant utterance to speech in the British-male Polly voice and
-  // stream it to the browser. Bound to the turn it was queued for: if the user
-  // spoke or barged in while Polly was synthesizing, `turn !== speakTurn` and the
-  // stale audio is dropped instead of talking over the user.
-  const speakViaPolly = async (text: string, turn: number): Promise<void> => {
-    const clean = text.trim();
-    if (!clean) {
-      if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
-      return;
-    }
-    try {
-      const tts = await synthesize({
-        text: clean,
-        format: 'pcm',
-        engine: env.JARVIS_TTS_ENGINE as Engine,
-        voiceId: env.JARVIS_TTS_VOICE_ID as VoiceId,
-        languageCode: env.JARVIS_TTS_LANGUAGE as LanguageCode,
-        sampleRate: '16000',
-      });
-      if (tornDown || turn !== speakTurn || ws.readyState !== WebSocket.OPEN) return;
-      send(ws, { type: 'audio_out', b64: tts.bytes.toString('base64'), rate: tts.sampleRate });
-    } catch (err) {
-      emitJarvisMetric('JarvisTtsError');
-      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'jarvis polly synth failed');
-    } finally {
-      if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
-    }
-  };
-
   const callbacks: NovaSonicCallbacks = {
-    onAudioOut: () => {
-      // Jarvis's spoken voice is rendered by Polly (see speakViaPolly) so it can
-      // use a British-male butler voice Nova's roster lacks. Nova still does the
-      // listening + reasoning + tool-calling; its native audio frames are dropped.
+    onAudioOut: (b64) => {
+      // Nova 2 Sonic speaks natively (24kHz PCM in the configured voice). Forward
+      // each frame straight to the browser — no Polly hop. `suppressAudioOut` drops
+      // the remainder of an interrupted response after a manual (client) barge-in,
+      // until the next user turn; that is exactly what the flag was built for now
+      // that the native audio is the real voice.
+      if (tornDown || suppressAudioOut || ws.readyState !== WebSocket.OPEN) return;
+      send(ws, { type: 'audio_out', b64, rate: 24000 });
     },
     onTextTranscript: (text, role) => {
       if (role === 'USER') {
         if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
         // The user is talking → tell the browser to cut off any of Jarvis's audio
-        // still playing, supersede the in-flight synth, and start a fresh turn.
+        // still playing and start a fresh turn.
         send(ws, { type: 'interrupt' });
         suppressAudioOut = false;
         speakTurn += 1;
@@ -1439,13 +1501,18 @@ export async function handleJarvisConnection(
         })();
         return;
       }
-      // ASSISTANT. The empty-text end-of-turn marker is a no-op now (we speak per
-      // utterance). Drop anything already spoken THIS turn (Nova repeats + the
-      // copies interleave), then show + SPEAK this utterance so the reply is voiced.
-      if (!text || spokenThisTurn.has(text)) return;
+      // ASSISTANT. Nova speaks natively via onAudioOut; the transcript is only for
+      // the on-screen caption. The empty-text marker is Nova's end-of-turn signal —
+      // forward it as speaking_stop so the client glow returns to listening. Drop
+      // anything already shown THIS turn (Nova repeats the text; the copies
+      // interleave), then surface this line once.
+      if (!text) {
+        if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
+        return;
+      }
+      if (spokenThisTurn.has(text)) return;
       spokenThisTurn.add(text);
       send(ws, { type: 'transcript', text, role: 'assistant', final: true });
-      void speakViaPolly(text, speakTurn);
       // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
       void (async () => {
         const red = await redactForModel(text);
@@ -1460,8 +1527,9 @@ export async function handleJarvisConnection(
       })();
     },
     onBargeIn: () => {
-      // Nova detected real speech over Jarvis — stop the browser playback,
-      // supersede any in-flight Polly synth, and ack so the client resumes.
+      // Nova detected real speech over Jarvis — stop the browser playback and ack
+      // so the client resumes. Nova has already superseded the interrupted reply,
+      // so its remaining native audio frames stop on their own.
       suppressAudioOut = false;
       speakTurn += 1;
       spokenThisTurn.clear();
@@ -1509,6 +1577,10 @@ export async function handleJarvisConnection(
       tools: novaTools,
       voiceId: env.JARVIS_VOICE_ID,
       maxTokens: 1024,
+      // Jarvis speaks first: prime Nova to open with the butler greeting in its own
+      // voice. Skipped on a transient reconnect (ticket greet=false) so it never
+      // replays. Nova then emits the greeting as a normal assistant audio+transcript.
+      greetingText: resolved.greet !== false ? env.JARVIS_GREETING.trim() || undefined : undefined,
     },
     callbacks,
   );
@@ -1535,14 +1607,9 @@ export async function handleJarvisConnection(
   emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
   send(ws, { type: 'session_ready', voiceEnabled: true });
 
-  // Greet the user the instant the session is live — Jarvis speaks first (the
-  // butler "How are you, sir?" the user expects) instead of waiting for them to
-  // talk. Skipped on a transient reconnect (ticket greet=false) so it never
-  // replays. Caption + British-voice audio go out on the current (greeting) turn.
-  if (resolved.greet !== false && env.JARVIS_GREETING.trim()) {
-    send(ws, { type: 'transcript', text: env.JARVIS_GREETING, role: 'assistant', final: true });
-    void speakViaPolly(env.JARVIS_GREETING, speakTurn);
-  }
+  // Jarvis speaks first: the greeting is primed into the Nova session (greetingText
+  // above), so Nova opens with it in its own voice — no separate relay-side audio.
+  // The greeting arrives through the normal onAudioOut + onTextTranscript path.
 
   // Heartbeat renews the slot + token lease + reservation together, AND settles
   // the daily-spend reservation incrementally (reserved → spent, H5).
@@ -1600,8 +1667,9 @@ export async function handleJarvisConnection(
         break;
       case 'barge_in':
         // The client (its mic-level VAD or a tap) says the user interrupted.
-        // Supersede the in-flight Polly synth and any remaining reply so no old
-        // frame is voiced, then ack so the client resumes accepting audio.
+        // suppressAudioOut drops Nova's remaining native audio frames for this
+        // reply until the next user turn, so nothing keeps voicing after the
+        // interrupt; then ack so the client resumes accepting audio.
         suppressAudioOut = true;
         speakTurn += 1;
         spokenThisTurn.clear();

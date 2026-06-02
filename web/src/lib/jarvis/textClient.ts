@@ -15,12 +15,15 @@ import {
   jarvisCaption,
   dispatchToolCall,
   pushTurn,
+  streamJarvisTurn,
+  resetJarvisStream,
 } from './tools';
 
 export async function runJarvisTextTurn(text: string): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
 
+  resetJarvisStream();
   jarvisState.value = 'thinking';
   jarvisCaption.value = '';
   pushTurn('user', prompt);
@@ -65,9 +68,11 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
       }
     }
   } catch {
+    resetJarvisStream();
     jarvisState.value = 'error';
   }
 
+  resetJarvisStream();
   if (jarvisState.value === 'thinking') jarvisState.value = 'idle';
 }
 
@@ -86,10 +91,12 @@ function handleBlock(raw: string): void {
   switch (event) {
     case 'transcript': {
       try {
-        const t = JSON.parse(data) as { text: string; role: string; final: boolean };
+        const t = JSON.parse(data) as { text: string; role?: string; final?: boolean };
         if (t.text) {
           jarvisCaption.value = t.text;
-          pushTurn('jarvis', t.text);
+          // Partials arrive final:false (cumulative); the closing frame is final:true.
+          // A frame with no `final` (any legacy full-text transcript) commits at once.
+          streamJarvisTurn(t.text, t.final !== false);
         }
       } catch {
         /* ignore malformed frame */
@@ -106,11 +113,13 @@ function handleBlock(raw: string): void {
       break;
     }
     case 'error': {
+      resetJarvisStream();
       jarvisState.value = 'error';
       jarvisCaption.value = `Error: ${data}`;
       break;
     }
     case 'done': {
+      resetJarvisStream();
       jarvisState.value = data === 'error' ? 'error' : 'idle';
       break;
     }

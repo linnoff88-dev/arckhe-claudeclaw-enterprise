@@ -39,6 +39,28 @@ vi.mock('../../lib/auth/dashboard-auth.js', () => ({
 
 import { buildJarvisRouter } from './jarvis.js';
 
+// Build a mock ConverseStream response ({ stream }) from a Converse-style content
+// array, so `send` returns the async-iterable shape the streaming text-turn reads.
+type Block = { text: string } | { toolUse: { toolUseId: string; name: string; input?: unknown } };
+function streamOf(content: Block[], stopReason: string) {
+  async function* gen() {
+    for (let i = 0; i < content.length; i++) {
+      const b = content[i];
+      if ('toolUse' in b) {
+        yield { contentBlockStart: { contentBlockIndex: i, start: { toolUse: { toolUseId: b.toolUse.toolUseId, name: b.toolUse.name } } } };
+        yield { contentBlockDelta: { contentBlockIndex: i, delta: { toolUse: { input: JSON.stringify(b.toolUse.input ?? {}) } } } };
+        yield { contentBlockStop: { contentBlockIndex: i } };
+      } else {
+        yield { contentBlockDelta: { contentBlockIndex: i, delta: { text: b.text } } };
+        yield { contentBlockStop: { contentBlockIndex: i } };
+      }
+    }
+    yield { messageStop: { stopReason } };
+    yield { metadata: { usage: { inputTokens: 10, outputTokens: 5 } } };
+  }
+  return { stream: gen() };
+}
+
 function req(body: unknown) {
   return new Request('http://local/text-turn', {
     method: 'POST',
@@ -61,14 +83,8 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     isJarvisEnabled.mockResolvedValue(true);
     // Turn 1: the model asks to navigate. Turn 2: it narrates and stops.
     send
-      .mockResolvedValueOnce({
-        output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }] } },
-        stopReason: 'tool_use',
-      })
-      .mockResolvedValueOnce({
-        output: { message: { content: [{ text: 'Now showing agents. Two are healthy.' }] } },
-        stopReason: 'end_turn',
-      });
+      .mockResolvedValueOnce(streamOf([{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }], 'tool_use'))
+      .mockResolvedValueOnce(streamOf([{ text: 'Now showing agents. Two are healthy.' }], 'end_turn'));
 
     const router = buildJarvisRouter();
     const res = await router.request(req({ text: 'go to agents and tell me how they are doing' }));
@@ -123,10 +139,9 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
       return { active: false };
     });
     // Turn 1 asks for a tool (so the loop would continue to a 2nd model call).
-    send.mockResolvedValueOnce({
-      output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }] } },
-      stopReason: 'tool_use',
-    });
+    send.mockResolvedValueOnce(
+      streamOf([{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }], 'tool_use'),
+    );
 
     const router = buildJarvisRouter();
     const res = await router.request(req({ text: 'go to agents' }));

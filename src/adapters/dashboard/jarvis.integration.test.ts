@@ -61,6 +61,27 @@ beforeAll(async () => {
   });
 });
 
+// Mock ConverseStream response ({ stream }) from a Converse-style content array.
+type Block = { text: string } | { toolUse: { toolUseId: string; name: string; input?: unknown } };
+function streamOf(content: Block[], stopReason: string) {
+  async function* gen() {
+    for (let i = 0; i < content.length; i++) {
+      const b = content[i];
+      if ('toolUse' in b) {
+        yield { contentBlockStart: { contentBlockIndex: i, start: { toolUse: { toolUseId: b.toolUse.toolUseId, name: b.toolUse.name } } } };
+        yield { contentBlockDelta: { contentBlockIndex: i, delta: { toolUse: { input: JSON.stringify(b.toolUse.input ?? {}) } } } };
+        yield { contentBlockStop: { contentBlockIndex: i } };
+      } else {
+        yield { contentBlockDelta: { contentBlockIndex: i, delta: { text: b.text } } };
+        yield { contentBlockStop: { contentBlockIndex: i } };
+      }
+    }
+    yield { messageStop: { stopReason } };
+    yield { metadata: { usage: { inputTokens: 10, outputTokens: 5 } } };
+  }
+  return { stream: gen() };
+}
+
 function textTurn(text: string): Request {
   return new Request('http://local/text-turn', {
     method: 'POST',
@@ -72,14 +93,8 @@ function textTurn(text: string): Request {
 describe('Jarvis Phase 0 (LocalStack)', () => {
   it('writes a real jarvis_navigate audit row tagged origin:jarvis', async () => {
     send
-      .mockResolvedValueOnce({
-        output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }] } },
-        stopReason: 'tool_use',
-      })
-      .mockResolvedValueOnce({
-        output: { message: { content: [{ text: 'Showing agents.' }] } },
-        stopReason: 'end_turn',
-      });
+      .mockResolvedValueOnce(streamOf([{ toolUse: { toolUseId: 't1', name: 'navigate', input: { route: '/agents' } } }], 'tool_use'))
+      .mockResolvedValueOnce(streamOf([{ text: 'Showing agents.' }], 'end_turn'));
 
     const { buildJarvisRouter } = await import('./jarvis.js');
     const res = await buildJarvisRouter().request(textTurn('go to agents'));

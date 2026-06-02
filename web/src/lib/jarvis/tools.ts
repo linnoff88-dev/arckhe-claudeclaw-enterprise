@@ -196,3 +196,30 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
 export function pushTurn(role: 'user' | 'jarvis', text: string): void {
   jarvisTurns.value = [...jarvisTurns.value, { id: uid(), role, text, ts: Date.now() }];
 }
+
+// ── Streaming assistant turns (text path) ───────────────────────────
+// The text relay streams partial assistant transcripts (final:false) and a final
+// one (final:true). Render the streamed text IN PLACE as one growing bubble
+// rather than appending a turn per delta. `streamingId` tracks the live bubble; a
+// final (or an explicit reset on a new turn / error) closes it so the next reply
+// starts fresh.
+let streamingId: string | null = null;
+
+/** Clear any in-flight streamed bubble. Call at the start of a turn or on error. */
+export function resetJarvisStream(): void {
+  streamingId = null;
+}
+
+/** Upsert the live assistant bubble with `text`; when `final`, commit and close it. */
+export function streamJarvisTurn(text: string, final: boolean): void {
+  if (!text && !streamingId) return;
+  const turns = jarvisTurns.value;
+  if (streamingId) {
+    jarvisTurns.value = turns.map((t) => (t.id === streamingId ? { ...t, text } : t));
+  } else {
+    const id = uid();
+    streamingId = id;
+    jarvisTurns.value = [...turns, { id, role: 'jarvis', text, ts: Date.now() }];
+  }
+  if (final) streamingId = null;
+}

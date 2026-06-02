@@ -29,8 +29,8 @@ const m = vi.hoisted(() => ({
   heartbeat: vi.fn(async () => true),
   releaseSession: vi.fn(async () => {}),
   writeAudit: vi.fn(async (_e: unknown) => {}),
-  // Jarvis now speaks via Polly (British-male), not Nova's native audio. Stub it
-  // so the greeting + assistant turns never reach AWS in the handshake test.
+  // Jarvis now speaks with Nova's native audio (no Polly on the voice path). The
+  // stub stays only to prove synthesize is NOT called from the voice relay.
   synthesize: vi.fn(async () => ({
     bytes: Buffer.from([1, 0, 2, 0]),
     contentType: 'audio/pcm',
@@ -203,7 +203,7 @@ describe('jarvis WS handshake — close codes', () => {
     ws._listeners.close?.();
   });
 
-  it('voice callbacks: speaks assistant turns via Polly and blocks an above-role navigate (audited)', async () => {
+  it('voice callbacks: forwards Nova native audio, captions assistant turns, blocks an above-role navigate (audited)', async () => {
     const ws = await run();
     const cb = m.lastCallbacks.value as {
       onAudioOut: (b: string) => void;
@@ -212,14 +212,20 @@ describe('jarvis WS handshake — close codes', () => {
     };
     expect(cb).toBeTruthy();
 
-    // Nova's native audio is discarded — the British voice comes from Polly,
-    // rendered from the assistant transcript at end-of-turn (empty marker).
-    cb.onAudioOut('PCM24K'); // dropped, no audio_out
+    // Nova 2 Sonic speaks natively — its 24kHz PCM frames are forwarded straight to
+    // the browser (no Polly). The transcript is the on-screen caption; the empty
+    // end-of-turn marker becomes speaking_stop.
+    cb.onAudioOut('PCM24K');
     cb.onTextTranscript('Right away, sir.', 'ASSISTANT');
-    cb.onTextTranscript('', 'ASSISTANT'); // end-of-turn → speakViaPolly
-    await new Promise((r) => setTimeout(r, 0)); // let the async synth resolve
-    expect(m.synthesize).toHaveBeenCalled();
-    expect(ws._sends.some((s) => (s as { type?: string }).type === 'audio_out')).toBe(true);
+    cb.onTextTranscript('', 'ASSISTANT'); // end-of-turn → speaking_stop
+    const audioOut = ws._sends.find((s) => (s as { type?: string }).type === 'audio_out') as
+      | { b64?: string; rate?: number }
+      | undefined;
+    expect(audioOut?.b64).toBe('PCM24K');
+    expect(audioOut?.rate).toBe(24000);
+    expect(ws._sends.some((s) => (s as { type?: string }).type === 'transcript')).toBe(true);
+    expect(ws._sends.some((s) => (s as { type?: string }).type === 'speaking_stop')).toBe(true);
+    expect(m.synthesize).not.toHaveBeenCalled();
 
     // A viewer cannot navigate to /kill-switches — the relay re-validates the
     // route server-side (isRouteAllowed) and audits the block.
