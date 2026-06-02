@@ -17,6 +17,10 @@ export function setToken(token: string, remember = false): void {
 export function clearToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  // Drop the cached role/label so a new session never hydrates a stale (or
+  // higher-privilege) nav before /whoami resolves for the new token.
+  localStorage.removeItem('cce_role');
+  localStorage.removeItem('cce_label');
   // Clean up legacy keys from old UIs
   localStorage.removeItem('cce_dashboard_token');
   sessionStorage.removeItem('claudeclaw_token');
