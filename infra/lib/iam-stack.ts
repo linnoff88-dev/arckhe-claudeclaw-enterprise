@@ -917,6 +917,26 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // ─── CDK drift detection (drift-watch worker) ────────────────────
+    // Read-only: starts + reads CloudFormation drift detection so out-of-band
+    // changes to deployed resources surface as an ops-alert. DetectStackDrift
+    // initiates a scan; it does not modify any resource.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'CloudFormationDriftReadOnly',
+        effect: Effect.ALLOW,
+        actions: [
+          'cloudformation:ListStacks',
+          'cloudformation:DescribeStacks',
+          'cloudformation:DetectStackDrift',
+          'cloudformation:DetectStackResourceDrift',
+          'cloudformation:DescribeStackDriftDetectionStatus',
+          'cloudformation:DescribeStackResourceDrifts',
+        ],
+        resources: ['*'],
+      }),
+    );
+
     // ─── Cost cap → AWS Budget sync ──────────────────────────────────
     // POST /api/cost-cap mirrors the in-app daily cap onto the AWS monthly
     // Budget (src/lib/aws/budget-writer.ts). Scoped to the one budget.

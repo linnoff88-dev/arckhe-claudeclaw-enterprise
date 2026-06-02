@@ -26,6 +26,7 @@ import { buildCostCapRouter } from './adapters/dashboard/cost-cap.js';
 import { buildCostRouter } from './adapters/dashboard/cost.js';
 import { buildTldrRouter } from './adapters/dashboard/tldr.js';
 import { buildIamCopilotRouter } from './adapters/dashboard/iam-copilot.js';
+import { buildDriftRouter } from './adapters/dashboard/drift.js';
 import { buildRateLimitsRouter } from './adapters/dashboard/rate-limits.js';
 import { buildNetworkPostureRouter } from './adapters/dashboard/posture-network.js';
 import { buildSecurityPostureRouter } from './adapters/dashboard/posture-security.js';
@@ -68,6 +69,7 @@ export function buildApp(env: Env): Hono {
   app.route('/api/cost', buildCostRouter());
   app.route('/api/tldr', buildTldrRouter());
   app.route('/api/iam', buildIamCopilotRouter());
+  app.route('/api/drift', buildDriftRouter());
   app.route('/api/rate-limits', buildRateLimitsRouter());
   // Tier B read-only posture: GET-only status cards. Mounted before the
   // /api catch-all so the specific posture paths match first.

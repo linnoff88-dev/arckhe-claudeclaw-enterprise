@@ -1,5 +1,20 @@
 import { Stack, Duration, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { execSync } from 'node:child_process';
+
+/**
+ * Deterministic deploy marker: the git commit being deployed. Used for
+ * DEPLOY_SHA so `cdk diff` is a true clean/dirty signal (a synth timestamp
+ * would make CCE-Compute perpetually "drifted"). Falls back to '' when git
+ * isn't available so synth never fails.
+ */
+function gitSha(): string {
+  try {
+    return execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+}
 import { Repository } from 'aws-cdk-lib/aws-ecr';
 import {
   Cluster,
@@ -235,7 +250,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         PORT: '3000',
         LOG_LEVEL: 'info',
         AWS_REGION: region,
-        DEPLOY_SHA: process.env.DEPLOY_SHA ?? new Date().toISOString(),
+        DEPLOY_SHA: process.env.DEPLOY_SHA ?? gitSha(),
         AWS_ACCOUNT_ID: account,
         // Bedrock model IDs. The deploy environment can override via
         // BEDROCK_*_MODEL env vars (local `npm run deploy` reads them
@@ -265,8 +280,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         AUDIT_LOCK_BUCKET: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
         CCE_TIER: String(props.tier),
         CCE_TIER_LABEL: tier.label,
-        CCE_DAILY_COST_CAP_USD:
-          process.env.CCE_DAILY_COST_CAP_USD ?? String(tier.dailyCostCapDefaultUsd),
+        // Sourced ONLY from the tier default at deploy (never process.env), so a
+        // stray CCE_DAILY_COST_CAP_USD in the deploy shell can't cut the cap.
+        // Operators change it live via runtime-config (cost/daily_cap_usd), which
+        // getEffectiveCostCap() prefers over this env value.
+        CCE_DAILY_COST_CAP_USD: String(tier.dailyCostCapDefaultUsd),
         CCE_SCHEDULER_TICK_SEC: process.env.CCE_SCHEDULER_TICK_SEC ?? '30',
         CCE_XRAY_ENABLED: tier.xrayEnabled ? '1' : '0',
         // Canary runs on T1+ (matches tier.flowLogsEnabled today).

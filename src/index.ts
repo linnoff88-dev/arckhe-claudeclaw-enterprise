@@ -25,6 +25,7 @@ import { isEbSchedulerEnabled } from './lib/scheduler/eb-scheduler.js';
 import { startCanary, stopCanary } from './agent/canary.js';
 import { startWebhookMonitor, stopWebhookMonitor } from './agent/webhook-monitor.js';
 import { startCostWatch, stopCostWatch } from './workers/cost-watch.js';
+import { startDriftWatch, stopDriftWatch } from './workers/drift-watch.js';
 import {
   startInvalidationListener,
   stopInvalidationListener,
@@ -89,6 +90,8 @@ async function main(): Promise<void> {
   // Daily cost evaluator. No-ops until runtime-config cost/watch_enabled='true',
   // so this is inert until explicitly turned on.
   startCostWatch();
+  // Daily CDK drift detector. No-ops until runtime-config drift/watch_enabled='true'.
+  startDriftWatch();
 
   // Config-invalidation SNS fanout: subscribe an ephemeral SQS queue to the
   // config topic so this task invalidates its caches within seconds of a
@@ -117,6 +120,7 @@ async function main(): Promise<void> {
     stopQueueDrain();
     stopCanary();
     stopCostWatch();
+    stopDriftWatch();
     stopWebhookMonitor();
     // Close any live Jarvis voice sessions cleanly before the socket closes.
     await teardownAllJarvisSessions('shutdown').catch(() => {});
