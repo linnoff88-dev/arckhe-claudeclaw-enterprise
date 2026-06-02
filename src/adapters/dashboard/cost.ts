@@ -30,6 +30,7 @@ import {
   type CostSummary,
   type CostRisksResult,
 } from '../../lib/aws/cost-reader.js';
+import { runCostWatchOnce } from '../../workers/cost-watch.js';
 
 type CostEnv = { Variables: { principal: TokenPrincipal } };
 
@@ -89,6 +90,24 @@ export function buildCostRouter(): Hono<CostEnv> {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn({ errMessage: msg }, 'cost/risks failed');
       return c.json({ error: 'cost risks unavailable' }, 502);
+    }
+  });
+
+  // Run the cost-watch evaluator on demand and (if thresholds are breached)
+  // publish the alert now. Admin-only because it can send a notification.
+  // Bypasses the enabled flag + once-a-day guard so it's useful for testing.
+  router.post('/evaluate', async (c) => {
+    const principal = c.get('principal');
+    if (principal.role !== 'admin') {
+      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    }
+    try {
+      const result = await runCostWatchOnce({ force: true });
+      return c.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'cost/evaluate failed');
+      return c.json({ error: 'evaluate failed' }, 502);
     }
   });
 

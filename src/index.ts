@@ -24,6 +24,7 @@ import { runScheduleBackfill } from './lib/scheduler/backfill.js';
 import { isEbSchedulerEnabled } from './lib/scheduler/eb-scheduler.js';
 import { startCanary, stopCanary } from './agent/canary.js';
 import { startWebhookMonitor, stopWebhookMonitor } from './agent/webhook-monitor.js';
+import { startCostWatch, stopCostWatch } from './workers/cost-watch.js';
 import {
   startInvalidationListener,
   stopInvalidationListener,
@@ -85,6 +86,9 @@ async function main(): Promise<void> {
   // when CCE_CANARY_ENABLED=1. Records canary_fired audit row.
   startCanary();
   startWebhookMonitor();
+  // Daily cost evaluator. No-ops until runtime-config cost/watch_enabled='true',
+  // so this is inert until explicitly turned on.
+  startCostWatch();
 
   // Config-invalidation SNS fanout: subscribe an ephemeral SQS queue to the
   // config topic so this task invalidates its caches within seconds of a
@@ -112,6 +116,7 @@ async function main(): Promise<void> {
     stopScheduler();
     stopQueueDrain();
     stopCanary();
+    stopCostWatch();
     stopWebhookMonitor();
     // Close any live Jarvis voice sessions cleanly before the socket closes.
     await teardownAllJarvisSessions('shutdown').catch(() => {});

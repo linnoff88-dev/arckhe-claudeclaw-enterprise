@@ -8,6 +8,8 @@ import {
 } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { BarChart } from '../components/BarChart';
+import { hasRole } from '../lib/auth';
+import { toast } from '../components/Toast';
 
 const usd = (n: number) =>
   '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -26,6 +28,9 @@ export function Cost() {
   const [cap, setCap] = useState<CostCap | null>(null);
   const [loading, setLoading] = useState(true);
   const [risksLoading, setRisksLoading] = useState(true);
+  const isAdmin = hasRole('admin');
+  const [watchEnabled, setWatchEnabled] = useState<boolean | null>(null);
+  const [watchBusy, setWatchBusy] = useState(false);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -34,8 +39,43 @@ export function Cost() {
     // Risks runs a multi-region scan; load it independently so a slow scan
     // never blocks the headline spend numbers.
     api.cost.risks(ac.signal).then(setRisks).catch(() => setRisks(null)).finally(() => setRisksLoading(false));
+    // Admin-only: current state of the daily cost-watch flag.
+    if (isAdmin) {
+      api.config.get('cost', 'watch_enabled', ac.signal)
+        .then((r) => setWatchEnabled(r.value === 'true'))
+        .catch(() => {});
+    }
     return () => ac.abort();
   }, []);
+
+  async function toggleWatch() {
+    const next = !(watchEnabled ?? false);
+    setWatchBusy(true);
+    try {
+      await api.config.set('cost', 'watch_enabled', String(next));
+      setWatchEnabled(next);
+      toast(`Daily cost watch ${next ? 'enabled' : 'disabled'}`, 'success');
+    } catch (e) {
+      toast(`Could not update: ${e instanceof Error ? e.message : 'error'}`, 'error');
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  async function runCheckNow() {
+    setWatchBusy(true);
+    try {
+      const r = await api.post<{ ran: boolean; alerted: boolean; alerts?: string[] }>('/cost/evaluate');
+      toast(
+        r.alerted ? `Alert sent: ${(r.alerts ?? []).join(' ')}`.slice(0, 140) : 'Checked — nothing over threshold',
+        r.alerted ? 'info' : 'success',
+      );
+    } catch (e) {
+      toast(`Check failed: ${e instanceof Error ? e.message : 'error'}`, 'error');
+    } finally {
+      setWatchBusy(false);
+    }
+  }
 
   const s = summary;
   const monthBudget = cap ? cap.dailyCapUsd * (s?.daysInMonth ?? 30) : 0;
@@ -123,6 +163,39 @@ export function Cost() {
               ? ` That is ${usd(projected - monthBudget)} over. Check the cost risks below.`
               : ''}
           </p>
+        </div>
+      )}
+
+      {/* Proactive alerts (admin) */}
+      {isAdmin && (
+        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+          <div class="flex items-start justify-between gap-4 flex-wrap">
+            <div class="min-w-0">
+              <h2 class="text-heading-sm font-semibold">Proactive alerts</h2>
+              <p class="text-body-sm text-secondary mt-1">
+                AWS Budget and Cost Anomaly Detection email you daily. The in-app daily watch also
+                alerts when recoverable waste jumps (new costly resources) or projection exceeds budget.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                onClick={runCheckNow}
+                disabled={watchBusy}
+                class="px-3 py-2 text-body-sm rounded-lg border border-border text-secondary hover:bg-surface-hover disabled:opacity-50 transition-colors"
+              >
+                Run check now
+              </button>
+              <button
+                onClick={toggleWatch}
+                disabled={watchBusy || watchEnabled === null}
+                class={`px-3 py-2 text-body-sm rounded-lg font-medium disabled:opacity-50 transition-colors ${
+                  watchEnabled ? 'bg-success/15 text-success' : 'bg-primary/10 text-primary hover:bg-primary/20'
+                }`}
+              >
+                {watchEnabled === null ? '...' : watchEnabled ? 'Daily watch: ON' : 'Enable daily watch'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

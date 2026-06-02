@@ -14,6 +14,7 @@ import { BackupStack } from '../lib/backup-stack.js';
 import { ChaosStack } from '../lib/chaos-stack.js';
 import { ExtensionsStack } from '../lib/extensions-stack.js';
 import { CodeBuildStack } from '../lib/codebuild-stack.js';
+import { CostGuardrailsStack } from '../lib/cost-guardrails-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -167,7 +168,15 @@ observability.addDependency(storage);
 messaging.addDependency(storage);
 iam.addDependency(messaging);
 
+// Push-based cost guardrails (Cost Anomaly Detection + monthly Budget).
+// Standalone: imports nothing from the other stacks, so it deploys in
+// isolation via `cdk deploy CCE-CostGuardrails --exclusively`.
+const costGuardrails = new CostGuardrailsStack(app, `${stackPrefix}-CostGuardrails`, {
+  ...baseProps,
+});
+
 void guardrails;
+void costGuardrails;
 void compute;
 void observability;
 void messaging;
