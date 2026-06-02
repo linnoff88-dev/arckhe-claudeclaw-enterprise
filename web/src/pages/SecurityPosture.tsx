@@ -3,6 +3,8 @@ import { api, type PostureCard, type PostureResponse } from '../lib/api';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { IamCopilot } from '../components/IamCopilot';
+import { hasRole } from '../lib/auth';
 
 // The four read-only posture tabs. Each maps to a GET /api/posture/* endpoint
 // that returns { cards: PostureCard[] } with an identical shape, so they all
@@ -163,6 +165,7 @@ export function SecurityPosture() {
 
       <section role="tabpanel" aria-label={activeTab.label}>
         <TabPanel tab={activeTab} />
+        {active === 'iam' && hasRole('admin') && <IamCopilot />}
       </section>
     </div>
   );

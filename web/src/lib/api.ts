@@ -235,6 +235,37 @@ export interface CostRisksResult {
   totalMonthlySavingsUsd: number;
 }
 
+// IAM copilot. Draft is read-only; apply mutates IAM and is gated server-side
+// (admin + runtime-config iam/apply_enabled + confirm + guardrails).
+export interface IamFinding {
+  type: string; // ERROR | SECURITY_WARNING | WARNING | SUGGESTION | INFO
+  code: string;
+  message: string;
+}
+export interface IamDraftResult {
+  policyDocument: string;
+  explanation: string;
+  warnings: string[];
+  findings: IamFinding[];
+}
+export type IamApplyAction =
+  | 'create_policy'
+  | 'put_role_policy'
+  | 'attach_role_policy'
+  | 'create_user'
+  | 'put_user_policy'
+  | 'attach_user_policy';
+export interface IamApplyRequest {
+  action: IamApplyAction;
+  roleName?: string;
+  userName?: string;
+  policyName?: string;
+  policyArn?: string;
+  policyDocument?: string;
+  allowDangerous?: boolean;
+  confirm: true;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -275,6 +306,24 @@ export const api = {
       request<CostCap>(
         '/cost-cap',
         { method: 'POST', body: JSON.stringify({ dailyCapUsd, ...(reason ? { reason } : {}) }) },
+        signal,
+      ),
+  },
+
+  // IAM copilot. All admin-gated by the backend. draft/status are read-only;
+  // apply mutates IAM and additionally requires the server-side kill switch.
+  iam: {
+    status: (signal?: AbortSignal) => request<{ applyEnabled: boolean }>('/iam/status', {}, signal),
+    draft: (instruction: string, existingPolicy?: string, signal?: AbortSignal) =>
+      request<IamDraftResult>(
+        '/iam/draft',
+        { method: 'POST', body: JSON.stringify({ instruction, ...(existingPolicy ? { existingPolicy } : {}) }) },
+        signal,
+      ),
+    apply: (req: IamApplyRequest, signal?: AbortSignal) =>
+      request<{ ok: true; detail: string; arn?: string }>(
+        '/iam/apply',
+        { method: 'POST', body: JSON.stringify(req) },
         signal,
       ),
   },

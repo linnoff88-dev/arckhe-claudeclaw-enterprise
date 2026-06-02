@@ -116,7 +116,8 @@ export interface AuditEvent {
     | 'jarvis_navigate'
     | 'jarvis_session_killed'
     | 'jarvis_canary_add'
-    | 'jarvis_canary_remove';
+    | 'jarvis_canary_remove'
+    | 'iam_apply';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */
