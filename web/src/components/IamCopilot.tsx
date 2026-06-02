@@ -27,6 +27,7 @@ export function IamCopilot() {
   const [draft, setDraft] = useState<IamDraftResult | null>(null);
 
   const [applyEnabled, setApplyEnabled] = useState(false);
+  const [armBusy, setArmBusy] = useState(false);
   const [action, setAction] = useState<IamApplyAction>('put_role_policy');
   const [roleName, setRoleName] = useState('');
   const [userName, setUserName] = useState('');
@@ -65,6 +66,20 @@ export function IamCopilot() {
       toast('Policy JSON copied', 'success');
     } catch {
       toast('Copy failed', 'error');
+    }
+  }
+
+  async function toggleApply() {
+    const next = !applyEnabled;
+    setArmBusy(true);
+    try {
+      await api.config.set('iam', 'apply_enabled', String(next));
+      setApplyEnabled(next);
+      toast(next ? 'In-dashboard apply ARMED' : 'In-dashboard apply disarmed', next ? 'info' : 'success');
+    } catch (e) {
+      toast(`Could not change apply state: ${e instanceof Error ? e.message : 'error'}`, 'error');
+    } finally {
+      setArmBusy(false);
     }
   }
 
@@ -204,7 +219,12 @@ aws iam put-role-policy --role-name ROLE --policy-name ${policyName || 'NAME'} -
           {/* Gated in-dashboard apply */}
           {applyEnabled ? (
             <div class="border-t border-border pt-4">
-              <span class="text-caption text-primary uppercase tracking-wider">Apply from dashboard</span>
+              <div class="flex items-center justify-between mb-1">
+                <span class="text-caption text-primary uppercase tracking-wider">Apply from dashboard · armed</span>
+                <button onClick={toggleApply} disabled={armBusy} class="text-caption text-muted hover:text-danger disabled:opacity-50">
+                  {armBusy ? '…' : 'Disarm'}
+                </button>
+              </div>
               <div class="flex flex-wrap gap-2 mt-2">
                 <select
                   value={action}
@@ -253,10 +273,19 @@ aws iam put-role-policy --role-name ROLE --policy-name ${policyName || 'NAME'} -
               </div>
             </div>
           ) : (
-            <p class="text-caption text-muted border-t border-border pt-4">
-              In-dashboard apply is disabled (safe default). An admin can arm it by setting
-              runtime-config <span class="font-mono">iam/apply_enabled = true</span>. Until then, use the commands above.
-            </p>
+            <div class="border-t border-border pt-4">
+              <p class="text-caption text-muted mb-2">
+                In-dashboard apply is disabled (safe default). Drafting, validation, and the commands
+                above all work without it. Arming lets this dashboard write IAM directly.
+              </p>
+              <button
+                onClick={toggleApply}
+                disabled={armBusy}
+                class="px-3 py-2 text-body-sm rounded-lg font-medium bg-danger/10 text-danger hover:bg-danger/20 disabled:opacity-50 transition-colors"
+              >
+                {armBusy ? 'Arming…' : 'Enable apply (arm)'}
+              </button>
+            </div>
           )}
         </div>
       )}
