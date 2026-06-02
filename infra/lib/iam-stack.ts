@@ -101,6 +101,10 @@ export class IamStack extends Stack implements IamOutputs {
     const kmsKeyArns = [
       props.storage.dataKey.keyArn,
       props.storage.curatedKey.keyArn,
+      // LogsKey encrypts the ops-alerts SNS topic; the task role publishes to
+      // it (cost-watch alerter, ops alerts), so it needs GenerateDataKey/Decrypt
+      // on this key too. (Was previously only present as deployed drift.)
+      props.storage.logsKey.keyArn,
     ];
 
     // ─── Task role (application runtime) ────────────────────────
