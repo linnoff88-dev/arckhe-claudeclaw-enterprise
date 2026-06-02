@@ -323,25 +323,30 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_JARVIS_LEASES: RESOURCE_NAMES.ddb.jarvisLeases,
         TABLE_JARVIS_LEDGER: RESOURCE_NAMES.ddb.jarvisLedger,
         TABLE_JARVIS_CANARY: RESOURCE_NAMES.ddb.jarvisCanary,
-        // Fail-closed launch gate (H7). Absent here, the var could never reach
-        // the task and Jarvis could not be armed in prod. Default 'false': a
-        // fresh deploy is OFF. Arm the launch by setting JARVIS_LAUNCH_ENABLED=true
-        // in the deploy env and redeploying CCE-Compute; thereafter the
-        // jarvis_disabled kill switch is the runtime on/off (no redeploy).
-        JARVIS_LAUNCH_ENABLED: process.env.JARVIS_LAUNCH_ENABLED ?? 'false',
+        // Launch gate (H7). Jarvis is GA in prod, so the default is now 'true' —
+        // baked into the CDK so an infra deploy can never silently disable it
+        // (a previous `cdk deploy` reset this to false and 503'd the manifest).
+        // The jarvis_disabled kill switch is the runtime on/off (no redeploy); a
+        // non-prod env can still force it off with JARVIS_LAUNCH_ENABLED=false.
+        JARVIS_LAUNCH_ENABLED: process.env.JARVIS_LAUNCH_ENABLED ?? 'true',
         // Operability knobs — defaults mirror src/config/env.ts so the task is
         // behaviourally identical to today until an operator overrides one.
         NOVA_SONIC_MODEL: process.env.NOVA_SONIC_MODEL ?? 'amazon.nova-2-sonic-v1:0',
-        JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'tiffany',
+        // Jarvis speaks with Nova 2 Sonic's NATIVE audio. 'amy' is Nova's en-GB
+        // (British) voice — Nova has no British MALE voice, so this is the closest
+        // butler fit and the chosen GA voice.
+        JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'amy',
         JARVIS_MAX_SESSION_SECONDS: process.env.JARVIS_MAX_SESSION_SECONDS ?? '420',
         JARVIS_MAX_CONCURRENT_SESSIONS: process.env.JARVIS_MAX_CONCURRENT_SESSIONS ?? '5',
-        // Jarvis spoken voice (Amazon Polly, British-male). Nova does the
-        // listening + reasoning; Polly renders the output audio.
+        // Polly is NO LONGER the Jarvis voice (Nova speaks natively). These remain
+        // only for the greeting "kick" (a short throwaway clip fed to Nova so it
+        // greets first, never played to the user) and the Telegram voice adapter.
         JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Brian',
         JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'neural',
         JARVIS_TTS_LANGUAGE: process.env.JARVIS_TTS_LANGUAGE ?? 'en-GB',
+        // The exact opening line Nova is scripted to speak (greet-first).
         JARVIS_GREETING:
-          process.env.JARVIS_GREETING ?? 'How are you, sir? What can I do for you?',
+          process.env.JARVIS_GREETING ?? 'Hello, sir. How may I help you?',
         NOVA_HTTP2_TIMEOUT_MS: process.env.NOVA_HTTP2_TIMEOUT_MS ?? '470000',
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy
