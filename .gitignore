@@ -63,3 +63,12 @@ tmp/
 # Deployment artifacts
 deploy-outputs.json
 deployment-manifest.json
+
+# Generated review/QA screenshots & artifacts (large binaries, not source)
+review-screenshots/
+review-screenshots-v2/
+review-v3/
+ceo-review/
+e2e-jarvis/artifacts/
+test-results/
+pwtest-*/*.png

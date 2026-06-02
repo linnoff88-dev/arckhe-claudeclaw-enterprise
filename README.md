@@ -2,7 +2,7 @@
 
 > Bedrock-native AI orchestrator. Single Fargate service hosting many agent policies. Slack + Telegram surfaces. Mission Control SPA. CloudFront edge at T3. One repo, four tiers, deploy in two commands.
 
-[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml) [![Stacks](https://img.shields.io/badge/cdk%20stacks-10-blue)]() [![Tests](https://img.shields.io/badge/tests-118%20passing-success)]() [![Tiers](https://img.shields.io/badge/tiers-T0%20%C2%B7%20T1%20%C2%B7%20T2%20%C2%B7%20T3-blueviolet)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
+[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml) [![Stacks](https://img.shields.io/badge/cdk%20stacks-11-blue)]() [![Tests](https://img.shields.io/badge/tests-118%20passing-success)]() [![Tiers](https://img.shields.io/badge/tiers-T0%20%C2%B7%20T1%20%C2%B7%20T2%20%C2%B7%20T3-blueviolet)]() [![License](https://img.shields.io/badge/license-MIT-lightgrey)]()
 
 ---
 
@@ -51,7 +51,7 @@ Where [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os) is featur
 └────────┘ └──────┘ └────────┘ └─────────┘ └──────┘ └────────┘ └──────────┘
 ```
 
-Everything is provisioned via **10 AWS CDK stacks**: Network, Storage, Secrets, IAM, Dynamo, Guardrails, Compute, Observability, Messaging, Security. CloudTrail, CloudWatch Mission Control dashboard, kill-switch alarms, S3 Object Lock audit immutability, VPC Flow Logs to S3, and a synthetic canary that fires `/api/test-turn` every 5 min are wired by default at T1+.
+Everything is provisioned via **11 AWS CDK stacks**: Network, Storage, Secrets, IAM, Dynamo, Guardrails, Compute, Observability, Messaging, Security, and CostGuardrails (standalone: Cost Anomaly Detection + Budget). CloudTrail, CloudWatch Mission Control dashboard, kill-switch alarms, S3 Object Lock audit immutability, VPC Flow Logs to S3, and a synthetic canary that fires `/api/test-turn` every 5 min are wired by default at T1+.
 
 ---
 
@@ -88,7 +88,7 @@ Every IN-SCOPE item from [BUILD_PLAN_V2](./BUILD_PLAN_V2.html) and [BUILD_PLAN_V
 
 - **Slack adapter** — Events API + slash commands + signature verification + per-user chatId scoping (so shared channels don't collapse everyone's memory into one bucket). Replies pass through a markdown → mrkdwn translator so the model's GitHub markdown renders correctly (`### → *bold*`, `[text](url) → <url|text>`, `--- → blank line`).
 - **Telegram adapter** — per-agent webhook routing, voice transcription via Amazon Transcribe (voice-in → transcript → agent loop → optional Polly voice reply), photo + PDF multimodal inline up to 20 MB.
-- **Dashboard SPA** at `/dashboard` — Mission Control: Overview (today spend, kill-switch status, active add-ons), Agents (file editor + version history), Chat (SSE streaming), Sessions, Usage, Memories, Hive, Missions (kanban), Scheduled, Vectors (with ingest UI), Audit, Kill switches.
+- **Dashboard SPA** at `/dashboard` — Mission Control: Overview, Agents (file editor + version history), Chat (SSE streaming), Jarvis (voice), Sessions, Usage, **Cost** (live AWS spend + waste detection), Memories, Hive, Missions (kanban), Scheduled, Vectors (with ingest UI), Audit, Kill switches, Security Posture (network/encryption/IAM/observability + **AI IAM policy copilot**), DLP, Panic, Rate Limits, Alerting, Integrations. Most data tabs carry an AI **TLDR** bar (one-line Bedrock summary of what the tab is showing, lazy-loaded).
 
 ### Agent capabilities (Bedrock tools)
 
@@ -118,6 +118,16 @@ Every IN-SCOPE item from [BUILD_PLAN_V2](./BUILD_PLAN_V2.html) and [BUILD_PLAN_V
 - **X-Ray** wrapping every AWS SDK v3 client (Bedrock, DDB, S3) at T2+
 - **WAFv2** on the ALB at T2+: rate limit (2000 req/5min/IP) + AWS Common Rules + Known Bad Inputs + Anonymous IP List
 - **CloudFront** edge in front of the ALB at T3 — cached `/dashboard`, passthrough `/api`, `/tg`, `/slack`; HTTP/2 + HTTP/3, TLS 1.2_2021. See [`docs/cloudfront-cutover.md`](./docs/cloudfront-cutover.md) for the apex DNS flip runbook.
+
+### Cost visibility, guardrails & AI ops (June 2026)
+
+This block was added after a month where the AWS bill tripled (≈$200→$644) — not from AI usage (~$49/mo Bedrock) but from duplicated network plumbing (VPC interface endpoints + NAT across prod/staging/leftover stacks). The goal: never get blindsided by spend again.
+
+- **Cost page** (`/dashboard/cost`, operator) — live Cost Explorer data: month-to-date, run-rate month-end projection, last month, by-service breakdown, a 30-day daily chart, and a **waste scan** (idle/duplicate NAT, redundant interface endpoints, unattached EIPs, orphaned EBS, surplus load balancers) with a dollar impact per finding. Backed by `src/lib/aws/cost-reader.ts` (`ce:GetCostAndUsage` + ec2/elb describes), operator-read, cached, fail-soft.
+- **Spending cap → AWS** — the daily cost cap (admin "Spending cap" card) hard-stops Bedrock spend in-app AND syncs the AWS monthly Budget to `cap × ~30.4` (`src/lib/aws/budget-writer.ts`). Note: the env-default cap is high ($1000/day), so the synced budget is correspondingly large; set a realistic daily cap for the in-page budget callout to be meaningful, or rely on the standalone Budget below.
+- **Proactive guardrails** (standalone `CCE-CostGuardrails` stack) — AWS **Cost Anomaly Detection** (daily email on abnormal spend) + an **AWS Budget** (80/100/forecast email alerts). Plus an in-app **daily cost-watch** worker (`src/workers/cost-watch.ts`, off by default via runtime-config `cost/watch_enabled`) that alerts to the ops-alerts SNS topic when recoverable waste jumps or projection exceeds budget.
+- **AI TLDR toolbar** — `POST /api/tldr` summarizes a tab's current data via Bedrock (Haiku by default for cost; `BEDROCK_TLDR_MODEL` to switch to Sonnet), cached + fail-soft; rendered by `<TldrBar>` on the main tabs.
+- **AI IAM policy copilot** (Security Posture → IAM, admin) — draft/edit IAM policies in plain English (Bedrock Sonnet), least-privilege lint, **AWS Access Analyzer** validation, copy-paste CLI, and a **gated** in-dashboard apply (create policy / attach to role or user / create user). Apply is OFF by default behind runtime-config `iam/apply_enabled` (toggleable from the IAM tab), refuses the orchestrator's own/CDK roles, and blocks account-wide / IAM-admin grants unless explicitly overridden. Every apply is audited (`iam_apply`). See **Operational nuances** for the permission/kill-switch model.
 
 ### Developer experience
 
@@ -197,6 +207,16 @@ All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is th
 | `/api/tier` | GET | Active tier + label + cost cap + X-Ray flag |
 | `/api/addons` | GET | What's configured, what's tripped, what's active |
 | `/api/kill-switches` | GET, POST | Read + flip kill switches |
+| `/api/cost-cap` | GET, POST | Effective daily cap (operator read); set it + sync the AWS Budget (admin) |
+| `/api/cost/summary` | GET | Live Cost Explorer spend + projection + by-service + daily trend (operator) |
+| `/api/cost/risks` | GET | Waste scan with $ impact (operator) |
+| `/api/cost/evaluate` | POST | Run the cost-watch evaluator on demand (admin) |
+| `/api/tldr` | POST | One-line Bedrock summary of a tab's data (operator) |
+| `/api/iam/draft` | POST | Plain-English → IAM policy JSON + lint + Access Analyzer findings (admin) |
+| `/api/iam/status` | GET | Whether in-dashboard apply is armed (admin) |
+| `/api/iam/apply` | POST | Apply an IAM change — gated by `iam/apply_enabled` + confirm + guardrails (admin) |
+| `/api/config/:category/:key` | GET, POST | Runtime-config KV (operator read, admin write); e.g. `iam/apply_enabled`, `cost/watch_enabled` |
+| `/api/posture/{network,security,iam,observability}` | GET | Read-only AWS posture cards (operator) |
 | `/api/test-turn` | POST | Drive a full agent turn server-side (no Telegram/Slack needed) |
 | `/api/test-turn/stream` | POST | Same, with SSE chunk streaming |
 | `/api/export` | GET, DELETE | Per-chat data export (GDPR portability) and purge (GDPR erasure). DELETE requires `X-Dashboard-User` header. |
@@ -207,12 +227,13 @@ All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is th
 
 ```
 .
-├── infra/                              AWS CDK app (10 stacks)
+├── infra/                              AWS CDK app (11 stacks)
 │   ├── bin/app.ts                      entry, dependency-ordered composition
 │   └── lib/
 │       ├── constants.ts                resource names, model IDs, TIERS[]
 │       ├── interfaces.ts               cross-stack prop interfaces
-│       ├── network-stack.ts            VPC, 12 endpoints, Flow Logs to S3 (T1+)
+│       ├── network-stack.ts            VPC, NAT, gateway endpoints; interface endpoints opt-in (CCE_PRIVATE_ENDPOINTS), Flow Logs (T1+)
+│       ├── cost-guardrails-stack.ts    Cost Anomaly Detection + monthly Budget (standalone)
 │       ├── storage-stack.ts            6 S3 buckets + 3 KMS CMKs + lifecycle
 │       ├── secrets-stack.ts            5 Secrets Manager entries
 │       ├── iam-stack.ts                task role with least-privilege grants
@@ -236,9 +257,12 @@ All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is th
 │   ├── adapters/
 │   │   ├── telegram/                   handler, parse, send, media (Transcribe+Polly)
 │   │   ├── slack/                      handler, verify (HMAC), send, mrkdwn translator
-│   │   └── dashboard/                  /api router, SPA shell, public/{index.html,app.js}
+│   │   └── dashboard/                  /api routers (incl. cost, cost-cap, tldr, iam-copilot, posture), SPA shell
+│   ├── workers/
+│   │   └── cost-watch.ts               daily cost evaluator (gated, alerts to ops-alerts SNS)
 │   ├── lib/
 │   │   ├── bedrock/                    Converse client + pricing
+│   │   ├── aws/                        cost-reader, budget-writer, iam-copilot, posture readers (ce/ec2/elb/iam/access-analyzer)
 │   │   ├── audit/audit-writer.ts       dual write DDB + S3 lock
 │   │   ├── usage/token-tracker.ts      per-call usage + daily cost sum
 │   │   ├── state/                      7 repos: sessions, memories, kill_switches,
@@ -283,8 +307,36 @@ All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is th
 - **WAFv2 at T2+:** rate limit + 3 AWS managed rule groups (Common, Known Bad Inputs, Anonymous IP).
 - **Operator identity:** destructive `/api/export` DELETE requires `X-Dashboard-User` header; recorded on the audit row + on agent-file revisions.
 - **Append-only audit IAM deny:** the task role cannot DeleteItem, UpdateItem, or DeleteTable on the audit_log DDB table.
-- **VPC endpoints:** 12 PrivateLink endpoints (Bedrock, S3, DDB, Secrets, ECR ×2, CloudWatch ×2, SNS, SQS, STS, SSM); 3 more at T2+ (Athena, Glue, Bedrock Agent Runtime).
+- **VPC endpoints:** the gateway endpoints (S3, DynamoDB) are always on and free. The ~15 **interface** endpoints are now **opt-in** via `CCE_PRIVATE_ENDPOINTS=1` and **default OFF** — with NAT present the tasks already reach every AWS API, and the interface endpoints were the single largest line on the bill (~$175/mo for the prod set). Turn them on for PrivateLink isolation when private AWS-API traffic matters more than the cost.
 - **VPC Flow Logs** to S3 (T1+), 90-day → Glacier.
+- **IAM copilot apply:** in-dashboard IAM writes are admin-only AND gated by runtime-config `iam/apply_enabled` (default off), require an explicit confirm, refuse the orchestrator's own + CDK roles, and block account-wide / IAM-admin grants unless overridden. The AWS permission lives in the managed policy `CCE-IamCopilot` (with a Deny protecting infra roles); detach it to revoke the capability entirely.
+
+---
+
+## Operational nuances (current deployment)
+
+The live deployment at `claudeclaw-enterprise.com` carries some state that is **not** reproduced by a clean `cdk deploy` from `main`. This is deliberate — the prod `CCE-Iam` / `CCE-Dynamo` / `CCE-Storage` stacks carry pre-existing CDK drift, so feature work that needed new IAM/env was applied surgically to avoid redeploying those drifted stacks.
+
+**Two deploy paths — know which you're using:**
+
+- `npm run deploy:cloud` → CodeBuild builds GitHub `main` HEAD, pushes the image, and does an **image-only** ECS update (reads the current task def, swaps only the image). It does **not** run `cdk deploy`, so it preserves the live task env (and the daily cost cap). This is the safe path for app/UI code and is how everything in the "Cost / AI ops" block shipped.
+- `npm run deploy` → full local pipeline incl. `cdk deploy --all`. This **would** re-baseline the drifted stacks (e.g. reset the prod task env / daily cap). Don't use it on this deployment without first reconciling the drift.
+- Targeted, safe CDK deploys used this session: `cdk deploy CCE-Network --exclusively` (drop interface endpoints) and `cdk deploy CCE-CostGuardrails --exclusively` (new standalone stack). `--exclusively` keeps the blast radius to the named stack.
+
+**Out-of-band AWS state (live, but applied via CLI — not in deployed CDK):**
+
+- Task-role grants: managed policy **`CCE-IamCopilot`** (IAM read/validate + gated write, with a Deny on `CCE-Iam-TaskRole*` / `cdk-hnb659fds-*`), and inline policies **`CostExplorerReadOnlyManual`** + **`CostCapBudgetWriteManual`**. The committed `iam-stack.ts` has the equivalent `CostExplorerReadOnly` statement for a clean-account deploy; the others are CLI-only. (The role's inline-policy 10 KB budget is near full — prefer **managed** policies for further grants.)
+- The `CCE_ALERT_TOPIC_ARN` env var was added to the task def out-of-band (it was missing from the drifted compute stack); it's what lets the Alerting page subscribe and the cost-watch worker publish.
+
+**Runtime flags (DynamoDB `claudeclaw-runtime-config`, live-toggleable, no redeploy):**
+
+- `iam/apply_enabled` — arms in-dashboard IAM apply. **Default/current: off.** Toggle from Security Posture → IAM.
+- `cost/watch_enabled` — arms the daily cost-watch alerter. Default off.
+- `cost/daily_cap_usd` — daily cost cap override (else env default, currently $1000/day).
+
+**Other current state to know:** the ops-alerts email subscription is **PendingConfirmation** until the recipient clicks the AWS confirmation email (the Budget + Anomaly Detection alerts email directly and are unaffected). Staging (`CCE-STAGING-*`) was torn down to cut cost; redeploy with `CDK_STACK_NAME=CCE-STAGING` when needed.
+
+**Testing:** `pwtest-iam/` and `pwtest-cost/` are Playwright battle-tests that drive the live dashboard (auth via `CCE_TOKEN`). They cover the IAM copilot (draft + apply + guardrails) and the Cost dashboard (live-data cross-check + evaluator). Both need `npm i --no-save playwright` + `npx playwright install chromium`. See each dir's README.
 
 ---
 
