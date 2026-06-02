@@ -8,6 +8,7 @@ import { SkeletonCard } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
 import { EmptySearch, EmptyBot, SuccessCheck } from '../components/Icons';
 import { Button } from '../components/Button';
+import { TldrBar } from '../components/TldrBar';
 import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
@@ -65,6 +66,15 @@ export function Agents() {
 
   return (
     <div>
+      <TldrBar
+        tab="Agents"
+        ready={!loading}
+        data={{
+          total: agents.length,
+          active: activeCount,
+          agents: agents.slice(0, 30).map((a) => ({ id: a.id, name: a.displayName, status: a.status })),
+        }}
+      />
       <div class="flex items-center justify-between mb-6">
         <div>
           <h1 class="text-display-sm text-primary font-bold">Agents</h1>

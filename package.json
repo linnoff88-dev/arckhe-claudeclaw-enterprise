@@ -34,6 +34,7 @@
   "dependencies": {
     "@aws-sdk/client-bedrock": "^3.700.0",
     "@aws-sdk/client-bedrock-runtime": "^3.700.0",
+    "@aws-sdk/client-budgets": "^3.1058.0",
     "@aws-sdk/client-cloudformation": "^3.1053.0",
     "@aws-sdk/client-cloudtrail": "^3.1053.0",
     "@aws-sdk/client-cloudwatch": "^3.1053.0",

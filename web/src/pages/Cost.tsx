@@ -8,6 +8,7 @@ import {
 } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { BarChart } from '../components/BarChart';
+import { TldrBar } from '../components/TldrBar';
 import { hasRole } from '../lib/auth';
 import { toast } from '../components/Toast';
 
@@ -31,6 +32,8 @@ export function Cost() {
   const isAdmin = hasRole('admin');
   const [watchEnabled, setWatchEnabled] = useState<boolean | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
+  const [capInput, setCapInput] = useState('');
+  const [capBusy, setCapBusy] = useState(false);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -47,6 +50,37 @@ export function Cost() {
     }
     return () => ac.abort();
   }, []);
+
+  // Seed the cap input from the effective cap once it loads.
+  useEffect(() => {
+    if (cap && capInput === '') setCapInput(String(cap.dailyCapUsd));
+  }, [cap]);
+
+  async function saveCap() {
+    const n = Number(capInput);
+    if (!Number.isFinite(n) || n < 0) {
+      toast('Enter a non-negative dollar amount', 'error');
+      return;
+    }
+    setCapBusy(true);
+    try {
+      const r = await api.post<{ dailyCapUsd: number; awsBudgetMonthlyUsd: number | null }>(
+        '/cost-cap',
+        { dailyCapUsd: n },
+      );
+      setCap({ dailyCapUsd: r.dailyCapUsd, source: 'runtime-config' });
+      toast(
+        r.awsBudgetMonthlyUsd != null
+          ? `Cap set to $${r.dailyCapUsd}/day · AWS budget synced to $${r.awsBudgetMonthlyUsd}/mo`
+          : `Cap set to $${r.dailyCapUsd}/day (AWS budget sync skipped)`,
+        'success',
+      );
+    } catch (e) {
+      toast(`Could not set cap: ${e instanceof Error ? e.message : 'error'}`, 'error');
+    } finally {
+      setCapBusy(false);
+    }
+  }
 
   async function toggleWatch() {
     const next = !(watchEnabled ?? false);
@@ -103,6 +137,20 @@ export function Cost() {
 
   return (
     <div>
+      <TldrBar
+        tab="Cost & Spend"
+        ready={!loading && !!s}
+        data={{
+          monthToDateUsd: s?.monthToDateUsd,
+          projectedMonthUsd: s?.projectedMonthUsd,
+          lastMonthUsd: s?.lastMonthUsd,
+          topServices: s?.byService?.slice(0, 5),
+          recoverableWasteUsdPerMo: risks?.totalMonthlySavingsUsd,
+          riskCount: risks?.risks?.length,
+          dailyCapUsd: cap?.dailyCapUsd,
+          overBudget,
+        }}
+      />
       <div class="flex items-center justify-between mb-6">
         <div>
           <h1 class="text-display-sm text-primary font-bold">Cost &amp; Spend</h1>
@@ -163,6 +211,44 @@ export function Cost() {
               ? ` That is ${usd(projected - monthBudget)} over. Check the cost risks below.`
               : ''}
           </p>
+        </div>
+      )}
+
+      {/* Spending cap (admin) */}
+      {isAdmin && (
+        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+          <div class="flex items-start justify-between gap-4 flex-wrap">
+            <div class="min-w-0">
+              <h2 class="text-heading-sm font-semibold">Spending cap</h2>
+              <p class="text-body-sm text-secondary mt-1">
+                The daily cap hard-stops AI (Bedrock) spend in-app. Saving it also syncs your AWS
+                monthly Budget (cap × ~30.4) so AWS alerts at 80%, 100%, and forecast.
+                {cap ? ` Current: $${cap.dailyCapUsd}/day (${cap.source === 'runtime-config' ? 'custom' : 'default'}).` : ''}
+              </p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-border">
+                <span class="text-body-sm text-muted">$</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={capInput}
+                  onInput={(e) => setCapInput((e.target as HTMLInputElement).value)}
+                  class="w-24 bg-transparent text-body-sm text-primary outline-none"
+                  placeholder="daily"
+                />
+                <span class="text-caption text-muted">/day</span>
+              </div>
+              <button
+                onClick={saveCap}
+                disabled={capBusy}
+                class="px-3 py-2 text-body-sm rounded-lg font-medium bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-50 transition-colors"
+              >
+                {capBusy ? 'Saving...' : 'Save cap'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

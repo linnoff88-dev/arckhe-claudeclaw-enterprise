@@ -4,6 +4,7 @@ import { Skeleton } from '../components/Skeleton';
 import { Select } from '../components/Select';
 import { Pagination } from '../components/Pagination';
 import { BarChart } from '../components/BarChart';
+import { TldrBar } from '../components/TldrBar';
 import { formatModelName } from '../lib/format';
 
 interface UsageRow {
@@ -82,6 +83,22 @@ export function Usage() {
 
   return (
     <div>
+      <TldrBar
+        tab="Usage & Billing"
+        ready={!loading && !!t}
+        data={{
+          days,
+          agentId,
+          totalSpendUsd: t?.costUsd,
+          inputTokens: t?.inputTokens,
+          outputTokens: t?.outputTokens,
+          calls: t?.calls,
+          projectedMonthlyUsd: projectedMonthly,
+          todayUsd: costToday,
+          dailyCapUsd: cap,
+          capPctUsed: capPct,
+        }}
+      />
       <div class="flex items-center justify-between mb-6">
         <div>
           <h1 class="text-display-sm text-primary font-bold">Usage & Billing</h1>

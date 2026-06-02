@@ -6,6 +6,7 @@ import { EmptyState } from '../components/EmptyState';
 import { EmptySessions } from '../components/Icons';
 import { Badge } from '../components/Badge';
 import { Pagination } from '../components/Pagination';
+import { TldrBar } from '../components/TldrBar';
 import { formatSessionId, formatRelativeTime, formatDuration, formatModelName } from '../lib/format';
 
 interface Session {
@@ -68,6 +69,20 @@ export function Sessions() {
 
   return (
     <div>
+      <TldrBar
+        tab="Sessions"
+        ready={!loading}
+        data={{
+          total: sessions.length,
+          agents: uniqueAgents,
+          recent: sessions.slice(0, 12).map((s) => ({
+            agent: s.agentId,
+            surface: s.surface,
+            messages: s.messageCount,
+            updatedAt: s.updatedAt,
+          })),
+        }}
+      />
       <div class="flex items-center justify-between mb-6">
         <div>
           <h1 class="text-display-sm text-primary font-bold">Sessions</h1>

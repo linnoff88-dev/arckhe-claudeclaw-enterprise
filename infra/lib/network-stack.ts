@@ -139,31 +139,41 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       });
     };
 
-    // Always-on interface endpoints
-    addIface('BedrockRuntimeEndpoint', InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME, 'bedrockRuntime');
-    addIface('SecretsManagerEndpoint', InterfaceVpcEndpointAwsService.SECRETS_MANAGER, 'secrets');
-    addIface('EcrApiEndpoint', InterfaceVpcEndpointAwsService.ECR, 'ecrApi');
-    addIface('EcrDkrEndpoint', InterfaceVpcEndpointAwsService.ECR_DOCKER, 'ecrDkr');
-    addIface('CloudWatchLogsEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS, 'cwLogs');
-    addIface('CloudWatchEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH, 'cw');
-    addIface('SnsEndpoint', InterfaceVpcEndpointAwsService.SNS, 'sns');
-    addIface('SqsEndpoint', InterfaceVpcEndpointAwsService.SQS, 'sqs');
-    addIface('StsEndpoint', InterfaceVpcEndpointAwsService.STS, 'sts');
-    // ECS Exec via SSM Session Manager (Codex finding: enableExecuteCommand
-    // requires these three endpoints in private subnets)
-    addIface('SsmEndpoint', InterfaceVpcEndpointAwsService.SSM, 'ssm');
-    addIface('SsmMessagesEndpoint', InterfaceVpcEndpointAwsService.SSM_MESSAGES, 'ssmMessages');
-    addIface('Ec2MessagesEndpoint', InterfaceVpcEndpointAwsService.EC2_MESSAGES, 'ec2Messages');
+    // Interface endpoints are OPT-IN. With NAT gateways present (these subnets
+    // are PRIVATE_WITH_EGRESS), the tasks already reach every AWS API over NAT,
+    // so the ~15 interface endpoints are redundant and were the single largest
+    // line on the bill (~$175/mo for the prod set). Default OFF for cost; set
+    // CCE_PRIVATE_ENDPOINTS=1 to keep AWS API traffic fully off the public
+    // internet (security-strict deployments that want PrivateLink isolation).
+    // The gateway endpoints above (S3, DynamoDB) stay on — they are free.
+    const privateEndpoints = process.env.CCE_PRIVATE_ENDPOINTS === '1';
+    if (privateEndpoints) {
+      // Always-on interface endpoints
+      addIface('BedrockRuntimeEndpoint', InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME, 'bedrockRuntime');
+      addIface('SecretsManagerEndpoint', InterfaceVpcEndpointAwsService.SECRETS_MANAGER, 'secrets');
+      addIface('EcrApiEndpoint', InterfaceVpcEndpointAwsService.ECR, 'ecrApi');
+      addIface('EcrDkrEndpoint', InterfaceVpcEndpointAwsService.ECR_DOCKER, 'ecrDkr');
+      addIface('CloudWatchLogsEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS, 'cwLogs');
+      addIface('CloudWatchEndpoint', InterfaceVpcEndpointAwsService.CLOUDWATCH, 'cw');
+      addIface('SnsEndpoint', InterfaceVpcEndpointAwsService.SNS, 'sns');
+      addIface('SqsEndpoint', InterfaceVpcEndpointAwsService.SQS, 'sqs');
+      addIface('StsEndpoint', InterfaceVpcEndpointAwsService.STS, 'sts');
+      // ECS Exec via SSM Session Manager. With NAT present, exec also works over
+      // NAT; these are only required for exec in a no-egress private subnet.
+      addIface('SsmEndpoint', InterfaceVpcEndpointAwsService.SSM, 'ssm');
+      addIface('SsmMessagesEndpoint', InterfaceVpcEndpointAwsService.SSM_MESSAGES, 'ssmMessages');
+      addIface('Ec2MessagesEndpoint', InterfaceVpcEndpointAwsService.EC2_MESSAGES, 'ec2Messages');
 
-    // Tier 2: Bedrock Agent Runtime (for Bedrock KB retrieve), Athena, Glue
-    if (tier.wafEnabled || props.tier >= 2) {
-      addIface(
-        'BedrockAgentRuntimeEndpoint',
-        InterfaceVpcEndpointAwsService.BEDROCK_AGENT_RUNTIME,
-        'bedrockAgentRuntime',
-      );
-      addIface('AthenaEndpoint', InterfaceVpcEndpointAwsService.ATHENA, 'athena');
-      addIface('GlueEndpoint', InterfaceVpcEndpointAwsService.GLUE, 'glue');
+      // Tier 2: Bedrock Agent Runtime (for Bedrock KB retrieve), Athena, Glue
+      if (tier.wafEnabled || props.tier >= 2) {
+        addIface(
+          'BedrockAgentRuntimeEndpoint',
+          InterfaceVpcEndpointAwsService.BEDROCK_AGENT_RUNTIME,
+          'bedrockAgentRuntime',
+        );
+        addIface('AthenaEndpoint', InterfaceVpcEndpointAwsService.ATHENA, 'athena');
+        addIface('GlueEndpoint', InterfaceVpcEndpointAwsService.GLUE, 'glue');
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import { StatusDot } from '../components/StatusDot';
 import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Sparkline } from '../components/Sparkline';
+import { TldrBar } from '../components/TldrBar';
 import { formatSessionId, formatRelativeTime } from '../lib/format';
 
 // Per-agent status -> StatusDot status. Matches the backend healthy|idle|
@@ -113,6 +114,20 @@ export function Overview() {
 
   return (
     <div>
+      <TldrBar
+        tab="Overview"
+        ready={!loading}
+        data={{
+          todaySpendUsd: costToday,
+          spendDeltaPctVsYesterday: Math.round(delta),
+          activeAgents,
+          totalAgents: agents.length,
+          sessions24h: todaySessions,
+          trippedKillSwitches: trippedSwitches,
+          health: health?.overall,
+          healthCounts: health?.counts,
+        }}
+      />
       <div class="mb-8">
         <h1 class="text-display-sm text-primary font-bold">Overview</h1>
         <p class="text-body-sm text-secondary mt-1">System health at a glance</p>

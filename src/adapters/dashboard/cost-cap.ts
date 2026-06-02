@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { getEffectiveCostCap, setDailyCostCap } from '../../lib/state/cost-cap-repo.js';
+import { syncBudgetToDailyCap } from '../../lib/aws/budget-writer.js';
 import { getConfig } from '../../lib/state/runtime-config-repo.js';
 import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
@@ -51,16 +52,21 @@ export function buildCostCapRouter(): Hono<CostCapEnv> {
 
     await setDailyCostCap(dailyCapUsd, { updatedBy: principal.label });
 
+    // Propagate to the AWS monthly Budget so the limit set here also drives
+    // AWS-native budget/forecast alerts. Best-effort: the in-app cap is the
+    // hard enforcement; a Budget sync failure must not fail the cap write.
+    const awsBudgetMonthlyUsd = await syncBudgetToDailyCap(dailyCapUsd).catch(() => null);
+
     void writeAudit({
       action: 'cost_cap_updated',
-      detail: { dailyCapUsd, reason: body.reason ?? undefined },
+      detail: { dailyCapUsd, reason: body.reason ?? undefined, awsBudgetMonthlyUsd },
       userId: principal.hashPrefix16 ?? 'dashboard',
       operatorLabel: principal.label ?? undefined,
       surface: 'dashboard',
       result: 'ok',
     });
 
-    return c.json({ ok: true, dailyCapUsd, source: 'runtime-config' });
+    return c.json({ ok: true, dailyCapUsd, source: 'runtime-config', awsBudgetMonthlyUsd });
   });
 
   return router;
