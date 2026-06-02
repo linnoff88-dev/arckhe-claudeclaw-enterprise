@@ -50,21 +50,25 @@ phases:
           echo "Unified deploy complete (infra + image $COMMIT_SHA)."
         else
           echo "Image-only deploy: swapping image into the live task def..."
-          TASK_DEF=$(aws ecs describe-task-definition --task-definition $TASK_FAMILY --region $AWS_DEFAULT_REGION --query 'taskDefinition' --output json)
-          echo "$TASK_DEF" | python3 -c "
-          import json, sys
-          d = json.load(sys.stdin)
-          for c in d['containerDefinitions']:
-              if c['name'] == 'orchestrator':
-                  c['image'] = '${IMAGE_URI}:${COMMIT_SHA}'
-          for k in ['taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy']:
-              d.pop(k, None)
-          print(json.dumps(d))
-          " > /tmp/new-task-def.json
+          NEW_IMAGE="$IMAGE_URI:$COMMIT_SHA"
+          # Clone the LIVE task def and swap ONLY the orchestrator image, preserving
+          # every other container + all env (launch flag, voice, cost cap, etc.).
+          # Use jq, NOT an inline `python3 -c` heredoc — the YAML block indentation
+          # used to leak into the -c string and crash python with IndentationError,
+          # producing empty JSON so register-task-definition silently failed and the
+          # service was never rolled (the deploy reported success but did nothing).
+          aws ecs describe-task-definition --task-definition $TASK_FAMILY --region $AWS_DEFAULT_REGION --query 'taskDefinition' --output json > /tmp/td-current.json
+          jq --arg img "$NEW_IMAGE" '.containerDefinitions |= map(if .name == "orchestrator" then .image = $img else . end) | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' /tmp/td-current.json > /tmp/new-task-def.json
           NEW_REV=$(aws ecs register-task-definition --cli-input-json file:///tmp/new-task-def.json --region $AWS_DEFAULT_REGION --query 'taskDefinition.revision' --output text)
+          # Fail LOUD if registration didn't yield a revision — never report a green
+          # build that didn't actually roll the service.
+          if [ -z "$NEW_REV" ] || [ "$NEW_REV" = "None" ]; then
+            echo "ABORT: register-task-definition returned no revision — image pushed to ECR but service NOT rolled."
+            exit 1
+          fi
           echo "Registered task definition revision $NEW_REV"
           aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --task-definition $TASK_FAMILY:$NEW_REV --force-new-deployment --region $AWS_DEFAULT_REGION
           echo "Waiting for service stability..."
           aws ecs wait services-stable --cluster $ECS_CLUSTER --services $ECS_SERVICE --region $AWS_DEFAULT_REGION
-          echo "Image-only deploy complete. Image $IMAGE_URI:$COMMIT_SHA rev $NEW_REV"
+          echo "Image-only deploy complete. Image $NEW_IMAGE rev $NEW_REV"
         fi

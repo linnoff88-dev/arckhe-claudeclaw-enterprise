@@ -1530,12 +1530,18 @@ export async function handleJarvisConnection(
         if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
         return;
       }
-      if (spokenThisTurn.has(text)) return;
-      spokenThisTurn.add(text);
-      send(ws, { type: 'transcript', text, role: 'assistant', final: true });
+      // Dedup on a NORMALIZED key (trim + collapse inner whitespace + lowercase) so
+      // Nova's near-duplicate copies — e.g. a leading-space variant of the same line,
+      // which the old byte-exact check let through — are caught and only spoken once.
+      // Genuine continuations differ in their words, so they still pass.
+      const clean = text.trim();
+      const dedupKey = clean.replace(/\s+/g, ' ').toLowerCase();
+      if (!dedupKey || spokenThisTurn.has(dedupKey)) return;
+      spokenThisTurn.add(dedupKey);
+      send(ws, { type: 'transcript', text: clean, role: 'assistant', final: true });
       // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
       void (async () => {
-        const red = await redactForModel(text);
+        const red = await redactForModel(clean);
         void writeAudit({
           action: 'jarvis_voice_turn',
           surface: 'dashboard',

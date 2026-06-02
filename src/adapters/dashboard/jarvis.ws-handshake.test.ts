@@ -223,13 +223,19 @@ describe('jarvis WS handshake — close codes', () => {
     // the empty end-of-turn marker becomes speaking_stop.
     cb.onAudioOut('PCM24K');
     cb.onTextTranscript('Right away, sir.', 'ASSISTANT');
+    cb.onTextTranscript('  Right away, sir.  ', 'ASSISTANT'); // Nova's whitespace-variant copy → deduped
     cb.onTextTranscript('', 'ASSISTANT'); // end-of-turn → speaking_stop
     const audioOut = ws._sends.find((s) => (s as { type?: string }).type === 'audio_out') as
       | { b64?: string; rate?: number }
       | undefined;
     expect(audioOut?.b64).toBe('PCM24K');
     expect(audioOut?.rate).toBe(24000);
-    expect(ws._sends.some((s) => (s as { type?: string }).type === 'transcript')).toBe(true);
+    // The near-duplicate (leading/trailing whitespace) is suppressed — the line is
+    // forwarded exactly once, trimmed.
+    const sirTranscripts = ws._sends.filter(
+      (s) => (s as { type?: string; role?: string; text?: string }).type === 'transcript' && (s as { text?: string }).text === 'Right away, sir.',
+    );
+    expect(sirTranscripts).toHaveLength(1);
     expect(ws._sends.some((s) => (s as { type?: string }).type === 'speaking_stop')).toBe(true);
 
     // A viewer cannot navigate to /kill-switches — the relay re-validates the
