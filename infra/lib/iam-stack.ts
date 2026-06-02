@@ -913,6 +913,81 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
+    // ─── Cost cap → AWS Budget sync ──────────────────────────────────
+    // POST /api/cost-cap mirrors the in-app daily cap onto the AWS monthly
+    // Budget (src/lib/aws/budget-writer.ts). Scoped to the one budget.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'CostCapBudgetSync',
+        effect: Effect.ALLOW,
+        actions: ['budgets:ViewBudget', 'budgets:ModifyBudget'],
+        resources: [`arn:aws:budgets::${this.account}:budget/claudeclaw-monthly-cost`],
+      }),
+    );
+
+    // ─── IAM copilot: read + validate (always on, READ-ONLY) ─────────
+    // The IAM policy drafter validates drafts with Access Analyzer and reads
+    // roles/policies for the UI. No write actions here.
+    this.taskRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'IamCopilotReadValidate',
+        effect: Effect.ALLOW,
+        actions: [
+          'access-analyzer:ValidatePolicy',
+          'iam:GetRole',
+          'iam:ListRoles',
+          'iam:ListPolicies',
+          'iam:ListAttachedRolePolicies',
+          'iam:ListRolePolicies',
+        ],
+        resources: ['*'],
+      }),
+    );
+
+    // ─── IAM copilot: WRITE (opt-in; privilege-escalation surface) ───
+    // OFF unless CCE_IAM_COPILOT_WRITE=1 at deploy. Even when granted, runtime
+    // is still gated by runtime-config iam/apply_enabled + admin + confirm +
+    // app-level guardrails. The explicit Deny protects the orchestrator's own
+    // task role and the CDK bootstrap roles from being rewritten via the
+    // copilot, defense-in-depth on top of the code guardrails.
+    if (process.env.CCE_IAM_COPILOT_WRITE === '1') {
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'IamCopilotWrite',
+          effect: Effect.ALLOW,
+          actions: [
+            'iam:CreatePolicy',
+            'iam:CreatePolicyVersion',
+            'iam:PutRolePolicy',
+            'iam:AttachRolePolicy',
+            'iam:CreateUser',
+            'iam:PutUserPolicy',
+            'iam:AttachUserPolicy',
+          ],
+          resources: ['*'],
+        }),
+      );
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'IamCopilotProtectInfraRoles',
+          effect: Effect.DENY,
+          actions: [
+            'iam:PutRolePolicy',
+            'iam:AttachRolePolicy',
+            'iam:DeleteRolePolicy',
+            'iam:DetachRolePolicy',
+            'iam:UpdateAssumeRolePolicy',
+            'iam:DeleteRole',
+            'iam:PutRolePermissionsBoundary',
+          ],
+          resources: [
+            `arn:aws:iam::${this.account}:role/CCE-Iam-TaskRole*`,
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-*`,
+          ],
+        }),
+      );
+    }
+
     // Narrow IAM read scoped to the task role's OWN posture only. Lets the
     // IAM posture card describe THIS role's inline + attached policies. The
     // role ARN is self-referential; policy ARNs cannot be pre-known, so the
