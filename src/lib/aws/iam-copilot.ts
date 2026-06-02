@@ -73,10 +73,26 @@ Output STRICT JSON and nothing else (no markdown, no code fences), exactly:
 {"policyDocument": <the IAM policy as a JSON object, version "2012-10-17">, "explanation": "<2-4 plain-English sentences explaining what it allows>", "warnings": ["<each risk or broad grant>", ...]}
 
 Rules:
+- The policy's top-level key MUST be "Statement" (singular), never "Statements", and MUST include "Version":"2012-10-17".
 - Prefer specific actions and specific resource ARNs. Never use "Action":"*" or "Resource":"*" unless the user explicitly demands it; if you must, add a clear entry to "warnings".
 - Never silently grant privilege-escalation actions (iam:*, iam:PutRolePolicy, iam:AttachRolePolicy, iam:CreatePolicyVersion, sts:AssumeRole on "*"); if requested, include them but warn loudly.
 - When editing an existing policy, return the COMPLETE edited policy, preserving unrelated statements.
 - Keep it valid IAM JSON that AWS will accept.`;
+
+/**
+ * Fix the common model slips so the output is always a valid IAM policy:
+ *   - "Statements" (plural) -> "Statement" (IAM requires singular)
+ *   - missing "Version" -> "2012-10-17"
+ */
+function normalizePolicy(p: unknown): Record<string, unknown> {
+  const obj = p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+  if (obj.Statements && !obj.Statement) {
+    obj.Statement = obj.Statements;
+    delete obj.Statements;
+  }
+  if (!obj.Version) obj.Version = '2012-10-17';
+  return obj;
+}
 
 function extractJson(text: string): Record<string, unknown> {
   const t = text
@@ -119,13 +135,13 @@ export async function draftPolicy(input: {
 
   const parsed = extractJson(out.text ?? '');
   const rawDoc = parsed.policyDocument;
-  let doc = typeof rawDoc === 'string' ? rawDoc : JSON.stringify(rawDoc ?? {}, null, 2);
-  // Normalize/pretty-print and confirm it parses.
+  let obj: unknown;
   try {
-    doc = JSON.stringify(JSON.parse(doc), null, 2);
+    obj = typeof rawDoc === 'string' ? JSON.parse(rawDoc) : (rawDoc ?? {});
   } catch {
     throw new Error('drafted policy was not valid JSON');
   }
+  const doc = JSON.stringify(normalizePolicy(obj), null, 2);
   const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w)) : [];
   // Always run our own danger lint on top of the model's self-reported warnings.
   for (const w of lintPolicy(doc)) if (!warnings.includes(w)) warnings.push(w);
