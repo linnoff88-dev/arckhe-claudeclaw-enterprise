@@ -1577,10 +1577,6 @@ export async function handleJarvisConnection(
       tools: novaTools,
       voiceId: env.JARVIS_VOICE_ID,
       maxTokens: 1024,
-      // Jarvis speaks first: prime Nova to open with the butler greeting in its own
-      // voice. Skipped on a transient reconnect (ticket greet=false) so it never
-      // replays. Nova then emits the greeting as a normal assistant audio+transcript.
-      greetingText: resolved.greet !== false ? env.JARVIS_GREETING.trim() || undefined : undefined,
     },
     callbacks,
   );
@@ -1607,9 +1603,14 @@ export async function handleJarvisConnection(
   emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
   send(ws, { type: 'session_ready', voiceEnabled: true });
 
-  // Jarvis speaks first: the greeting is primed into the Nova session (greetingText
-  // above), so Nova opens with it in its own voice — no separate relay-side audio.
-  // The greeting arrives through the normal onAudioOut + onTextTranscript path.
+  // Greeting caption. Nova 2 Sonic only responds to real speech — it will NOT greet
+  // first from an injected text turn (verified live against the model), so the
+  // butler opening line is shown as a caption to set the tone; the spoken
+  // conversation that follows is Nova's native voice. Skipped on a transient
+  // reconnect (ticket greet=false) so it never replays.
+  if (resolved.greet !== false && env.JARVIS_GREETING.trim()) {
+    send(ws, { type: 'transcript', text: env.JARVIS_GREETING, role: 'assistant', final: true });
+  }
 
   // Heartbeat renews the slot + token lease + reservation together, AND settles
   // the daily-spend reservation incrementally (reserved → spent, H5).

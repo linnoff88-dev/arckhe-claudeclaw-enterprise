@@ -61,6 +61,19 @@ function streamOf(content: Block[], stopReason: string) {
   return { stream: gen() };
 }
 
+// Emit one assistant text block as MANY deltas, to exercise incremental streaming.
+function streamChunks(parts: string[], stopReason: string) {
+  async function* gen() {
+    for (const p of parts) {
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: p } } };
+    }
+    yield { contentBlockStop: { contentBlockIndex: 0 } };
+    yield { messageStop: { stopReason } };
+    yield { metadata: { usage: { inputTokens: 10, outputTokens: 5 } } };
+  }
+  return { stream: gen() };
+}
+
 function req(body: unknown) {
   return new Request('http://local/text-turn', {
     method: 'POST',
@@ -150,6 +163,44 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     // Exactly one model call happened; the 2nd was stopped by the flip.
     expect(send).toHaveBeenCalledTimes(1);
     expect(sse).toContain('bedrock_disabled');
+  });
+
+  it('streams assistant text as cumulative partials, then one final frame', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    send.mockResolvedValueOnce(streamChunks(['Two ', 'agents ', 'are ', 'healthy.'], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'how are the agents' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    // Partials arrive as GROWING cumulative text with final:false …
+    expect(sse).toContain('"text":"Two ","role":"assistant","final":false');
+    expect(sse).toContain('"text":"Two agents ","role":"assistant","final":false');
+    expect(sse).toContain('"text":"Two agents are ","role":"assistant","final":false');
+    // … then exactly one final:true with the full trimmed text.
+    expect(sse).toContain('"text":"Two agents are healthy.","role":"assistant","final":true');
+    expect(sse.split('"final":true').length - 1).toBe(1);
+    expect(sse).toContain('event: done');
+  });
+
+  it('emits model_error (keeping the partial) when the stream throws mid-way', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    async function* boom() {
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Hel' } } };
+      throw new Error('stream broke');
+    }
+    send.mockResolvedValueOnce({ stream: boom() });
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'hi' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    // The partial that streamed before the break is preserved …
+    expect(sse).toContain('"text":"Hel","role":"assistant","final":false');
+    // … and the turn surfaces a model_error rather than hanging.
+    expect(sse).toContain('event: error');
+    expect(sse).toContain('model_error');
   });
 
   it('blocks with 503 when jarvis_disabled (fail-closed gate)', async () => {

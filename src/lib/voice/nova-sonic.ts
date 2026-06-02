@@ -94,14 +94,6 @@ export interface NovaSonicSessionOptions {
   tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
   voiceId?: string;
   maxTokens?: number;
-  /**
-   * When set, prime Nova to OPEN the conversation by greeting the user (so Jarvis
-   * speaks first). Injected as an initial USER text turn before the audio channel
-   * opens; Nova replies with the greeting in its own voice via the normal
-   * audioOutput + textOutput path. Nova does not transcribe text input, so this
-   * directive is not echoed back as a USER transcript.
-   */
-  greetingText?: string;
 }
 
 export interface NovaSonicSession {
@@ -246,15 +238,6 @@ export function createNovaSonicSession(
     yield wrap(systemContentStart);
     yield wrap(systemTextInput);
     yield wrap(systemContentEnd);
-    // Jarvis-speaks-first: an initial USER text turn that primes Nova to greet, so
-    // the user hears the butler open the conversation in Nova's own voice before
-    // they say anything. Emitted before the audio channel opens.
-    if (opts.greetingText) {
-      const greetName = randomUUID();
-      yield wrap({ contentStart: { promptName, contentName: greetName, type: 'TEXT', role: 'USER', textInputConfiguration: { mediaType: 'text/plain' } } });
-      yield wrap({ textInput: { promptName, contentName: greetName, content: `To begin the session, greet me now by saying exactly: "${opts.greetingText}"` } });
-      yield wrap({ contentEnd: { promptName, contentName: greetName } });
-    }
     yield wrap(audioContentStart);
     for await (const ev of queue) {
       yield wrap(ev);
