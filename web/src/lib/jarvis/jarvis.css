@@ -137,6 +137,20 @@
 }
 .jarvis-caption > div { text-shadow: 0 0 10px rgba(43, 210, 255, 0.35); }
 
+/* Floating caption bubble for the widget: absolutely placed OFF the orb box (the
+   inline style picks which corner), with a comfortable fixed width so the text
+   wraps cleanly instead of cramping, clamped to the viewport on small screens. */
+.jarvis-caption-float {
+  position: absolute;
+  width: 244px;
+  max-width: min(244px, calc(100vw - 28px));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  z-index: 3;
+  pointer-events: none;
+}
+.jarvis-caption-float > div { margin-top: 3px; }
+
 /* ── Nav chip ────────────────────────────────────────────────────── */
 .jarvis-navchip {
   background: var(--jarvis-glass);

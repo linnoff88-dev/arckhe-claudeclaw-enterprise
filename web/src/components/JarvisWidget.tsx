@@ -26,10 +26,12 @@ import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { OrbCanvas } from './OrbCanvas';
 import '../lib/jarvis/jarvis.css';
 
-// Drag tuning: a press must travel this far before it counts as a drag (so a
-// tap still toggles the mic), and the orb is ~76px when clamping to the viewport.
+// Drag tuning: a press must travel this far before it counts as a drag (so a tap
+// still toggles the mic). HALO is the orb's full glow-ring footprint (OrbCanvas is
+// 132px) — the widget box IS this size, so the clamp keeps the whole orb on-screen
+// and the caption floats off this box without ever overlapping the glow.
 const DRAG_THRESHOLD = 6;
-const ORB_SIZE = 76;
+const HALO = 132;
 
 export function JarvisWidget(): preact.JSX.Element | null {
   const [location, setLocation] = useLocation();
@@ -91,6 +93,17 @@ export function JarvisWidget(): preact.JSX.Element | null {
   const voiceOff = jarvisVoiceEnabled.value === false;
   const pos = jarvisWidgetPos.value;
 
+  // Float the caption off the orb box so it never overlaps the glow ring and never
+  // runs off-screen: above by default, flipped below when the orb is near the top;
+  // left-aligned by default, right-aligned when the orb is near the right edge.
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const captionBelow = !!pos && pos.y < 170;
+  const captionRight = !!pos && pos.x > vw - 300;
+  const captionPos = {
+    [captionBelow ? 'top' : 'bottom']: 'calc(100% + 8px)',
+    [captionRight ? 'right' : 'left']: '0',
+  } as Record<string, string>;
+
   // ── Drag-to-move (coexists with click-to-talk and push-to-talk) ──────
   function onOrbPointerDown(e: PointerEvent) {
     const btn = e.currentTarget as HTMLElement;
@@ -110,8 +123,8 @@ export function JarvisWidget(): preact.JSX.Element | null {
       d.moved = true;
       if (ptt) clientRef.current?.releaseMic(); // press became a drag → not a PTT hold
     }
-    const x = Math.max(4, Math.min(window.innerWidth - ORB_SIZE - 4, d.bx + dx));
-    const y = Math.max(4, Math.min(window.innerHeight - ORB_SIZE - 4, d.by + dy));
+    const x = Math.max(4, Math.min(window.innerWidth - HALO - 4, d.bx + dx));
+    const y = Math.max(4, Math.min(window.innerHeight - HALO - 4, d.by + dy));
     jarvisWidgetPos.value = { x, y }; // live move; persisted on pointer-up
   }
   function onOrbPointerUp() {
@@ -140,49 +153,53 @@ export function JarvisWidget(): preact.JSX.Element | null {
   return (
     <div
       data-testid="jarvis-widget"
-      // Default anchor: content area, clear of the fixed left sidebar and the
-      // bottom-right toasts. Once dragged, an inline left/top overrides it.
-      class="fixed bottom-5 left-5 lg:left-[calc(var(--sidebar-width)_+_1.5rem)] z-[60] flex flex-col items-start gap-3 pointer-events-none [&_button]:pointer-events-auto"
-      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px`, right: 'auto', bottom: 'auto' } : undefined}
+      // The widget box IS the orb's glow footprint (HALO×HALO). The orb centers in
+      // it; the caption + hints float OFF it (absolute) so they never shift the
+      // orb's anchor or overlap the glow. Default anchor: content area, clear of the
+      // fixed sidebar + bottom-right toasts. Once dragged, an inline left/top wins.
+      class="fixed bottom-5 left-5 lg:left-[calc(var(--sidebar-width)_+_1.5rem)] z-[60] grid place-items-center pointer-events-none [&_button]:pointer-events-auto"
+      style={
+        pos
+          ? { left: `${pos.x}px`, top: `${pos.y}px`, right: 'auto', bottom: 'auto', width: `${HALO}px`, height: `${HALO}px` }
+          : { width: `${HALO}px`, height: `${HALO}px` }
+      }
     >
+      <OrbCanvas state={state} />
+      <button
+        data-testid="mic-button"
+        type="button"
+        class="jarvis-orb"
+        // touch-action:none so a drag on touch devices moves the orb instead of
+        // scrolling the page. Pointer capture (set on down) keeps move/up firing
+        // on THIS button even if the finger drifts off, and releasing on cancel/
+        // lost-capture means a drag-away never leaves push-to-talk mic on.
+        style={{ touchAction: 'none' }}
+        aria-label={`Jarvis (${state})`}
+        onClick={onOrbClick}
+        onPointerDown={onOrbPointerDown}
+        onPointerMove={onOrbPointerMove}
+        onPointerUp={onOrbPointerUp}
+        onPointerCancel={onOrbPointerCancel}
+        onLostPointerCapture={onOrbPointerCancel}
+      >
+        {icon}
+      </button>
+
       {caption && (
-        <div data-testid="caption" class="jarvis-caption max-w-xs text-body-sm" role="status" aria-live="polite">
+        <div data-testid="caption" class="jarvis-caption jarvis-caption-float text-body-sm" role="status" aria-live="polite" style={captionPos}>
           <span class="font-mono text-[11px] uppercase tracking-wide opacity-70">{state === 'listening' ? 'YOU' : 'JARVIS'}</span>
           <div>{caption}</div>
         </div>
       )}
 
-      <div class="relative">
-        <OrbCanvas state={state} />
-        <button
-          data-testid="mic-button"
-          type="button"
-          class="jarvis-orb"
-          // touch-action:none so a drag on touch devices moves the orb instead of
-          // scrolling the page. Pointer capture (set on down) keeps move/up firing
-          // on THIS button even if the finger drifts off, and releasing on cancel/
-          // lost-capture means a drag-away never leaves push-to-talk mic on.
-          style={{ touchAction: 'none' }}
-          aria-label={`Jarvis (${state})`}
-          onClick={onOrbClick}
-          onPointerDown={onOrbPointerDown}
-          onPointerMove={onOrbPointerMove}
-          onPointerUp={onOrbPointerUp}
-          onPointerCancel={onOrbPointerCancel}
-          onLostPointerCapture={onOrbPointerCancel}
-        >
-          {icon}
-        </button>
-      </div>
-
       {perm === 'denied' && (
-        <div class="jarvis-caption text-caption max-w-xs">Microphone blocked. Allow it in your browser, or use the /jarvis text box.</div>
+        <div class="jarvis-caption jarvis-caption-float text-caption" style={captionPos}>Microphone blocked. Allow it in your browser, or use the /jarvis text box.</div>
       )}
       {perm === 'unavailable' && (
-        <div class="jarvis-caption text-caption max-w-xs">Microphone needs HTTPS. Use the /jarvis text box instead.</div>
+        <div class="jarvis-caption jarvis-caption-float text-caption" style={captionPos}>Microphone needs HTTPS. Use the /jarvis text box instead.</div>
       )}
       {voiceOff && (
-        <div class="jarvis-caption text-caption max-w-xs">Voice is disabled right now. Type to Jarvis on the /jarvis tab.</div>
+        <div class="jarvis-caption jarvis-caption-float text-caption" style={captionPos}>Voice is disabled right now. Type to Jarvis on the /jarvis tab.</div>
       )}
 
       {navChip && (
