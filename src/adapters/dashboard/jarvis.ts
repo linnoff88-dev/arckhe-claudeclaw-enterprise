@@ -103,6 +103,10 @@ import {
   type NovaSonicCallbacks,
   type NovaSonicUsage,
 } from '../../lib/voice/nova-sonic.js';
+// Polly is used ONLY to synthesize the short greeting "kick" fed to Nova at
+// session start (Nova greets first only in response to detected speech). It is
+// never played to the user — Nova's native voice handles the whole conversation.
+import { synthesize } from '../../lib/polly/synth.js';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { isRootTokenHash } from '../../lib/auth/dashboard-auth.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
@@ -1238,6 +1242,13 @@ export async function handleJarvisConnection(
   // turn / barge-in (kept for turn-bookkeeping symmetry with the audio gate).
   const spokenThisTurn = new Set<string>();
   let speakTurn = 0;
+  // Greet-first: Nova only generates in response to detected speech, so we feed a
+  // short throwaway "kick" utterance at session start that makes Nova speak the
+  // scripted greeting. Nova transcribes that kick as a USER turn — this flag
+  // suppresses that ONE phantom user transcript so it never shows or counts.
+  // Cleared by whichever arrives first (the kick echo, the greeting, or a timeout)
+  // so it can never swallow the user's real first words.
+  let greetKickPending = resolved.greet !== false;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
   let novaSession: NovaSonicSession | null = null;
@@ -1487,6 +1498,12 @@ export async function handleJarvisConnection(
     },
     onTextTranscript: (text, role) => {
       if (role === 'USER') {
+        // Swallow the greeting kick's phantom user turn (see greetKickPending):
+        // do not forward it, do not interrupt, do not count it as a turn.
+        if (greetKickPending) {
+          greetKickPending = false;
+          return;
+        }
         if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
         // The user is talking → tell the browser to cut off any of Jarvis's audio
         // still playing and start a fresh turn.
@@ -1502,10 +1519,13 @@ export async function handleJarvisConnection(
         return;
       }
       // ASSISTANT. Nova speaks natively via onAudioOut; the transcript is only for
-      // the on-screen caption. The empty-text marker is Nova's end-of-turn signal —
-      // forward it as speaking_stop so the client glow returns to listening. Drop
-      // anything already shown THIS turn (Nova repeats the text; the copies
-      // interleave), then surface this line once.
+      // the on-screen caption. Once the assistant starts, the greeting kick is done
+      // — stop suppressing future user turns (fallback if no kick echo arrived).
+      greetKickPending = false;
+      // The empty-text marker is Nova's end-of-turn signal — forward it as
+      // speaking_stop so the client glow returns to listening. Drop anything already
+      // shown THIS turn (Nova repeats the text; the copies interleave), then surface
+      // this line once.
       if (!text) {
         if (!tornDown && ws.readyState === WebSocket.OPEN) send(ws, { type: 'speaking_stop' });
         return;
@@ -1569,11 +1589,19 @@ export async function handleJarvisConnection(
     const spec = (t as { toolSpec: { name: string; description: string; inputSchema: { json: Record<string, unknown> } } }).toolSpec;
     return { name: spec.name, description: spec.description, inputSchema: spec.inputSchema.json };
   });
+  // For a greeting session, script Nova's FIRST spoken line so the throwaway kick
+  // below makes it open with the exact butler greeting (verified live) rather than
+  // reacting to the kick's words.
+  const greetLine = env.JARVIS_GREETING.trim();
+  const novaSystemPrompt =
+    resolved.greet !== false && greetLine
+      ? `${buildSystemPrompt(principal, slice)}\n\nYour VERY FIRST spoken response must be EXACTLY these words and nothing else: "${greetLine}". Do not answer, repeat, or acknowledge the first thing you hear — simply say that exact greeting. After that, converse normally.`
+      : buildSystemPrompt(principal, slice);
   novaSession = createNovaSonicSession(
     {
       modelId: env.NOVA_SONIC_MODEL,
       region: env.AWS_REGION,
-      systemPrompt: buildSystemPrompt(principal, slice),
+      systemPrompt: novaSystemPrompt,
       tools: novaTools,
       voiceId: env.JARVIS_VOICE_ID,
       maxTokens: 1024,
@@ -1603,13 +1631,31 @@ export async function handleJarvisConnection(
   emitJarvisMetric('JarvisSessionOpen', 1, { dimensions: { Mode: 'voice' } });
   send(ws, { type: 'session_ready', voiceEnabled: true });
 
-  // Greeting caption. Nova 2 Sonic only responds to real speech — it will NOT greet
-  // first from an injected text turn (verified live against the model), so the
-  // butler opening line is shown as a caption to set the tone; the spoken
-  // conversation that follows is Nova's native voice. Skipped on a transient
-  // reconnect (ticket greet=false) so it never replays.
-  if (resolved.greet !== false && env.JARVIS_GREETING.trim()) {
-    send(ws, { type: 'transcript', text: env.JARVIS_GREETING, role: 'assistant', final: true });
+  // Greet first. Nova generates only in response to detected speech (verified live),
+  // so feed it one short throwaway spoken "kick" — synthesized via Polly, NEVER
+  // played to the user. Nova answers it with the scripted greeting (system prompt
+  // above) in its own British voice, flowing through the normal onAudioOut +
+  // onTextTranscript path; greetKickPending drops the kick's phantom user turn.
+  // Fully fire-and-forget: a synth/feed failure just means no spoken greeting, never
+  // a broken session. Skipped on a transient reconnect (greet=false).
+  const feedGreetingKick = async (): Promise<void> => {
+    try {
+      const kick = await synthesize({ text: 'Hello, hello, good day to you.', format: 'pcm', sampleRate: '16000' });
+      const FRAME = 1024; // 512 samples ≈ 32ms @16kHz; paced so the queue never saturates.
+      for (let off = 0; off < kick.bytes.length; off += FRAME) {
+        if (tornDown || !novaSession) return;
+        novaSession.pushAudio(kick.bytes.subarray(off, off + FRAME).toString('base64'));
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    } catch (err) {
+      logger.warn({ err: errMsg(err), sessionId }, 'jarvis greeting kick failed');
+    }
+  };
+  if (resolved.greet !== false && greetLine) {
+    // Safety net: never let the suppression flag outlive the greeting window and
+    // swallow the user's real first words.
+    setTimeout(() => { greetKickPending = false; }, 8000).unref?.();
+    void feedGreetingKick();
   }
 
   // Heartbeat renews the slot + token lease + reservation together, AND settles

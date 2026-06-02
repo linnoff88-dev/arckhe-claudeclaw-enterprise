@@ -212,9 +212,15 @@ describe('jarvis WS handshake — close codes', () => {
     };
     expect(cb).toBeTruthy();
 
+    // The greeting "kick" is synthesized once via Polly and fed to Nova at session
+    // start; its phantom USER transcript is SUPPRESSED (never forwarded as a user turn).
+    expect(m.synthesize).toHaveBeenCalled();
+    cb.onTextTranscript('hello, hello, good day to you.', 'USER'); // the kick echo
+    expect(ws._sends.some((s) => (s as { type?: string; role?: string }).type === 'transcript' && (s as { role?: string }).role === 'user')).toBe(false);
+
     // Nova 2 Sonic speaks natively — its 24kHz PCM frames are forwarded straight to
-    // the browser (no Polly). The transcript is the on-screen caption; the empty
-    // end-of-turn marker becomes speaking_stop.
+    // the browser (no Polly on replies). The transcript is the on-screen caption;
+    // the empty end-of-turn marker becomes speaking_stop.
     cb.onAudioOut('PCM24K');
     cb.onTextTranscript('Right away, sir.', 'ASSISTANT');
     cb.onTextTranscript('', 'ASSISTANT'); // end-of-turn → speaking_stop
@@ -225,7 +231,6 @@ describe('jarvis WS handshake — close codes', () => {
     expect(audioOut?.rate).toBe(24000);
     expect(ws._sends.some((s) => (s as { type?: string }).type === 'transcript')).toBe(true);
     expect(ws._sends.some((s) => (s as { type?: string }).type === 'speaking_stop')).toBe(true);
-    expect(m.synthesize).not.toHaveBeenCalled();
 
     // A viewer cannot navigate to /kill-switches — the relay re-validates the
     // route server-side (isRouteAllowed) and audits the block.

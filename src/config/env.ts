@@ -177,18 +177,22 @@ const envSchema = z.object({
   // and NOVA_HTTP2_TIMEOUT_MS aligns to ≥ the session length.
   NOVA_SONIC_MODEL: z.string().default('amazon.nova-2-sonic-v1:0'),
   JARVIS_MAX_SESSION_SECONDS: z.coerce.number().int().min(1).max(480).default(420),
-  JARVIS_VOICE_ID: z.string().default('tiffany'), // Nova voice ids are lowercase
+  // Jarvis speaks with Nova 2 Sonic's NATIVE audio (true speech-to-speech, no
+  // Polly hop). `amy` is Nova's British-English (en-GB) voice — the closest to a
+  // British butler in Nova's roster (it has NO British MALE voice; see
+  // docs.aws.amazon.com/nova/.../sonic-language-support.html). Voice ids are
+  // lowercase.
+  JARVIS_VOICE_ID: z.string().default('amy'),
   JARVIS_MAX_CONCURRENT_SESSIONS: z.coerce.number().int().min(1).default(5),
-  // Jarvis renders its spoken voice through Amazon Polly (not Nova's native
-  // audio) so it can use a British-male butler voice that Nova's roster lacks.
-  // Nova still does the listening (ASR), reasoning, and tool-calling; only the
-  // OUTPUT audio is Polly. These are tunable via the task env (no rebuild):
-  // JARVIS_TTS_VOICE_ID=Brian|Arthur (en-GB male, neural), JARVIS_GREETING the
-  // line spoken the instant a session opens.
+  // The Polly TTS knobs below are NO LONGER on the Jarvis voice path (Nova speaks
+  // natively). They remain only for the greeting "kick" (a short throwaway Polly
+  // clip fed to Nova at session start so it greets first — never played to the
+  // user) and for the Telegram voice adapter. JARVIS_GREETING is the exact opening
+  // line Nova is scripted to speak.
   JARVIS_TTS_VOICE_ID: z.string().default('Brian'),
   JARVIS_TTS_ENGINE: z.string().default('neural'),
   JARVIS_TTS_LANGUAGE: z.string().default('en-GB'),
-  JARVIS_GREETING: z.string().default('How are you, sir? What can I do for you?'),
+  JARVIS_GREETING: z.string().default('Hello, sir. How may I help you?'),
   // Fail-closed launch gate (H7). Default OFF: a fresh deploy never exposes
   // Jarvis regardless of DDB state. String-flag convention ("true" = on);
   // interpreted by src/lib/jarvis/jarvis-flags.ts.
