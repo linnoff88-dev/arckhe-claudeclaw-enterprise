@@ -355,6 +355,17 @@ A clean/full deploy must carry this env to reproduce everything: the production 
 
 Until that deploy happens, **leave the manual bridges in place** — they're what keep the cost/IAM features working on the live (pre-reconcile) infra.
 
+### Drift prevention (so out-of-band state can't recur)
+
+Four layers, so drift is both unlikely and loud:
+
+1. **No more `cdk deploy` cap landmine.** `compute-stack` sources `CCE_DAILY_COST_CAP_USD` only from the tier default (never `process.env`), so a stray cap in a deploy shell can't cut it; operators change it live via runtime-config (`cost/daily_cap_usd`). `DEPLOY_SHA` is now the git short SHA (not a synth timestamp), so `cdk diff` is a true clean/dirty signal. Result: `cdk deploy` is safe and routine, removing the reason people went out-of-band.
+2. **drift-watch (deployed-resource changes).** A daily worker runs CloudFormation drift detection across `CCE-*` and alerts ops-alerts on any DRIFTED stack — catches manual console/CLI edits. OFF by default; arm with runtime-config `drift/watch_enabled=true`. Admin: `GET /api/drift/status`, `POST /api/drift/check` (on-demand).
+3. **CI `cdk diff` gate (undeployed code).** `.github/workflows/cdk-drift.yml` runs `cdk diff "CCE-*" --fail` on a schedule + on infra PRs, so `main` can't get ahead of deployed unnoticed. One-time setup: create a GitHub OIDC role allowed to assume the `cdk-hnb659fds-*` bootstrap roles, add it as repo secret `CDK_DIFF_ROLE_ARN`, and add repo Variables for `DOMAIN_NAME` + the `BEDROCK_*` model IDs + the CostGuardrails inputs (same values `deploy.ts` forwards).
+4. **Unified deploy (opt-in).** Set `CCE_DEPLOY_INFRA=1` (CodeBuild env) and the release pipeline runs `cdk deploy --all` alongside the image, so infra never lags the image again. **Default OFF**, and the buildspec hard-aborts if `DOMAIN_NAME` is empty (a `cdk deploy` without it would destroy the HTTPS edge). Enable only after the CodeBuild env is fully populated and a `cdk diff` dry-run is clean. The CodeBuild role can assume the CDK bootstrap roles (not raw admin).
+
+Policy: no manual console/CLI edits to CDK-managed resources; if an emergency patch is unavoidable, codify + deploy it the same day. drift-watch makes violations loud.
+
 ---
 
 ## Design discipline

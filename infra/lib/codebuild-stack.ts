@@ -109,6 +109,27 @@ export class CodeBuildStack extends Stack {
       }),
     );
 
+    // Unified-deploy (CCE_DEPLOY_INFRA=1) needs to run `cdk deploy`, which works
+    // by assuming the CDK bootstrap roles. Grant only that (not raw admin) —
+    // the bootstrap roles carry the deploy permissions. Harmless when the
+    // unified path is off.
+    buildRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'AssumeCdkBootstrapRoles',
+        effect: Effect.ALLOW,
+        actions: ['sts:AssumeRole'],
+        resources: [`arn:aws:iam::${this.account}:role/cdk-hnb659fds-*`],
+      }),
+    );
+
+    // Forwarded so a unified deploy reproduces the deployed state (esp.
+    // DOMAIN_NAME for the HTTPS edge). Sourced from the env that deploys this
+    // stack. CCE_DAILY_COST_CAP_USD is deliberately NOT forwarded.
+    const plain = (v: string | undefined) => ({
+      type: BuildEnvironmentVariableType.PLAINTEXT,
+      value: v ?? '',
+    });
+
     const project = new Project(this, 'DeployProject', {
       projectName: `${RESOURCE_NAMES.ecrRepo}-deploy`,
       description: 'Build + push Docker image, roll Fargate service',
@@ -118,14 +139,26 @@ export class CodeBuildStack extends Stack {
         privileged: true,
       },
       environmentVariables: {
-        AWS_ACCOUNT_ID: {
-          type: BuildEnvironmentVariableType.PLAINTEXT,
-          value: this.account,
-        },
-        AWS_DEFAULT_REGION: {
-          type: BuildEnvironmentVariableType.PLAINTEXT,
-          value: this.region,
-        },
+        AWS_ACCOUNT_ID: { type: BuildEnvironmentVariableType.PLAINTEXT, value: this.account },
+        AWS_DEFAULT_REGION: { type: BuildEnvironmentVariableType.PLAINTEXT, value: this.region },
+        // Unified-deploy toggle + the env a `cdk deploy` needs. Default OFF
+        // (image-only). Set CCE_DEPLOY_INFRA=1 (in the env that deploys this
+        // stack) to make every release also reconcile infra — but only after
+        // DOMAIN_NAME and the model IDs below are populated, or the buildspec
+        // guard aborts.
+        CCE_DEPLOY_INFRA: plain(process.env.CCE_DEPLOY_INFRA),
+        CDK_STACK_NAME: plain(process.env.CDK_STACK_NAME ?? 'CCE'),
+        DEPLOY_TIER: plain(process.env.DEPLOY_TIER ?? process.env.CCE_TIER),
+        DOMAIN_NAME: plain(process.env.DOMAIN_NAME),
+        BEDROCK_OPUS_MODEL: plain(process.env.BEDROCK_OPUS_MODEL),
+        BEDROCK_SONNET_MODEL: plain(process.env.BEDROCK_SONNET_MODEL),
+        BEDROCK_HAIKU_MODEL: plain(process.env.BEDROCK_HAIKU_MODEL),
+        BEDROCK_DEFAULT_MODEL: plain(process.env.BEDROCK_DEFAULT_MODEL),
+        BEDROCK_EMBED_MODEL: plain(process.env.BEDROCK_EMBED_MODEL),
+        CCE_IAM_COPILOT_WRITE: plain(process.env.CCE_IAM_COPILOT_WRITE),
+        CCE_COST_ALERT_EMAIL: plain(process.env.CCE_COST_ALERT_EMAIL),
+        CCE_MONTHLY_BUDGET_USD: plain(process.env.CCE_MONTHLY_BUDGET_USD),
+        CCE_ANOMALY_MONITOR_ARN: plain(process.env.CCE_ANOMALY_MONITOR_ARN),
       },
       source: Source.gitHub({
         owner: props.githubOwner,

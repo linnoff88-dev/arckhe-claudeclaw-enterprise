@@ -1,0 +1,60 @@
+name: CDK drift check
+
+# Catches the "main has undeployed infra changes" failure mode (the complement
+# to the in-app drift-watch worker, which catches manual changes to deployed
+# resources). Runs `cdk diff` against the live account and FAILS if anything
+# differs — so drift can't sit unnoticed.
+#
+# Requires (set once in the repo's GitHub settings):
+#   - Secret  CDK_DIFF_ROLE_ARN  — an IAM role this workflow assumes via OIDC
+#       (created by scripts: trusts token.actions.githubusercontent.com for this
+#        repo; allowed to assume the cdk-hnb659fds-* bootstrap roles + read CFN).
+#   - Variables (Settings > Variables): DOMAIN_NAME, BEDROCK_OPUS_MODEL,
+#       BEDROCK_SONNET_MODEL, BEDROCK_HAIKU_MODEL, BEDROCK_DEFAULT_MODEL,
+#       BEDROCK_EMBED_MODEL, CCE_COST_ALERT_EMAIL, CCE_MONTHLY_BUDGET_USD,
+#       CCE_ANOMALY_MONITOR_ARN  — the same values deploy.ts forwards, so synth
+#       reproduces the deployed state (esp. DOMAIN_NAME for the HTTPS edge).
+# Note: CCE_DAILY_COST_CAP_USD is intentionally NOT set (the cap comes from the
+# tier default + runtime-config; see compute-stack).
+
+on:
+  schedule:
+    - cron: '0 13 * * *' # daily 13:00 UTC
+  workflow_dispatch: {}
+  pull_request:
+    paths: ['infra/**', 'package.json', 'package-lock.json']
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.CDK_DIFF_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: cdk diff (fail on drift)
+        env:
+          CDK_STACK_NAME: CCE
+          DEPLOY_TIER: '3'
+          CCE_TIER: '3'
+          CCE_IAM_COPILOT_WRITE: '1'
+          DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+          BEDROCK_OPUS_MODEL: ${{ vars.BEDROCK_OPUS_MODEL }}
+          BEDROCK_SONNET_MODEL: ${{ vars.BEDROCK_SONNET_MODEL }}
+          BEDROCK_HAIKU_MODEL: ${{ vars.BEDROCK_HAIKU_MODEL }}
+          BEDROCK_DEFAULT_MODEL: ${{ vars.BEDROCK_DEFAULT_MODEL }}
+          BEDROCK_EMBED_MODEL: ${{ vars.BEDROCK_EMBED_MODEL }}
+          CCE_COST_ALERT_EMAIL: ${{ vars.CCE_COST_ALERT_EMAIL }}
+          CCE_MONTHLY_BUDGET_USD: ${{ vars.CCE_MONTHLY_BUDGET_USD }}
+          CCE_ANOMALY_MONITOR_ARN: ${{ vars.CCE_ANOMALY_MONITOR_ARN }}
+        run: npx cdk diff "CCE-*" --fail

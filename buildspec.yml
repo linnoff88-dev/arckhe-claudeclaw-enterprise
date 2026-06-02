@@ -29,22 +29,42 @@ phases:
       - echo "Pushing to ECR..."
       - docker push $IMAGE_URI:$COMMIT_SHA
       - docker push $IMAGE_URI:latest
-      - echo "Updating task definition to use SHA tag..."
-      - TASK_DEF=$(aws ecs describe-task-definition --task-definition $TASK_FAMILY --region $AWS_DEFAULT_REGION --query 'taskDefinition' --output json)
+      # UNIFIED DEPLOY (opt-in): when CCE_DEPLOY_INFRA=1, reconcile ALL infra +
+      # image via CDK so the image path can never let infra drift again. Hard
+      # guard: refuse if DOMAIN_NAME is empty — a cdk deploy without it would
+      # destroy the HTTPS listener / ACM cert / Route 53. Default (unset) keeps
+      # the safe image-only behavior.
       - |
-        echo "$TASK_DEF" | python3 -c "
-        import json, sys
-        d = json.load(sys.stdin)
-        for c in d['containerDefinitions']:
-            if c['name'] == 'orchestrator':
-                c['image'] = '${IMAGE_URI}:${COMMIT_SHA}'
-        for k in ['taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy']:
-            d.pop(k, None)
-        print(json.dumps(d))
-        " > /tmp/new-task-def.json
-      - NEW_REV=$(aws ecs register-task-definition --cli-input-json file:///tmp/new-task-def.json --region $AWS_DEFAULT_REGION --query 'taskDefinition.revision' --output text)
-      - echo "Registered task definition revision $NEW_REV"
-      - aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --task-definition $TASK_FAMILY:$NEW_REV --force-new-deployment --region $AWS_DEFAULT_REGION
-      - echo "Waiting for service stability..."
-      - aws ecs wait services-stable --cluster $ECS_CLUSTER --services $ECS_SERVICE --region $AWS_DEFAULT_REGION
-      - echo "Deploy complete. Image $IMAGE_URI:$COMMIT_SHA rev $NEW_REV"
+        if [ "$CCE_DEPLOY_INFRA" = "1" ]; then
+          if [ -z "$DOMAIN_NAME" ]; then
+            echo "ABORT: CCE_DEPLOY_INFRA=1 but DOMAIN_NAME is empty — refusing (would destroy the HTTPS edge)."
+            exit 1
+          fi
+          echo "Unified deploy: cdk deploy --all (tier $DEPLOY_TIER, domain $DOMAIN_NAME)"
+          # The cap is NOT passed as an env var (compute-stack sources it from the
+          # tier default + runtime-config), so it can never be cut by this deploy.
+          unset CCE_DAILY_COST_CAP_USD
+          export DEPLOY_SHA="$COMMIT_SHA"
+          npm ci
+          npx cdk deploy --all --require-approval never
+          echo "Unified deploy complete (infra + image $COMMIT_SHA)."
+        else
+          echo "Image-only deploy: swapping image into the live task def..."
+          TASK_DEF=$(aws ecs describe-task-definition --task-definition $TASK_FAMILY --region $AWS_DEFAULT_REGION --query 'taskDefinition' --output json)
+          echo "$TASK_DEF" | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          for c in d['containerDefinitions']:
+              if c['name'] == 'orchestrator':
+                  c['image'] = '${IMAGE_URI}:${COMMIT_SHA}'
+          for k in ['taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy']:
+              d.pop(k, None)
+          print(json.dumps(d))
+          " > /tmp/new-task-def.json
+          NEW_REV=$(aws ecs register-task-definition --cli-input-json file:///tmp/new-task-def.json --region $AWS_DEFAULT_REGION --query 'taskDefinition.revision' --output text)
+          echo "Registered task definition revision $NEW_REV"
+          aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --task-definition $TASK_FAMILY:$NEW_REV --force-new-deployment --region $AWS_DEFAULT_REGION
+          echo "Waiting for service stability..."
+          aws ecs wait services-stable --cluster $ECS_CLUSTER --services $ECS_SERVICE --region $AWS_DEFAULT_REGION
+          echo "Image-only deploy complete. Image $IMAGE_URI:$COMMIT_SHA rev $NEW_REV"
+        fi
