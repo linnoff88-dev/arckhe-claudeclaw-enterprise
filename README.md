@@ -340,9 +340,11 @@ The live deployment at `claudeclaw-enterprise.com` carries some state that is **
 
 ### Reconciling prod CDK drift
 
-The app **image** is current (shipped via `deploy:cloud`), but the prod **CDK infra** was last `cdk deploy`'d around 2026-05-27. `main` has since moved ahead: new DDB tables + their task env, Jarvis env, new CloudWatch alarms (CostSpike, AuthFailed), KMS/SNS policy refactors, and this session's cost/IAM grants (now codified in `iam-stack.ts`). So a clean/full deploy from `main` reproduces everything; the live stacks just haven't caught up.
+The app **image** is current (shipped via `deploy:cloud`), and as of 2026-06-02 **12 of 14 CDK stacks are reconciled** to `main` (Network, Storage, Guardrails, Secrets, Dynamo, Messaging, Iam, Observability, Backup, Chaos, Extensions, CostGuardrails — deployed `--exclusively` after `cdk diff` confirmed each was additive/non-destructive; this added the CostSpike + AuthFailed alarms and moved the session's cost/IAM grants into CDK). **Only `CCE-Compute` and `CCE-Security` remain** — the edge stacks (ALB HTTPS listener, ACM cert, Route 53, CloudFront, WAF) whose config lives in the production `.env`.
 
-**Landmine — never `cdk deploy` infra from a bare shell.** A `cdk diff` shows `CCE-Compute` would **destroy the HTTPS listener, the ACM certificate, and both Route 53 records** (replacing HTTPS with plain HTTP) because the domain / cert / CloudFront config lives in the production `.env`, not in the code defaults — and it would reset model IDs and Jarvis env. Deploying without the real `.env` would take the site down.
+A clean/full deploy needs this env to reproduce everything: `CCE_TIER=3`, `CCE_IAM_COPILOT_WRITE=1` (IAM-copilot apply grant), and the CostGuardrails inputs (`CCE_COST_ALERT_EMAIL`, `CCE_MONTHLY_BUDGET_USD`, `CCE_ANOMALY_MONITOR_ARN` to reuse the account's existing Default-Services anomaly monitor).
+
+**Landmine — never `cdk deploy CCE-Compute` / `CCE-Security` from a bare shell.** A `cdk diff` shows `CCE-Compute` would **destroy the HTTPS listener, the ACM certificate, and both Route 53 records** (replacing HTTPS with plain HTTP) because the domain / cert / CloudFront config lives in the production `.env`, not in the code defaults — and it would reset model IDs and Jarvis env. `CCE-Security` (WAF/CloudFront) is tied to the same edge config. Deploying these without the real `.env` would take the site down. (The other 12 stacks were safe and are already reconciled.)
 
 **Safe reconciliation procedure** (maintenance window):
 
