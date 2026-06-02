@@ -338,6 +338,21 @@ The live deployment at `claudeclaw-enterprise.com` carries some state that is **
 
 **Testing:** `pwtest-iam/` and `pwtest-cost/` are Playwright battle-tests that drive the live dashboard (auth via `CCE_TOKEN`). They cover the IAM copilot (draft + apply + guardrails) and the Cost dashboard (live-data cross-check + evaluator). Both need `npm i --no-save playwright` + `npx playwright install chromium`. See each dir's README.
 
+### Reconciling prod CDK drift
+
+The app **image** is current (shipped via `deploy:cloud`), but the prod **CDK infra** was last `cdk deploy`'d around 2026-05-27. `main` has since moved ahead: new DDB tables + their task env, Jarvis env, new CloudWatch alarms (CostSpike, AuthFailed), KMS/SNS policy refactors, and this session's cost/IAM grants (now codified in `iam-stack.ts`). So a clean/full deploy from `main` reproduces everything; the live stacks just haven't caught up.
+
+**Landmine — never `cdk deploy` infra from a bare shell.** A `cdk diff` shows `CCE-Compute` would **destroy the HTTPS listener, the ACM certificate, and both Route 53 records** (replacing HTTPS with plain HTTP) because the domain / cert / CloudFront config lives in the production `.env`, not in the code defaults — and it would reset model IDs and Jarvis env. Deploying without the real `.env` would take the site down.
+
+**Safe reconciliation procedure** (maintenance window):
+
+1. Restore the production `.env` (domain, ACM/CloudFront config, model overrides, Jarvis settings, tokens) — the same file the original `npm run deploy` used.
+2. `CCE_TIER=3 CCE_IAM_COPILOT_WRITE=1 npm run deploy` (or `cdk deploy --all`). With the right `.env` + tier, the daily cap stays 1000, the HTTPS/cert/Route53 resources are preserved, and the drift applies forward (new alarms, tables, policies, grants).
+3. `cdk diff` first and confirm no unexpected `destroy` on the ALB listener / cert / Route 53.
+4. After it succeeds, the out-of-band bridges are redundant — remove them: `aws iam delete-role-policy` for `CostExplorerReadOnlyManual` + `CostCapBudgetWriteManual`, and `aws iam detach-role-policy` for `CCE-IamCopilot`.
+
+Until that deploy happens, **leave the manual bridges in place** — they're what keep the cost/IAM features working on the live (pre-reconcile) infra.
+
 ---
 
 ## Design discipline
