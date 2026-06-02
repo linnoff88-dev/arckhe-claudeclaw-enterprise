@@ -413,6 +413,10 @@ async function cdkDeploy(env: EnvBag): Promise<Record<string, Record<string, str
         // via Route 53 (requires the apex zone to be in Route 53).
         DOMAIN_NAME: env.DOMAIN_NAME ?? '',
         CCE_CODEBUILD_ENABLED: env.CCE_CODEBUILD_ENABLED ?? '',
+        // Opt-in IAM-copilot write grant (default off). Set CCE_IAM_COPILOT_WRITE=1
+        // in .env to keep the in-dashboard IAM-apply capability across deploys;
+        // without it iam-stack omits the write grant (and a clean deploy drops it).
+        CCE_IAM_COPILOT_WRITE: env.CCE_IAM_COPILOT_WRITE ?? '',
         CCE_GITHUB_OWNER: env.CCE_GITHUB_OWNER ?? 'earlyaidopters',
         CCE_GITHUB_REPO: env.CCE_GITHUB_REPO ?? 'claudeclaw-enterprise',
         CCE_GITHUB_BRANCH: env.CCE_GITHUB_BRANCH ?? 'main',

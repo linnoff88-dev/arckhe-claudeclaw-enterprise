@@ -340,13 +340,13 @@ The live deployment at `claudeclaw-enterprise.com` carries some state that is **
 
 ### Reconciling prod CDK drift
 
-The app **image** is current (shipped via `deploy:cloud`), and as of 2026-06-02 **12 of 14 CDK stacks are reconciled** to `main` (Network, Storage, Guardrails, Secrets, Dynamo, Messaging, Iam, Observability, Backup, Chaos, Extensions, CostGuardrails — deployed `--exclusively` after `cdk diff` confirmed each was additive/non-destructive; this added the CostSpike + AuthFailed alarms and moved the session's cost/IAM grants into CDK). **Only `CCE-Compute` and `CCE-Security` remain** — the edge stacks (ALB HTTPS listener, ACM cert, Route 53, CloudFront, WAF) whose config lives in the production `.env`.
+**Fully reconciled as of 2026-06-02.** All 14 CDK stacks now match `main` — deployed `--exclusively` with the production `.env` after `cdk diff` confirmed each change (Compute touched only additive task-def env + a rolling restart; the `:latest` image already equals the running digest, so no code change; the HTTPS listener / ACM cert / Route 53 were preserved). The only residual `cdk diff` is CCE-Compute's `DEPLOY_SHA` synth timestamp, which changes every synth — cosmetic, not drift. This pass also added the CostSpike + AuthFailed alarms and moved the session's cost/IAM grants into CDK.
 
-A clean/full deploy needs this env to reproduce everything: `CCE_TIER=3`, `CCE_IAM_COPILOT_WRITE=1` (IAM-copilot apply grant), and the CostGuardrails inputs (`CCE_COST_ALERT_EMAIL`, `CCE_MONTHLY_BUDGET_USD`, `CCE_ANOMALY_MONITOR_ARN` to reuse the account's existing Default-Services anomaly monitor).
+A clean/full deploy must carry this env to reproduce everything: the production `.env` (domain/cert/CloudFront/model config), `CCE_TIER=3`, `CCE_IAM_COPILOT_WRITE=1` in `.env` (IAM-copilot apply grant; `deploy.ts` now forwards it), and the CostGuardrails inputs (`CCE_COST_ALERT_EMAIL`, `CCE_MONTHLY_BUDGET_USD`, `CCE_ANOMALY_MONITOR_ARN` to reuse the account's existing Default-Services anomaly monitor). Never `source .env` into a raw `cdk deploy` — it would forward `CCE_DAILY_COST_CAP_USD` and cut the cap; `deploy.ts` parses `.env` and forwards only a safe allowlist.
 
 **Landmine — never `cdk deploy CCE-Compute` / `CCE-Security` from a bare shell.** A `cdk diff` shows `CCE-Compute` would **destroy the HTTPS listener, the ACM certificate, and both Route 53 records** (replacing HTTPS with plain HTTP) because the domain / cert / CloudFront config lives in the production `.env`, not in the code defaults — and it would reset model IDs and Jarvis env. `CCE-Security` (WAF/CloudFront) is tied to the same edge config. Deploying these without the real `.env` would take the site down. (The other 12 stacks were safe and are already reconciled.)
 
-**Safe reconciliation procedure** (maintenance window):
+**Safe reconciliation procedure** (this was executed 2026-06-02; keep for future full deploys):
 
 1. Restore the production `.env` (domain, ACM/CloudFront config, model overrides, Jarvis settings, tokens) — the same file the original `npm run deploy` used.
 2. `CCE_TIER=3 CCE_IAM_COPILOT_WRITE=1 npm run deploy` (or `cdk deploy --all`). With the right `.env` + tier, the daily cap stays 1000, the HTTPS/cert/Route53 resources are preserved, and the drift applies forward (new alarms, tables, policies, grants).
