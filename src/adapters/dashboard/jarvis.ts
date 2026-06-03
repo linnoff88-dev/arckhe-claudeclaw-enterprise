@@ -55,7 +55,7 @@ import {
 } from '../../lib/jarvis/route-manifest.js';
 import { publishInvalidation } from '../../lib/config/invalidation-publisher.js';
 import { authorizeRead, type QueryParams } from '../../lib/jarvis/authorize-read.js';
-import { redactForModel } from '../../lib/jarvis/safe-egress.js';
+import { redactForModel, WITHHELD_PLACEHOLDER } from '../../lib/jarvis/safe-egress.js';
 import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
 
 // Repo functions imported directly (H3 — the query executor never loops back
@@ -74,6 +74,11 @@ import { listMissionsForAgent } from '../../lib/state/mission-tasks-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
 import { listScheduledTasksForAgent } from '../../lib/state/scheduled-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
+import {
+  appendTurn as appendJarvisMemoryTurn,
+  loadRecent as loadJarvisMemory,
+  type JarvisTurn,
+} from '../../lib/state/jarvis-memory-repo.js';
 import { listAddons, addonConfigured } from '../../lib/addons/registry.js';
 import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
 import { assembleStatusData } from '../status/data.js';
@@ -274,6 +279,15 @@ const MAX_TOOL_TURNS = 6;
 const MAX_HISTORY_TURNS = 16;
 const MAX_HISTORY_TEXT = 4000;
 const MAX_VIEW_SUMMARY = 2000;
+// Cross-session memory seed: how many prior durable turns to fold into a FRESH
+// text session before the current turn. Kept well under MAX_HISTORY_TURNS so the
+// replayed memory + (empty) live history can never exceed the alternation budget.
+const MEMORY_SEED_TURNS = 8;
+// Voice recap bound: how many prior durable turns to summarize into the Nova
+// system prompt, and the character ceiling for that compact recap (a few hundred
+// tokens ≈ ~1200 chars), so memory never crowds out the rest of the prompt.
+const VOICE_RECAP_TURNS = 8;
+const VOICE_RECAP_MAX_CHARS = 1200;
 
 /** Coerce the client-supplied history into the trusted role/text shape, fail-soft. */
 function sanitizeHistory(raw: unknown): HistoryTurn[] {
@@ -406,11 +420,36 @@ async function runTextTurn(
     const system: SystemContentBlock[] = cacheOn
       ? [{ text: sys }, { cachePoint: { type: 'default' } }]
       : [{ text: sys }];
+    // Cross-session memory (LOAD): the text turn is stateless server-side, so the
+    // client carries this widget session's own turns in `history`. A FRESH session
+    // opens with empty history — in that case, fold the principal's durable
+    // (already DLP-redacted) prior turns in front of the current turn so Jarvis
+    // remembers across sessions. The stored text is the SAME redacted text we sent
+    // the model before, so it is safe to replay. Bounded by loadRecent's limit.
+    // We never load when history is present so we don't double-count this session's
+    // own turns (which are already persisted and would also be replayed by the
+    // client). buildSeedMessages enforces the strict user/assistant alternation +
+    // leading-assistant/trailing-user trimming, so a memory prefix can't break it.
+    const priorTurns: HistoryTurn[] =
+      history.length === 0
+        ? (await loadJarvisMemory(principal.hashPrefix16, MEMORY_SEED_TURNS)).map((t) => ({
+            role: t.role,
+            text: t.text.slice(0, MAX_HISTORY_TEXT),
+          }))
+        : [];
     // Seed the carried conversation (multi-turn) BEFORE the current user turn.
     // Converse requires strictly alternating roles starting with user, so collapse
     // any accidental same-role runs from the client and drop a leading assistant.
-    const messages: Message[] = buildSeedMessages(history);
+    const messages: Message[] = buildSeedMessages([...priorTurns, ...history]);
     messages.push({ role: 'user', content: [{ text: userText }] });
+
+    // Cross-session memory (WRITE): persist this turn's user message, DLP-redacted
+    // (NEVER raw — reuse redactForModel, the same boundary every model-bound value
+    // crosses). Fire-and-forget; a memory write must never delay or fail the turn.
+    void (async () => {
+      const redUser = await redactForModel(userText);
+      await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'user', text: redUser.text });
+    })();
 
     for (let i = 0; i < MAX_TOOL_TURNS; i++) {
       // The client closed the SSE connection (widget dismissed, page left). Stop
@@ -543,6 +582,12 @@ async function runTextTurn(
           event: 'transcript',
           data: JSON.stringify({ text: assistantText, role: 'assistant', final: true }),
         });
+        // Cross-session memory (WRITE): persist the committed assistant turn,
+        // DLP-redacted (NEVER raw). Fire-and-forget so it never delays the loop.
+        void (async () => {
+          const redAsst = await redactForModel(assistantText);
+          await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'assistant', text: redAsst.text });
+        })();
       }
 
       if (assistantContent.length > 0) messages.push({ role: 'assistant', content: assistantContent });
@@ -1097,6 +1142,35 @@ function buildSystemPrompt(
   ].join('\n');
 }
 
+/**
+ * Build a COMPACT cross-session recap section for the Nova voice system prompt
+ * from a principal's recent durable turns (oldest-first, already DLP-redacted in
+ * storage). Returns '' when there is nothing to recap. The recap is a SEPARATE
+ * trailing section — it never touches the CURRENT VIEW block. Bounded to
+ * VOICE_RECAP_MAX_CHARS (a few hundred tokens) so memory cannot crowd the prompt.
+ * Withheld placeholders are dropped so the recap stays readable.
+ */
+function buildVoiceRecap(turns: JarvisTurn[]): string {
+  const lines: string[] = [];
+  for (const t of turns) {
+    const text = t.text.trim();
+    // Skip fully-withheld turns and empties — a recap of placeholders is noise.
+    if (!text || text === WITHHELD_PLACEHOLDER) continue;
+    const speaker = t.role === 'user' ? 'They said' : 'You replied';
+    lines.push(`${speaker}: ${text.replace(/\s+/g, ' ')}`);
+  }
+  if (lines.length === 0) return '';
+  let recap = lines.join(' ');
+  if (recap.length > VOICE_RECAP_MAX_CHARS) {
+    // Keep the most RECENT context (the tail) when over budget, then mark the cut.
+    recap = `…${recap.slice(recap.length - VOICE_RECAP_MAX_CHARS)}`;
+  }
+  return [
+    'EARLIER CONTEXT — in previous sessions you and the user discussed the following (for YOUR reference only; do not read it back verbatim, simply use it to stay consistent and remember what they care about):',
+    recap,
+  ].join('\n');
+}
+
 // ════════════════════════════════════════════════════════════════════
 //  Phase 1 — WebSocket voice relay
 //  Browser WS → this relay → (Chunk B) Nova 2 Sonic bidirectional stream.
@@ -1619,6 +1693,16 @@ export async function handleJarvisConnection(
           return;
         }
         if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
+        // Cross-session memory (WRITE): persist the user's turn, DLP-redacted
+        // (NEVER the raw transcript — pass it through redactForModel, the same
+        // boundary the assistant turn + every model-bound value crosses). The live
+        // caption above shows the user their own words; the STORED copy is scrubbed.
+        if (text) {
+          void (async () => {
+            const redU = await redactForModel(text);
+            await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'user', text: redU.text });
+          })();
+        }
         // The user is talking → tell the browser to cut off any of Jarvis's audio
         // still playing and start a fresh turn.
         send(ws, { type: 'interrupt' });
@@ -1664,6 +1748,10 @@ export async function handleJarvisConnection(
           result: 'ok',
           detail: { origin: 'jarvis', sessionId, responseSummary: red.text.slice(0, 500), withheld: red.withheld, matchCount: red.matchCount },
         });
+        // Cross-session memory (WRITE): persist this committed assistant turn,
+        // reusing the SAME DLP-redacted text the audit row stores — raw transcript
+        // never lands here either. Fire-and-forget; memory must not affect the call.
+        await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'assistant', text: red.text });
       })();
     },
     onBargeIn: () => {
@@ -1709,14 +1797,27 @@ export async function handleJarvisConnection(
     const spec = (t as { toolSpec: { name: string; description: string; inputSchema: { json: Record<string, unknown> } } }).toolSpec;
     return { name: spec.name, description: spec.description, inputSchema: spec.inputSchema.json };
   });
+  // Cross-session memory (LOAD): pull this principal's recent durable turns and
+  // fold a COMPACT, bounded recap into the Nova system prompt as its OWN section —
+  // text only, never audio, so Jarvis silently remembers across sessions without
+  // re-speaking anything. It is appended AFTER the base prompt and does NOT touch
+  // the CURRENT VIEW block (voice does not pass a view to buildSystemPrompt, and
+  // even if it did, the recap is a separate trailing section). Fail-soft inside
+  // loadJarvisMemory → empty recap on any error. Bounded to a few hundred tokens.
+  const memoryRecap = buildVoiceRecap(
+    await loadJarvisMemory(principal.hashPrefix16, VOICE_RECAP_TURNS),
+  );
+  const baseVoicePrompt = memoryRecap
+    ? `${buildSystemPrompt(principal, slice)}\n\n${memoryRecap}`
+    : buildSystemPrompt(principal, slice);
   // For a greeting session, script Nova's FIRST spoken line so the throwaway kick
   // below makes it open with the exact butler greeting (verified live) rather than
   // reacting to the kick's words.
   const greetLine = env.JARVIS_GREETING.trim();
   const novaSystemPrompt =
     resolved.greet !== false && greetLine
-      ? `${buildSystemPrompt(principal, slice)}\n\nYour VERY FIRST spoken response must be EXACTLY these words and nothing else: "${greetLine}". Do not answer, repeat, or acknowledge the first thing you hear — simply say that exact greeting. After that, converse normally.`
-      : buildSystemPrompt(principal, slice);
+      ? `${baseVoicePrompt}\n\nYour VERY FIRST spoken response must be EXACTLY these words and nothing else: "${greetLine}". Do not answer, repeat, or acknowledge the first thing you hear — simply say that exact greeting. After that, converse normally.`
+      : baseVoicePrompt;
   novaSession = createNovaSonicSession(
     {
       modelId: env.NOVA_SONIC_MODEL,

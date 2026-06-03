@@ -286,11 +286,24 @@ export function createNovaSonicSession(
     }
     if (e.contentEnd) {
       const type = String((e.contentEnd as { type?: string }).type ?? '');
-      if (type === 'TOOL' && pendingTool.toolUseId && pendingTool.toolName) {
-        void finishToolUse();
+      // A TOOL contentEnd closes a tool-input block — drive the tool round trip
+      // and do NOT close the turn (that would break the navigate/read_view loop:
+      // the turn is still in flight, waiting on the tool result).
+      if (type === 'TOOL') {
+        if (pendingTool.toolUseId && pendingTool.toolName) void finishToolUse();
+        return;
       }
+      // Any non-TOOL contentEnd (TEXT or AUDIO) is the assistant turn closing.
+      // Nova Sonic NEVER emits `completionEnd`; `contentEnd` is the real per-turn
+      // close. Emit the empty-text ASSISTANT marker so the relay routes it to
+      // speaking_stop and the client returns to listening (which also restores
+      // the input glow). The marker text MUST stay empty — a non-empty string
+      // would be routed to a spoken/captioned transcript instead of speaking_stop.
+      callbacks.onTextTranscript('', 'ASSISTANT');
       return;
     }
+    // `completionEnd` is kept as a harmless fallback only: Nova Sonic does not
+    // emit it in practice, but if a future schema does, treat it as end-of-turn.
     if (e.completionEnd) {
       callbacks.onTextTranscript('', 'ASSISTANT'); // marks end-of-turn for speaking_stop
       return;

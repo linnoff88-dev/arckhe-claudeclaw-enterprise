@@ -135,6 +135,31 @@ describe('nova-sonic wrapper (mock stream)', () => {
     expect(inputEvents).toContain('toolResult');
   });
 
+  it('emits the empty ASSISTANT end-of-turn marker on an assistant-content contentEnd', async () => {
+    const cb = makeCallbacks();
+    createNovaSonicSession({ modelId: 'm', region: 'us-east-1', systemPrompt: 's', tools: [] }, cb);
+    // The assistant turn closes with a TEXT/AUDIO contentEnd (Nova never emits
+    // `completionEnd`). The wrapper must surface the empty-text ASSISTANT marker
+    // so the relay routes it to speaking_stop and the client returns to listening.
+    stream.push(out('textOutput', { content: 'two agents healthy', role: 'ASSISTANT' }));
+    stream.push(out('contentEnd', { type: 'TEXT' }));
+    await flush();
+    expect(cb.calls.text).toContainEqual({ t: '', role: 'ASSISTANT' });
+  });
+
+  it('does NOT close the turn on a TOOL contentEnd (preserves the navigate/read_view loop)', async () => {
+    const cb = makeCallbacks();
+    createNovaSonicSession({ modelId: 'm', region: 'us-east-1', systemPrompt: 's', tools: [] }, cb);
+    stream.push(out('toolUse', { toolUseId: 't1', toolName: 'navigate', content: '{"to":"agents"}' }));
+    stream.push(out('contentEnd', { type: 'TOOL' }));
+    await flush();
+    // The tool loop ran...
+    expect(cb.calls.tool).toContainEqual({ id: 't1', name: 'navigate', input: { to: 'agents' } });
+    // ...but a TOOL contentEnd must NOT emit the end-of-turn marker (turn is still
+    // in flight, waiting on the tool result).
+    expect(cb.calls.text).not.toContainEqual({ t: '', role: 'ASSISTANT' });
+  });
+
   it('surfaces a stream error to onError', async () => {
     const cb = makeCallbacks();
     createNovaSonicSession({ modelId: 'm', region: 'us-east-1', systemPrompt: 's', tools: [] }, cb);
