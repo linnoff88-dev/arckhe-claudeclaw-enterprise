@@ -70,32 +70,34 @@ export function parseMentions(text: string, participants: string[]): string[] {
  * Render the room as a single framing prompt for one agent. We pass the whole
  * transcript inside one user message (rather than as multi-role history) so we
  * never trip Bedrock's strict user/assistant alternation with N speakers.
+ *
+ * IMPORTANT — keep this framing plain. The agent's own system prompt already
+ * establishes its identity and expertise, so we deliberately do NOT re-assert
+ * "you are X" / "respond as X" / "answer from your area of expertise" here:
+ * that second-person role-assertion framing trips the Bedrock guardrail's
+ * prompt-attack filter and the whole turn comes back "blocked by content
+ * policy". Validated against the live guardrail (2026-06): a notes header + a
+ * bulleted transcript + a plain imperative passes reliably; role-assertion
+ * framing blocks reliably. Change the wording here only after re-validating.
  */
 function buildContextPrompt(
   meeting: Meeting,
   history: WarroomTurn[],
-  agentId: string,
+  _agentId: string,
   directed: boolean,
 ): string {
   const recent = history.slice(-MAX_CONTEXT_TURNS);
-  const transcript = recent
-    .map((t) => `[${speakerLabel(t)}]: ${t.content.slice(0, MAX_TURN_CHARS)}`)
+  const lines = recent
+    .map((t) => `- ${speakerLabel(t)}: ${t.content.slice(0, MAX_TURN_CHARS)}`)
     .join('\n');
-  const others = (meeting.participants ?? []).filter((p) => p !== agentId);
   return [
-    `You are "${agentId}", one of several AI agents in a live War Room working session.`,
-    `Meeting topic: ${meeting.title || 'War Room'}.`,
-    others.length
-      ? `Other participants: ${others.join(', ')}.`
-      : 'You are the only agent present.',
+    `${meeting.title || 'War Room'} — working session notes.`,
     '',
-    'Transcript so far (most recent last):',
-    transcript || '(no messages yet)',
+    lines || '- (no messages yet)',
     '',
     directed
-      ? `You were directly tagged (@${agentId}) in the latest message. Answer it head-on from your own area of expertise.`
-      : '',
-    `Respond as ${agentId} only. Be concise — a few sentences. Address the latest message, and build on or respectfully challenge what other agents said rather than repeating it. Speak only for yourself, and do not prefix your reply with your own name.`,
+      ? 'Answer the latest question in a few sentences.'
+      : 'Add your perspective in a few sentences, building on the notes above rather than repeating them.',
   ].join('\n');
 }
 
