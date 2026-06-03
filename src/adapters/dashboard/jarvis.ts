@@ -169,10 +169,17 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
 
   router.post('/text-turn', async (c) => {
     const principal = c.get('principal') as TokenPrincipal;
-    const body = await c.req.json<{ text?: string }>().catch(() => null);
+    const body = await c.req
+      .json<{ text?: string; history?: unknown; view?: unknown }>()
+      .catch(() => null);
     const text = (body?.text ?? '').trim();
     if (!text) return c.json({ error: 'missing_text' }, 400);
-    return streamSSE(c, (stream) => runTextTurn(stream, principal, text));
+    // The text SSE turn is stateless server-side, so the client replays prior
+    // turns (multi-turn history) and a snapshot of what is on screen. Both are
+    // sanitized here before they touch the model.
+    const history = sanitizeHistory(body?.history);
+    const view = sanitizeView(body?.view);
+    return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view));
   });
 
   // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
@@ -249,12 +256,56 @@ interface SSEStream {
   readonly aborted?: boolean;
 }
 
+/** A prior conversation turn the client replays so the SSE turn is multi-turn. */
+interface HistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+/** A snapshot of what the client currently has on screen (for read_view + prompt). */
+interface ClientView {
+  route: string;
+  query: string;
+  summary: string;
+}
+
 const MAX_TOOL_TURNS = 6;
+// Bound the replayed history so a crafted request can't blow up the context (and
+// thus cost). The client already caps at 16; mirror that defensively here.
+const MAX_HISTORY_TURNS = 16;
+const MAX_HISTORY_TEXT = 4000;
+const MAX_VIEW_SUMMARY = 2000;
+
+/** Coerce the client-supplied history into the trusted role/text shape, fail-soft. */
+function sanitizeHistory(raw: unknown): HistoryTurn[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HistoryTurn[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = (item as { role?: unknown }).role;
+    const t = (item as { text?: unknown }).text;
+    if ((r !== 'user' && r !== 'assistant') || typeof t !== 'string') continue;
+    const text = t.trim().slice(0, MAX_HISTORY_TEXT);
+    if (text) out.push({ role: r, text });
+  }
+  return out.slice(-MAX_HISTORY_TURNS);
+}
+
+/** Coerce the client-supplied on-screen snapshot, fail-soft to null. */
+function sanitizeView(raw: unknown): ClientView | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const route = String((raw as { route?: unknown }).route ?? '').slice(0, 200);
+  const query = String((raw as { query?: unknown }).query ?? '').slice(0, 200);
+  const summary = String((raw as { summary?: unknown }).summary ?? '').slice(0, MAX_VIEW_SUMMARY);
+  if (!route && !summary) return null;
+  return { route, query, summary };
+}
 
 async function runTextTurn(
   stream: SSEStream,
   principal: TokenPrincipal,
   userText: string,
+  history: HistoryTurn[] = [],
+  view: ClientView | null = null,
 ): Promise<void> {
   const sessionId = randomUUID();
   const startedAt = Date.now();
@@ -342,11 +393,24 @@ async function runTextTurn(
     const tools = cacheOn
       ? [...baseTools, { cachePoint: { type: 'default' as const } } as unknown as BedrockTool]
       : baseTools;
-    const sys = buildSystemPrompt(principal, slice);
+    // The on-screen summary is client-supplied and model-bound, so it passes
+    // through the same fail-closed DLP redaction as any query result (H1/H2)
+    // BEFORE it reaches the system prompt or the read_view tool. Redact once;
+    // reuse for both. A failure leaves the (already withheld) placeholder text.
+    let safeView: ClientView | null = view;
+    if (view && view.summary) {
+      const red = await redactForModel(view.summary);
+      safeView = { ...view, summary: red.text };
+    }
+    const sys = buildSystemPrompt(principal, slice, safeView);
     const system: SystemContentBlock[] = cacheOn
       ? [{ text: sys }, { cachePoint: { type: 'default' } }]
       : [{ text: sys }];
-    const messages: Message[] = [{ role: 'user', content: [{ text: userText }] }];
+    // Seed the carried conversation (multi-turn) BEFORE the current user turn.
+    // Converse requires strictly alternating roles starting with user, so collapse
+    // any accidental same-role runs from the client and drop a leading assistant.
+    const messages: Message[] = buildSeedMessages(history);
+    messages.push({ role: 'user', content: [{ text: userText }] });
 
     for (let i = 0; i < MAX_TOOL_TURNS; i++) {
       // The client closed the SSE connection (widget dismissed, page left). Stop
@@ -491,7 +555,7 @@ async function runTextTurn(
       const toolResults: ContentBlock[] = [];
       for (const block of toolUses) {
         const tu = block.toolUse;
-        const dispatch = await dispatchTool(stream, principal, sessionId, counts, {
+        const dispatch = await dispatchTool(stream, principal, sessionId, counts, safeView, {
           toolUseId: tu.toolUseId ?? '',
           name: tu.name ?? '',
           input: (tu.input ?? {}) as Record<string, unknown>,
@@ -546,6 +610,7 @@ async function dispatchTool(
   principal: TokenPrincipal,
   sessionId: string,
   counts: { turnCount: number; queryCount: number; navigateCount: number },
+  view: ClientView | null,
   tu: { toolUseId: string; name: string; input: Record<string, unknown> },
 ): Promise<ToolDispatchResult> {
   const t0 = Date.now();
@@ -583,14 +648,21 @@ async function dispatchTool(
       }
 
       case 'read_view': {
-        // Phase 0 is a one-way SSE turn, so the browser summary cannot be fed
-        // back into THIS model loop — that round-trip is the Phase-1 WS path.
-        // We still tell the browser to surface the view.
+        // The text path is one-way SSE, but the client now ships a snapshot of
+        // what is on screen with each turn (already DLP-redacted upstream as
+        // `safeView`), so read_view returns the REAL current content instead of a
+        // placeholder. We still tell the browser to surface the view visually.
         await stream.writeSSE({
           event: 'tool_call',
           data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'read_view', input: {} }),
         });
-        return toolResult({ ok: true, note: 'on-screen reading is available in the voice console' });
+        if (view && (view.summary || view.route)) {
+          return toolResult({
+            route: view.route || null,
+            summary: view.summary || '(nothing readable on this page)',
+          });
+        }
+        return toolResult({ summary: '', note: 'the current view did not report any readable content' });
       }
 
       case 'query': {
@@ -951,12 +1023,47 @@ function buildJarvisTools(slice: ReturnType<typeof buildManifestSlice>): Bedrock
   ];
 }
 
+/**
+ * Turn the replayed history into Converse messages that strictly alternate
+ * user/assistant and end on assistant, so appending the current user turn keeps
+ * the sequence valid. Same-role runs are collapsed (keep the latest), a leading
+ * assistant is dropped, and a trailing user turn is dropped (the current user
+ * turn supersedes it). Returns [] when there is nothing usable.
+ */
+function buildSeedMessages(history: HistoryTurn[]): Message[] {
+  const collapsed: HistoryTurn[] = [];
+  for (const turn of history) {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && prev.role === turn.role) collapsed[collapsed.length - 1] = turn;
+    else collapsed.push(turn);
+  }
+  // Must start with user.
+  while (collapsed.length && collapsed[0].role !== 'user') collapsed.shift();
+  // Must end with assistant (so the appended current user turn alternates).
+  while (collapsed.length && collapsed[collapsed.length - 1].role !== 'assistant') collapsed.pop();
+  return collapsed.map((t) => ({ role: t.role, content: [{ text: t.text }] }));
+}
+
 function buildSystemPrompt(
   principal: TokenPrincipal,
   slice: ReturnType<typeof buildManifestSlice>,
+  view: ClientView | null = null,
 ): string {
   const routes = slice.routes.map((r) => `${r.route} (${r.label})`).join(', ');
   const resources = slice.resources.map((r) => r.resource).join(', ');
+  // Ground the model in WHERE the user is and WHAT is on screen right now, so it
+  // can answer "what am I looking at?" and reason about follow-ups without a
+  // redundant read_view. The summary is already DLP-redacted upstream.
+  const screen: string[] = [];
+  if (view && (view.route || view.summary)) {
+    const where = view.route
+      ? `The user is currently on the ${view.route}${view.query ? `?${view.query}` : ''} page.`
+      : '';
+    const what = view.summary ? `On screen right now: ${view.summary}` : '';
+    if (where || what) {
+      screen.push('', `CURRENT VIEW — ${[where, what].filter(Boolean).join(' ')}`.trim());
+    }
+  }
   return [
     'You are Jarvis, a warm, concise British butler and read-only co-pilot inside the ClaudeClaw Enterprise dashboard.',
     `You are speaking with ${principal.label} (role: ${principal.role}).`,
@@ -978,6 +1085,7 @@ function buildSystemPrompt(
     '',
     `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
     `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,
+    ...screen,
     '',
     'Security: you act as the signed-in user. If a read is refused, say you lack permission for that role. Never read tokens, secrets, or credentials aloud — if a value looks like a credential, just say there is one without reading it. Mention an active kill switch only when relevant.',
   ].join('\n');

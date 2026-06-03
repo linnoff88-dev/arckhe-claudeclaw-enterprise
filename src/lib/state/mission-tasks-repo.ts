@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  DeleteCommand,
   PutCommand,
   QueryCommand,
   UpdateCommand,
@@ -151,6 +152,53 @@ export async function updateMissionStatus(
     }),
   );
   return true;
+}
+
+/**
+ * Move a mission to a different owner agent. The owner is part of the
+ * partition key (PK = AGENT#<owner>), so a reassign is a delete-then-put
+ * under the new partition rather than an in-place SET. The mission id,
+ * created timestamp, priority, status, and body are preserved; ownerAgent,
+ * the GSI1PK owner segment, and updatedAt are rewritten. Returns the
+ * reassigned mission, or null when no mission matches for the current owner.
+ */
+export async function reassignMission(
+  currentOwner: string,
+  missionId: string,
+  newOwner: string,
+): Promise<Mission | null> {
+  const all = await listMissionsForAgent(currentOwner, 200);
+  const target = all.find((m) => m.id === missionId || m.id.startsWith(missionId));
+  if (!target) return null;
+  if (newOwner === currentOwner) return target;
+
+  const now = new Date().toISOString();
+  const moved: Mission = { ...target, ownerAgent: newOwner, updatedAt: now };
+
+  // Put the row under the new owner first so a failure between the two
+  // writes leaves the mission discoverable rather than lost.
+  await ddb().send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: `AGENT#${newOwner}`,
+        SK: `MISSION#${moved.createdAt}#${moved.id}`,
+        GSI1PK: `STATUS#${moved.status}#AGENT#${newOwner}`,
+        GSI1SK: `PRIORITY#${padPriority(moved.priority)}#${moved.createdAt}`,
+        ...moved,
+      },
+    }),
+  );
+  await ddb().send(
+    new DeleteCommand({
+      TableName: TABLE,
+      Key: {
+        PK: `AGENT#${currentOwner}`,
+        SK: `MISSION#${target.createdAt}#${target.id}`,
+      },
+    }),
+  );
+  return moved;
 }
 
 function toMission(i: Record<string, unknown>): Mission {

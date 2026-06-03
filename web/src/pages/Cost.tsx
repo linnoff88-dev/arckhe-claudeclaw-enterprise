@@ -135,6 +135,45 @@ export function Cost() {
     },
   ];
 
+  // Jarvis screen-awareness (H2): expose a compact summary of the actual numbers
+  // currently rendered so read_view returns the live on-screen content rather than
+  // a blanket DOM scrape. Updates as the data resolves. Settings/token routes are
+  // excluded server-side; dollar figures here are non-sensitive spend totals.
+  useEffect(() => {
+    const w = window as unknown as { getJarvisSummary?: () => string };
+    w.getJarvisSummary = () => {
+      const parts: string[] = ['Page: Cost & Spend.'];
+      if (!s) return parts.concat('Spend data is still loading.').join(' ');
+      if (!s.available) {
+        parts.push(`Cost data unavailable: ${s.note ?? 'Cost Explorer could not be read.'}`);
+        return parts.join(' ');
+      }
+      parts.push(
+        `Month to date ${usd(s.monthToDateUsd)} (day ${s.daysElapsed} of ${s.daysInMonth}).`,
+        `Projected month-end ${usd(s.projectedMonthUsd)}${s.lastMonthUsd > 0 ? ` (${mom >= 0 ? '+' : ''}${mom.toFixed(0)}% vs last month ${usd(s.lastMonthUsd)})` : ''}.`,
+      );
+      if (cap && monthBudget > 0) {
+        parts.push(
+          `${overBudget ? 'Over budget' : 'On track'}: ${usd(projected)} projected against a ${usd(monthBudget)} budget (daily cap ${usd(cap.dailyCapUsd)}).`,
+        );
+      }
+      const top = s.byService.slice(0, 5).map((x) => `${x.service} ${usd(x.amountUsd)}`);
+      if (top.length) parts.push(`Top services: ${top.join(', ')}.`);
+      if (risks) {
+        parts.push(
+          risks.totalMonthlySavingsUsd > 0
+            ? `Cost risks: ${risks.risks.length} issue${risks.risks.length === 1 ? '' : 's'}, about ${usd0(risks.totalMonthlySavingsUsd)} per month recoverable.`
+            : 'Cost risks: no obvious waste detected.',
+        );
+      }
+      return parts.join(' ');
+    };
+    return () => {
+      const ww = window as unknown as { getJarvisSummary?: () => string };
+      if (ww.getJarvisSummary) delete ww.getJarvisSummary;
+    };
+  }, [s, risks, cap, monthBudget, projected, overBudget, mom]);
+
   return (
     <div>
       <TldrBar

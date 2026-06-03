@@ -13,8 +13,13 @@
 import type { Tool as BedrockTool } from '@aws-sdk/client-bedrock-runtime';
 import { tools } from './registry.js';
 import { embedOne } from '../vectors/embedder.js';
-import { search } from '../vectors/store.js';
+import { search, type QueryHit } from '../vectors/store.js';
 import { ingestDocument } from '../vectors/ingest.js';
+import {
+  loadAgent,
+  DEFAULT_KNOWLEDGE_SCOPE,
+  SHARED_KNOWLEDGE_SCOPE,
+} from '../config/agent-loader.js';
 
 function spec(name: string, description: string, schema: unknown): BedrockTool {
   return {
@@ -50,7 +55,7 @@ tools.register('s3_vectors_search', {
         scope: {
           type: 'string',
           description:
-            'Optional corpus scope. Defaults to "default". Use "agent:<id>" to query an agent-specific corpus.',
+            "Optional corpus scope override. When omitted, this agent searches its own knowledge scope. The shared corpus is always searched in addition, so you rarely need to set this. Pass a scope name to target a specific corpus instead.",
         },
         tag_filter: {
           type: 'array',
@@ -64,15 +69,38 @@ tools.register('s3_vectors_search', {
       },
     },
   ),
-  async invoke(args) {
+  async invoke(args, ctx) {
     const query = String(args.query ?? '').trim();
     if (!query) return { text: 'query is required', isError: true };
     const topK = Number.isFinite(args.top_k) ? Number(args.top_k) : 5;
-    const scope = typeof args.scope === 'string' && args.scope ? args.scope : 'default';
     const tagFilter = Array.isArray(args.tag_filter)
       ? (args.tag_filter as string[])
       : undefined;
     const scoreFloor = Number.isFinite(args.min_score) ? Number(args.min_score) : 0.2;
+
+    // Resolve the agent's own knowledge scope. An explicit `scope` arg
+    // overrides it (backward compatible with the old single-scope tool). The
+    // shared corpus is always added so cross-agent docs surface for everyone.
+    let primaryScope = DEFAULT_KNOWLEDGE_SCOPE;
+    if (typeof args.scope === 'string' && args.scope) {
+      primaryScope = args.scope;
+    } else if (ctx.agentId) {
+      try {
+        const agent = await loadAgent(ctx.agentId);
+        primaryScope = agent.knowledgeScope || DEFAULT_KNOWLEDGE_SCOPE;
+      } catch (err) {
+        // Non-fatal: fall back to the default corpus and note why.
+        return {
+          text: `Could not load agent config for scope resolution: ${(err as Error).message}`,
+          isError: true,
+        };
+      }
+    }
+    // De-dup so we don't scan the same corpus twice when an agent's own scope
+    // is already "shared" (or the caller pointed scope at the shared corpus).
+    const scopes = primaryScope === SHARED_KNOWLEDGE_SCOPE
+      ? [SHARED_KNOWLEDGE_SCOPE]
+      : [primaryScope, SHARED_KNOWLEDGE_SCOPE];
 
     let queryEmbedding: number[];
     try {
@@ -83,25 +111,44 @@ tools.register('s3_vectors_search', {
         isError: true,
       };
     }
-    const hits = await search({
-      scope,
-      queryEmbedding,
-      topK,
-      ...(tagFilter && tagFilter.length > 0 ? { tagFilter } : {}),
-      scoreFloor,
-    });
+    const perScope = await Promise.all(
+      scopes.map((scope) =>
+        search({
+          scope,
+          queryEmbedding,
+          topK,
+          ...(tagFilter && tagFilter.length > 0 ? { tagFilter } : {}),
+          scoreFloor,
+        }),
+      ),
+    );
+    // Merge scopes, drop duplicate chunks (same doc+chunk can't appear across
+    // scopes today, but guard anyway), keep highest score, then take top-K.
+    const merged = new Map<string, QueryHit>();
+    for (const hits of perScope) {
+      for (const h of hits) {
+        const key = h.row.chunkId;
+        const existing = merged.get(key);
+        if (!existing || h.score > existing.score) merged.set(key, h);
+      }
+    }
+    const hits = Array.from(merged.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+
+    const scopeLabel = scopes.join("' + '");
     if (hits.length === 0) {
       return {
-        text: `No relevant passages in scope '${scope}' (try a broader phrasing or ingest more docs).`,
+        text: `No relevant passages in scope '${scopeLabel}' (try a broader phrasing or ingest more docs).`,
       };
     }
     const lines = hits.map((h, idx) => {
       const m = h.row.metadata;
       const cite = m.docTitle ?? m.source ?? m.docId;
-      return `[${idx + 1}] (${h.score.toFixed(3)}) ${cite} #${m.chunkIndex}\n${h.row.text.trim()}`;
+      return `[${idx + 1}] (${h.score.toFixed(3)}) ${cite} #${m.chunkIndex} <${m.scope}>\n${h.row.text.trim()}`;
     });
     return {
-      text: `${hits.length} passages from '${scope}':\n\n${lines.join('\n\n')}`,
+      text: `${hits.length} passages from '${scopeLabel}':\n\n${lines.join('\n\n')}`,
     };
   },
 });

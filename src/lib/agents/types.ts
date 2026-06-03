@@ -7,6 +7,12 @@ export interface AgentMetadata {
   model: string;
   template?: string;
   status: AgentStatus;
+  /**
+   * Named vector corpus this agent searches by default. The vector-search
+   * tool queries this scope plus the always-shared "shared" scope. Defaults
+   * to "default" when unset (backward compatible with pre-scope agents).
+   */
+  knowledgeScope?: string;
   telegramBotToken?: string;
   telegramBotUsername?: string;
   telegramBotId?: number;

@@ -4,7 +4,7 @@
  * Usage:
  *   tsx scripts/mission.ts list [--agent=<id>]
  *   tsx scripts/mission.ts show <missionId>
- *   tsx scripts/mission.ts create --agent=<id> --title="..." [--priority=high]
+ *   tsx scripts/mission.ts create --prompt="..." [--agent=<id>] [--title="..."]
  */
 
 import { apiGet, apiPost } from './lib/api-client.js';
@@ -60,16 +60,33 @@ async function showMission(missionId: string): Promise<void> {
 }
 
 async function createMission(flags: Record<string, string>): Promise<void> {
-  if (!flags.agent || !flags.title) {
-    console.error(red('Required: --agent=<id> --title="..."'));
+  // The contract route is POST /api/missions with body
+  // { prompt, agentId?, title? }. `prompt` is the only required field; omit
+  // agentId entirely to let the backend Haiku auto-assign. The old CLI POSTed
+  // { agentId, title, priority } which 404'd against the real route.
+  const prompt = flags.prompt ?? flags.title;
+  if (!prompt) {
+    console.error(red('Required: --prompt="..." (optional: --agent=<id> --title="...")'));
     process.exit(1);
   }
-  const result = await apiPost<{ missionId: string }>('/api/missions', {
-    agentId: flags.agent,
-    title: flags.title,
-    priority: flags.priority ?? 'normal',
-  });
-  console.log(green(`Mission created: ${result.missionId}`));
+  const body: { prompt: string; agentId?: string; title?: string } = { prompt };
+  if (flags.agent) body.agentId = flags.agent;
+  if (flags.title) body.title = flags.title;
+  // The route wraps the created row as { mission } and returns 201.
+  const { mission } = await apiPost<{
+    mission: {
+      id: string;
+      ownerAgent?: string;
+      title?: string;
+      assignmentReason?: string;
+      dueAt?: string;
+    };
+  }>('/api/missions', body);
+  console.log(green(`Mission created: ${mission.id}`));
+  if (mission.title) console.log(`  ${dim('title')}   ${mission.title}`);
+  if (mission.ownerAgent) console.log(`  ${dim('owner')}   ${mission.ownerAgent}`);
+  if (mission.assignmentReason) console.log(`  ${dim('reason')}  ${mission.assignmentReason}`);
+  if (mission.dueAt) console.log(`  ${dim('due')}     ${mission.dueAt}`);
 }
 
 async function run(): Promise<void> {
@@ -92,7 +109,7 @@ async function run(): Promise<void> {
       console.log(bold('Mission CLI'));
       console.log('  list [--agent=<id>]');
       console.log('  show <missionId>');
-      console.log('  create --agent=<id> --title="..."');
+      console.log('  create --prompt="..." [--agent=<id>] [--title="..."]');
       break;
   }
 }

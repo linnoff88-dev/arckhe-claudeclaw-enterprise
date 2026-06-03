@@ -112,6 +112,40 @@ export function Overview() {
     { label: 'Kill Switches', value: trippedSwitches > 0 ? `${trippedSwitches} tripped` : 'All clear', color: trippedSwitches > 0 ? 'text-danger' : 'text-success' },
   ];
 
+  // Jarvis screen-awareness (H2): expose a compact summary of what is actually on
+  // screen so read_view returns the live Overview numbers, not a blanket DOM scrape.
+  // Rebuilt as the independent loads (core stats, then health) resolve.
+  useEffect(() => {
+    const w = window as unknown as { getJarvisSummary?: () => string };
+    w.getJarvisSummary = () => {
+      const parts: string[] = ['Page: Overview (system health at a glance).'];
+      if (loading) return parts.concat('Stats are still loading.').join(' ');
+      parts.push(
+        `Today's spend ${costToday !== null ? '$' + costToday.toFixed(2) : 'unknown'}${deltaStr ? ` (${deltaStr} vs yesterday)` : ''}.`,
+        `${activeAgents} of ${agents.length} agents active.`,
+        `${todaySessions} session${todaySessions === 1 ? '' : 's'} in the last 24 hours.`,
+        trippedSwitches > 0
+          ? `${trippedSwitches} kill switch${trippedSwitches > 1 ? 'es' : ''} tripped: ${killSwitches.filter((k) => k.active).map((k) => k.name).join(', ')}.`
+          : 'All kill switches clear.',
+      );
+      if (health) {
+        const c = health.counts;
+        parts.push(
+          `Overall health ${health.overall ?? 'idle'}: ${c?.healthy ?? 0} healthy, ${c?.degraded ?? 0} degraded, ${c?.error ?? 0} in error, ${c?.idle ?? 0} idle.`,
+        );
+      }
+      if (sessions.length) {
+        const recent = sessions.slice(0, 3).map((sn) => sn.agentId).join(', ');
+        parts.push(`Most recent sessions on agents: ${recent}.`);
+      }
+      return parts.join(' ');
+    };
+    return () => {
+      const ww = window as unknown as { getJarvisSummary?: () => string };
+      if (ww.getJarvisSummary) delete ww.getJarvisSummary;
+    };
+  }, [loading, costToday, deltaStr, activeAgents, agents.length, todaySessions, trippedSwitches, killSwitches, health, sessions]);
+
   return (
     <div>
       <TldrBar

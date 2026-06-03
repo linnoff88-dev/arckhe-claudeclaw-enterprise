@@ -61,6 +61,10 @@ export const jarvisTurns = signal<JarvisTurn[]>([]);
 export const jarvisNavChip = signal<JarvisNavEvent | null>(null);
 export const jarvisNavHistory = signal<JarvisNavEvent[]>([]);
 export const jarvisHighlight = signal<string | null>(null);
+// The last on-screen summary read (by read_view or auto-read after a navigate),
+// tagged with the route it was taken on. The text path reads this when building
+// the next turn so the model carries what is currently visible (H2).
+export const jarvisLastView = signal<{ route: string; summary: string; ts: number } | null>(null);
 export const jarvisManifest = signal<JarvisManifest | null>(null);
 export const jarvisEnabled = signal<boolean>(true);
 // Voice-specific (Phase 1).
@@ -138,6 +142,15 @@ function routeAllowed(route: string): boolean {
   );
 }
 
+/** The route + query the user is currently looking at, surfaced to the model so
+ *  it can reason about where it is without guessing. Path only (no hash). */
+export function currentRoute(): { route: string; query: string } {
+  return {
+    route: location.pathname || '/',
+    query: location.search ? location.search.replace(/^\?/, '') : '',
+  };
+}
+
 /**
  * Allow-listed page summary (H2). Prefers a page-provided getJarvisSummary()
  * hook, else [data-jarvis-readable] elements, never a blanket #main-content
@@ -163,6 +176,36 @@ export function readView(): string {
     .slice(0, 2000);
 }
 
+/**
+ * Read the on-screen summary AFTER the just-navigated page has had a chance to
+ * mount and register its getJarvisSummary hook. wouter's setLocation re-renders
+ * on the next tick and each page sets its hook in a post-render effect, so an
+ * immediate read would catch the OLD page. We poll briefly for the new route's
+ * hook (it replaces the previous one on mount) and resolve with whatever it
+ * reports — a freshly mounted page legitimately answers "still loading".
+ */
+export function readViewAfterNavigate(expectedRoute: string, timeoutMs = 1200): Promise<string> {
+  const target = expectedRoute.split('?')[0].replace(/\/+$/, '') || '/';
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const tick = () => {
+      const here = (location.pathname || '/').replace(/\/+$/, '') || '/';
+      const arrived = here === target || here.startsWith(target + '/');
+      if (arrived) {
+        // One more frame so the page's render/effect has flushed before we read.
+        requestAnimationFrame(() => resolve(readView()));
+        return;
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        resolve(readView());
+        return;
+      }
+      setTimeout(tick, 60);
+    };
+    tick();
+  });
+}
+
 export interface ToolCallResult {
   ok: boolean;
   result?: unknown;
@@ -179,6 +222,13 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
       const ev: JarvisNavEvent = { route, label, ts: Date.now() };
       jarvisNavChip.value = ev;
       jarvisNavHistory.value = [ev, ...jarvisNavHistory.value].slice(0, 25);
+      // Auto-read the new view: once the page mounts, capture its summary into the
+      // shared signal so the model can see what it just opened. The voice path's
+      // server-side navigate follows up with its own read_view round-trip; the text
+      // path reads jarvisLastView when assembling the next turn (see textClient).
+      void readViewAfterNavigate(route).then((summary) => {
+        if (summary) jarvisLastView.value = { route, summary, ts: Date.now() };
+      });
       return { ok: true, result: { route } };
     }
     case 'highlight': {
@@ -186,7 +236,10 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
       return { ok: true };
     }
     case 'read_view': {
-      return { ok: true, result: { summary: readView() } };
+      const summary = readView();
+      const { route } = currentRoute();
+      jarvisLastView.value = { route, summary, ts: Date.now() };
+      return { ok: true, result: { route, summary } };
     }
     default:
       return { ok: false, result: { error: 'UNKNOWN_TOOL', tool: toolName } };
