@@ -57,13 +57,35 @@ export interface QueryHit {
   row: VectorRow;
 }
 
+/**
+ * Per-document rollup for the dashboard vectors list. Aggregated from the
+ * chunk-level rows: one entry per docId with its title/source (taken from
+ * the first chunk seen), chunk count, and earliest uploadedAt timestamp.
+ */
+export interface Doc {
+  docId: string;
+  title?: string;
+  source?: string;
+  chunkCount: number;
+  createdAt: string;
+}
+
 export async function putDocument(
   scope: string,
   docId: string,
   rows: VectorRow[],
 ): Promise<void> {
   if (!BUCKET) throw new Error('VECTORS_BUCKET env var not set');
-  const body = rows.map((r) => JSON.stringify(r)).join('\n');
+  // Tag every chunk with the document's scope so retrieval-time scope
+  // filtering and the per-doc rollup stay consistent even if a caller built
+  // the rows without stamping metadata.scope. The scope argument is the
+  // source of truth here (it also drives the S3 key partition below).
+  const tagged = rows.map((r) =>
+    r.metadata.scope === scope
+      ? r
+      : { ...r, metadata: { ...r.metadata, scope } },
+  );
+  const body = tagged.map((r) => JSON.stringify(r)).join('\n');
   await s3().send(
     new PutObjectCommand({
       Bucket: BUCKET,
@@ -93,18 +115,43 @@ export async function deleteDocument(
   );
 }
 
-export async function listDocuments(scope: string): Promise<string[]> {
+/**
+ * Aggregate the chunk-level rows in a scope into one Doc per docId. We
+ * stream every row (via iterateRows) and group by metadata.docId: count
+ * chunks, take title/source from the first chunk seen, and keep the
+ * earliest uploadedAt as createdAt. Returns the docs sorted newest-first
+ * so the dashboard list shows recent uploads on top.
+ */
+export async function listDocuments(scope: string): Promise<Doc[]> {
   if (!BUCKET) return [];
-  const out = await s3().send(
-    new ListObjectsV2Command({
-      Bucket: BUCKET,
-      Prefix: `index/${scope}/`,
-    }),
+  const byDoc = new Map<string, Doc>();
+  for await (const row of iterateRows(scope)) {
+    const meta = row.metadata;
+    const docId = meta?.docId;
+    if (!docId) continue;
+    const existing = byDoc.get(docId);
+    if (!existing) {
+      byDoc.set(docId, {
+        docId,
+        ...(meta.docTitle ? { title: meta.docTitle } : {}),
+        ...(meta.source ? { source: meta.source } : {}),
+        chunkCount: 1,
+        createdAt: meta.uploadedAt ?? '',
+      });
+      continue;
+    }
+    existing.chunkCount += 1;
+    // Keep the earliest uploadedAt as the document's createdAt.
+    if (meta.uploadedAt && (!existing.createdAt || meta.uploadedAt < existing.createdAt)) {
+      existing.createdAt = meta.uploadedAt;
+    }
+    // Backfill title/source if the first chunk happened to lack them.
+    if (!existing.title && meta.docTitle) existing.title = meta.docTitle;
+    if (!existing.source && meta.source) existing.source = meta.source;
+  }
+  return Array.from(byDoc.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
   );
-  return (out.Contents ?? [])
-    .map((o) => o.Key ?? '')
-    .filter(Boolean)
-    .map((k) => k.replace(`index/${scope}/`, '').replace(/\.jsonl$/, ''));
 }
 
 export async function* iterateRows(

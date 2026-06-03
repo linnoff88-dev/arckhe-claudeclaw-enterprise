@@ -233,13 +233,17 @@ export class IamStack extends Stack implements IamOutputs {
         // Dashboard agent file editor writes new CLAUDE.md revisions
         // back to the config bucket. Without PutObject the editor
         // returns 500 even though the DDB history row gets saved.
+        // DeleteObject lets DELETE /agents/:id remove the agent's
+        // CLAUDE.md (agents/{agentId}/...) instead of AccessDenied.
+        // Scoped to the agents/ prefix only.
         actions: [
           's3:GetObject',
           's3:GetObjectVersion',
           's3:PutObject',
           's3:PutObjectAcl',
+          's3:DeleteObject',
         ],
-        resources: [`${props.storage.configBucket.bucketArn}/*`],
+        resources: [`${props.storage.configBucket.bucketArn}/agents/*`],
       }),
     );
     this.taskRole.addToPolicy(

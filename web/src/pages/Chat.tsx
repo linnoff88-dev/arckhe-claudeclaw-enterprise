@@ -1,23 +1,46 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { useRoute } from 'wouter-preact';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import { api, getToken } from '../lib/api';
 import { Button } from '../components/Button';
 import { Select } from '../components/Select';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyChat } from '../components/Icons';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 interface Agent { id: string; displayName: string; status: string }
 interface Message { role: 'user' | 'assistant'; text: string; ts: number }
+
+// Each conversation gets its own chatId. Reusing a single id across agent
+// switches let one agent's accumulated context leak into the next turn, which
+// tripped Bedrock guardrails on later turns (the multi-turn false-positive).
+// A fresh id per agent (and per explicit "new chat") keeps server-side history
+// scoped to the conversation actually on screen.
+function freshChatId(): string {
+  return `dashboard:${Date.now()}`;
+}
+
+// Render assistant markdown to sanitized HTML. marked emits <strong>, <em>,
+// <pre><code> (monospaced via prose styling below); DOMPurify strips anything
+// unsafe so dangerouslySetInnerHTML can't inject script. Synchronous parse
+// (async:false) keeps the return type a plain string.
+function renderMarkdown(text: string): string {
+  const html = marked.parse(text, { async: false, gfm: true, breaks: true });
+  return DOMPurify.sanitize(html);
+}
 
 export function Chat() {
   const [, params] = useRoute('/chat/:agentId');
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState(params?.agentId ?? '');
-  const [chatId] = useState(`dashboard:${Date.now()}`);
+  const [chatId, setChatId] = useState(freshChatId);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState('');
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -30,6 +53,21 @@ export function Chat() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamText]);
+
+  // Start a brand-new conversation: fresh server-side chatId + cleared UI.
+  function startNewChat() {
+    setChatId(freshChatId());
+    setMessages([]);
+    setStreamText('');
+  }
+
+  // Switching the selected agent must NOT carry the previous agent's chatId.
+  // Mint a new one so the next turn starts clean (see freshChatId rationale).
+  function selectAgent(id: string) {
+    if (id === agentId) return;
+    setAgentId(id);
+    startNewChat();
+  }
 
   async function send() {
     const text = input.trim();
@@ -52,7 +90,28 @@ export function Chat() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let fullText = '';
+      let isReply = false;
+      let curEvent = 'chunk'; // SSE without an event: line defaults to "message"; we treat bare data as a chunk
+      let curData = '';
       let buffer = '';
+
+      // Flush one fully-received SSE event (event + its accumulated data lines).
+      const flushEvent = () => {
+        if (curData === '') return;
+        if (curEvent === 'reply') {
+          // Slash-command reply: plain text, surfaced directly (not JSON).
+          fullText = curData;
+          isReply = true;
+          setStreamText(curData);
+        } else if (curEvent === 'final') {
+          fullText = curData; // JSON; parsed after the loop
+        } else if (curEvent === 'chunk') {
+          fullText = curData; // cumulative plain text for the live preview
+          setStreamText(curData);
+        }
+        // done / error / unknown events carry no assistant text we surface here.
+        curData = '';
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -62,25 +121,26 @@ export function Chat() {
         buffer = lines.pop() ?? '';
 
         for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            fullText = data;
-            setStreamText(data);
-          } else if (line.startsWith('event: final')) {
-            // next data line has the final JSON
-          } else if (line.startsWith('event: done')) {
-            break;
-          } else if (line.startsWith('event: error')) {
-            // next data line has error
+          if (line === '') {
+            // Blank line terminates an SSE event.
+            flushEvent();
+            curEvent = 'chunk';
+          } else if (line.startsWith('event: ')) {
+            curEvent = line.slice(7).trim();
+          } else if (line.startsWith('data: ')) {
+            // Multiline data arrives as repeated "data: " lines; rejoin them.
+            curData = curData === '' ? line.slice(6) : `${curData}\n${line.slice(6)}`;
           }
         }
       }
+      flushEvent();
 
-      if (fullText) {
+      if (fullText && !isReply) {
+        // chunk/final payloads carry the assistant turn as JSON {text,...}.
         try {
           const parsed = JSON.parse(fullText);
           fullText = parsed.text ?? fullText;
-        } catch { /* use raw text */ }
+        } catch { /* not JSON (e.g. a raw chunk); use raw text */ }
       }
       setMessages((prev) => [...prev, { role: 'assistant', text: fullText, ts: Date.now() / 1000 }]);
     } catch {
@@ -96,9 +156,23 @@ export function Chat() {
         <h1 class="text-display-sm text-primary font-bold">Chat</h1>
         <Select
           value={agentId}
-          onChange={(v) => { setAgentId(v); setMessages([]); }}
+          onChange={selectAgent}
           options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
         />
+        <div class="ml-auto flex items-center gap-2">
+          <span class="hidden sm:inline-flex items-center gap-1 text-caption text-muted font-mono">
+            {chatId}
+            <InfoTooltip term="dashboard:" />
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={streaming}
+            onClick={() => { if (messages.length > 0) setNewChatOpen(true); else startNewChat(); }}
+          >
+            New chat
+          </Button>
+        </div>
       </div>
 
       <div class="flex-1 overflow-y-auto bg-bg-sunken rounded-xl border border-border p-4 space-y-4">
@@ -115,14 +189,16 @@ export function Chat() {
               ${m.role === 'user'
                 ? 'bg-primary text-inverse rounded-br-sm'
                 : 'bg-surface border border-border text-primary rounded-bl-sm'}`}>
-              <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>
+              {m.role === 'assistant'
+                ? <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
             </div>
           </div>
         ))}
         {streaming && streamText && (
           <div class="flex justify-start">
             <div class="max-w-[75%] rounded-xl rounded-bl-sm px-4 py-3 bg-surface border border-border text-body-sm">
-              <pre class="whitespace-pre-wrap font-sans break-words text-primary">{streamText}</pre>
+              <div class="chat-md break-words text-primary" dangerouslySetInnerHTML={{ __html: renderMarkdown(streamText) }} />
               <span class="inline-block w-2 h-4 bg-primary/50 animate-pulse ml-0.5" />
             </div>
           </div>
@@ -159,6 +235,16 @@ export function Chat() {
           Send
         </Button>
       </form>
+
+      <ConfirmDialog
+        open={newChatOpen}
+        title="Start a new chat"
+        message="This clears the conversation on screen and starts a fresh chat session. The current messages won't be recoverable here."
+        confirmPhrase="NEW CHAT"
+        confirmLabel="Start new chat"
+        onConfirm={() => { startNewChat(); setNewChatOpen(false); }}
+        onCancel={() => setNewChatOpen(false)}
+      />
     </div>
   );
 }

@@ -72,3 +72,6 @@ ceo-review/
 e2e-jarvis/artifacts/
 test-results/
 pwtest-*/*.png
+
+# local audit artifacts (not for commit)
+_audit/

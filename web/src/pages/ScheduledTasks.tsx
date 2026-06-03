@@ -8,18 +8,41 @@ import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 
+// Mirrors the GET /scheduled `tasks[]` shape (ScheduledTask in
+// src/lib/state/scheduled-tasks-repo.ts): the row id is `id`, the body is
+// `promptText`, the cadence is `intervalSec` (seconds, omitted for one-shots),
+// and `nextRunAt` is a Unix epoch in SECONDS (not an ISO string).
 interface ScheduledTask {
-  taskId: string;
+  id: string;
   agentId: string;
-  prompt?: string;
-  schedule?: string;
-  nextRun?: string;
-  lastRun?: string;
+  promptText?: string;
+  intervalSec?: number;
+  nextRunAt?: number;
   status?: string;
   createdAt?: string;
 }
 
 interface AgentSummary { id: string; displayName: string }
+
+// Turn an intervalSec into a human-readable cadence. No interval (one-shot)
+// reads "One-time". Round intervals map to friendly words; everything else
+// falls back to the largest matching unit.
+function formatSchedule(intervalSec?: number): string {
+  if (!intervalSec || intervalSec <= 0) return 'One-time';
+  if (intervalSec % 86400 === 0) {
+    const days = intervalSec / 86400;
+    return days === 1 ? 'Daily' : `Every ${days} days`;
+  }
+  if (intervalSec % 3600 === 0) {
+    const hours = intervalSec / 3600;
+    return hours === 1 ? 'Hourly' : `Every ${hours} hours`;
+  }
+  if (intervalSec % 60 === 0) {
+    const mins = intervalSec / 60;
+    return mins === 1 ? 'Every minute' : `Every ${mins} minutes`;
+  }
+  return `Every ${intervalSec} seconds`;
+}
 
 export function ScheduledTasks() {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
@@ -36,7 +59,7 @@ export function ScheduledTasks() {
   function load() {
     setLoading(true);
     api.get<{ tasks: ScheduledTask[] }>(`/scheduled?agentId=${agentId}`)
-      .then((d) => setTasks(d.tasks))
+      .then((d) => setTasks(d.tasks ?? []))
       .catch(() => {})
       .finally(() => setLoading(false));
   }
@@ -47,7 +70,7 @@ export function ScheduledTasks() {
     if (!cancelTarget) return;
     setCancelling(true);
     try {
-      await api.del(`/scheduled/${cancelTarget.agentId}/${cancelTarget.taskId}`);
+      await api.del(`/scheduled/${cancelTarget.agentId}/${cancelTarget.id}`);
       toast('Task cancelled', 'success');
       load();
     } catch (err) {
@@ -86,19 +109,19 @@ export function ScheduledTasks() {
             {loading
               ? Array.from({ length: 3 }).map((_, i) => <SkeletonTableRow key={i} cols={5} />)
               : tasks.map((t) => (
-                  <tr key={t.taskId} class="hover:bg-surface-hover transition-colors">
+                  <tr key={t.id} class="hover:bg-surface-hover transition-colors">
                     <td class="px-4 py-3">
-                      <p class="text-body-sm font-medium text-primary">{t.taskId}</p>
-                      {t.prompt && <p class="text-caption text-muted truncate max-w-[200px]">{t.prompt}</p>}
+                      <p class="text-body-sm font-medium text-primary">{t.id}</p>
+                      {t.promptText && <p class="text-caption text-muted truncate max-w-[200px]">{t.promptText}</p>}
                     </td>
-                    <td class="px-4 py-3 text-body-sm text-secondary font-mono">{t.schedule ?? 'One-time'}</td>
+                    <td class="px-4 py-3 text-body-sm text-secondary font-mono">{formatSchedule(t.intervalSec)}</td>
                     <td class="px-4 py-3">
                       <Badge variant={t.status === 'active' ? 'success' : t.status === 'cancelled' ? 'danger' : 'default'}>
                         {t.status ?? 'unknown'}
                       </Badge>
                     </td>
                     <td class="px-4 py-3 text-body-sm text-secondary">
-                      {t.nextRun ? new Date(t.nextRun).toLocaleString() : t.status === 'done' ? 'Completed' : t.status === 'cancelled' ? 'Cancelled' : '--'}
+                      {t.nextRunAt ? new Date(t.nextRunAt * 1000).toLocaleString() : t.status === 'done' ? 'Completed' : t.status === 'cancelled' ? 'Cancelled' : '--'}
                     </td>
                     <td class="px-4 py-3">
                       {t.status !== 'cancelled' && t.status !== 'done' && (
@@ -121,7 +144,7 @@ export function ScheduledTasks() {
         onClose={() => setCancelTarget(null)}
         onConfirm={handleCancel}
         title="Cancel Scheduled Task"
-        message={`Cancel task "${cancelTarget?.taskId}"? This cannot be undone.`}
+        message={`Cancel task "${cancelTarget?.id}"? This cannot be undone.`}
         confirmLabel="Cancel Task"
         danger
         loading={cancelling}

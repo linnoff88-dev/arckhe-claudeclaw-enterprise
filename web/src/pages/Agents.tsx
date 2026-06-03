@@ -172,6 +172,7 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
       if (agent.status === 'active') await api.post(`/agents/${agent.id}/deactivate`);
       else await api.post(`/agents/${agent.id}/activate`);
       onRefresh();
+      toast(`Agent ${agent.status === 'active' ? 'deactivated' : 'activated'}`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed', 'error');
     }

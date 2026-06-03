@@ -85,7 +85,10 @@ export function buildApp(env: Env): Hono {
   // text-turn routes match first. The live WS relay (attachJarvisWebSocket) is
   // wired in src/index.ts in Phase 1; Phase 0 is the text/SSE path only.
   app.route('/api/jarvis', buildJarvisRouter());
-  app.route('/warroom', buildWarroomRouter());
+  // War room mounted at /api/warroom so the SPA's /api/warroom/* calls reach
+  // the router. Mounted before the /api catch-all so the specific war-room
+  // paths match first.
+  app.route('/api/warroom', buildWarroomRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
   // D5: public status page. Mounted before /health so the route order

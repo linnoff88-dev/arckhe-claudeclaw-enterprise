@@ -42,6 +42,12 @@ export async function authenticateDashboardToken(
         } catch {
           // table absent / IAM not ready — fall through to allow
         }
+        // Keep the root token's lastUsedAt fresh so /whoami reflects real
+        // activity instead of freezing at createdAt. Best-effort: the row may
+        // not exist yet (seedRootToken is in-flight) and the table may be
+        // absent during bootstrap, so swallow failures the same way the
+        // per-operator path (below) does.
+        touchLastUsed(hash).catch(() => {});
         return {
           tokenHash: hash,
           label: 'Root token',

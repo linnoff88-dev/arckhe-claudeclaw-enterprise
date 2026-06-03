@@ -13,6 +13,27 @@ interface Room {
   createdAt?: string;
 }
 
+// Wire shape of GET /warroom -> { meetings }. Mirrors Meeting in
+// src/lib/warroom/meetings-repo.ts: the id is `meetingId`, the topic is
+// `title`, participants are the agents, and status is 'active' | 'ended'.
+interface Meeting {
+  meetingId: string;
+  title?: string;
+  participants?: string[];
+  status?: 'active' | 'ended';
+  createdAt?: string;
+}
+
+function meetingToRoom(m: Meeting): Room {
+  return {
+    id: m.meetingId,
+    topic: m.title,
+    agents: m.participants ?? [],
+    status: m.status === 'ended' ? 'ended' : 'live',
+    createdAt: m.createdAt,
+  };
+}
+
 interface WRMessage {
   id: string;
   from: string;
@@ -49,25 +70,49 @@ export function WarRoom() {
   async function loadRooms() {
     try {
       const token = getToken();
-      const res = await fetch('/api/warroom/rooms', {
+      // Router is mounted at /api/warroom; GET / lists meetings.
+      const res = await fetch('/api/warroom', {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         const data = await res.json();
-        setRooms(data.rooms ?? []);
+        const meetings: Meeting[] = data.meetings ?? [];
+        setRooms(meetings.map(meetingToRoom));
       }
-    } catch { /* war room might not have rooms endpoint yet */ }
+    } catch { /* war room might not have meetings endpoint yet */ }
   }
 
   function connectSSE(roomId: string) {
     eventSourceRef.current?.close();
+    setMessages([]);
     const token = getToken();
-    const es = new EventSource(`/warroom/stream?room=${roomId}&token=${token}`);
+    // Stream lives at /api/warroom/:id/stream and accepts the token as a query
+    // param (EventSource cannot set an Authorization header).
+    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
     es.onmessage = (e) => {
       try {
-        const msg = JSON.parse(e.data);
-        setMessages((prev) => [...prev, msg]);
-      } catch { /* skip */ }
+        const event = JSON.parse(e.data);
+        // The server emits typed channel events; only render conversation
+        // turns. Ignore keepalive pings and lifecycle events.
+        if (event.type === 'turn_start') {
+          const speaker = String(event.speaker ?? 'agent');
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: String(event.turnId ?? event.ts ?? Date.now()),
+              from: speaker,
+              type: speaker === 'dashboard' ? 'user' : 'agent',
+              text: String(event.content ?? ''),
+              ts: Number(event.ts ?? Date.now()),
+            },
+          ]);
+        } else if (event.type === 'meeting_ended') {
+          setMessages((prev) => [
+            ...prev,
+            { id: `ended-${Date.now()}`, from: 'system', type: 'system', text: 'Meeting ended.', ts: Date.now() },
+          ]);
+        }
+      } catch { /* skip malformed event */ }
     };
     es.onerror = () => { setConnected(false); };
     es.onopen = () => { setConnected(true); };
@@ -79,15 +124,17 @@ export function WarRoom() {
     setCreating(true);
     try {
       const token = getToken();
-      const res = await fetch('/api/warroom/create', {
+      // POST / creates a meeting; body is { title, participants }. The created
+      // Meeting (with meetingId) is returned directly.
+      const res = await fetch('/api/warroom', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, agents: selectedAgents }),
+        body: JSON.stringify({ title: topic, participants: selectedAgents }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const meeting: Meeting = await res.json();
         await loadRooms();
-        if (data.roomId) connectSSE(data.roomId);
+        if (meeting.meetingId) connectSSE(meeting.meetingId);
       }
     } catch { /* ignore */ }
     setCreating(false);
@@ -96,10 +143,12 @@ export function WarRoom() {
   async function sendMessage() {
     if (!input.trim() || !selectedRoom) return;
     const token = getToken();
-    await fetch('/api/warroom/send', {
+    // Turns are posted to /api/warroom/:id/turn with { speaker, content }. The
+    // server echoes the turn back over the SSE stream, so we don't append here.
+    await fetch(`/api/warroom/${selectedRoom}/turn`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: selectedRoom, text: input.trim() }),
+      body: JSON.stringify({ speaker: 'dashboard', content: input.trim() }),
     }).catch(() => {});
     setInput('');
   }

@@ -60,10 +60,13 @@ import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
 import { getDailyCostUsd, getUsageByDay } from '../../lib/usage/token-tracker.js';
 import {
+  createMission,
   listMissionsForAgent,
   updateMissionStatus,
+  reassignMission,
   type MissionStatus,
 } from '../../lib/state/mission-tasks-repo.js';
+import { autoAssign } from '../../lib/tools/mission-tools.js';
 import { addonConfigured, listAddons } from '../../lib/addons/registry.js';
 import { exportChatData, purgeChatData } from '../../lib/tools/privacy-tools.js';
 import {
@@ -502,10 +505,41 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
 
   router.patch('/agents/:id', async (c) => {
     const agentId = c.req.param('id');
-    const body = await c.req.json<{ displayName?: string; description?: string; model?: string }>().catch(() => null);
+    const body = await c.req
+      .json<{
+        displayName?: string;
+        description?: string;
+        model?: string;
+        knowledgeScope?: string;
+      }>()
+      .catch(() => null);
     if (!body) return c.json({ error: 'invalid body' }, 400);
+    // c.req.json<T>() is a cast, not a validator: build the update from an
+    // explicit allowlist so arbitrary client-supplied keys can't land on the
+    // agent metadata row unchecked.
+    const updates: Partial<{
+      displayName: string;
+      description: string;
+      model: string;
+      knowledgeScope: string;
+    }> = {};
+    if (typeof body.displayName === 'string') updates.displayName = body.displayName;
+    if (typeof body.description === 'string') updates.description = body.description;
+    if (typeof body.model === 'string') updates.model = body.model;
+    if (typeof body.knowledgeScope === 'string') updates.knowledgeScope = body.knowledgeScope;
+    if (Object.keys(updates).length === 0) {
+      return c.json({ error: 'no_updatable_fields' }, 400);
+    }
     const { updateAgent } = await import('../../lib/state/agents-repo.js');
-    await updateAgent(agentId, { ...body, updatedAt: new Date().toISOString() });
+    await updateAgent(agentId, { ...updates, updatedAt: new Date().toISOString() });
+    // knowledgeScope is read by the vector-search tool from agent.yaml in S3
+    // (agent-loader -> fetchKnowledgeScope), not from the DDB row. Persist it
+    // there too so the saved scope actually changes vector search, then drop
+    // the loader cache so the next turn re-reads it.
+    if (typeof updates.knowledgeScope === 'string') {
+      await persistKnowledgeScopeToS3(agentId, updates.knowledgeScope);
+      invalidateAgentCache(agentId);
+    }
     return c.json({ ok: true });
   });
 
@@ -859,6 +893,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ category, values });
   });
 
+  // Single-key read. Reads stay viewer/operator (default GET role); the
+  // matching POST below is admin-gated in requiredRole.
+  router.get('/config/:category/:key', async (c) => {
+    const category = c.req.param('category');
+    const key = c.req.param('key');
+    const value = await getConfig(category, key);
+    return c.json({ category, key, value });
+  });
+
   router.post('/config/:category/:key', async (c) => {
     const category = c.req.param('category');
     const key = c.req.param('key');
@@ -1027,6 +1070,65 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ owner, count: rows.length, missions: rows });
   });
 
+  // Create a mission. Body: { prompt, agentId?, title? }. When agentId is
+  // omitted we reuse the same Haiku auto-assign the create_mission tool uses,
+  // falling back to 'main' if no agents can be picked. Returns the created
+  // mission (with assignmentReason + dueAt when present). The Missions UI and
+  // the mission CLI both call this route.
+  router.post('/missions', async (c) => {
+    const body = await c.req
+      .json<{ prompt?: string; agentId?: string; title?: string }>()
+      .catch(() => null);
+    const prompt = body?.prompt?.trim();
+    if (!prompt) {
+      return c.json({ error: 'missing_prompt' }, 400);
+    }
+    // Title defaults to the first line of the prompt, capped so the headline
+    // stays short.
+    const title =
+      body?.title?.trim() ||
+      prompt.split('\n')[0].trim().slice(0, 80) ||
+      'Untitled mission';
+
+    let owner: string;
+    let assignmentReason: string;
+    const explicit = body?.agentId?.trim();
+    if (explicit) {
+      const known = listKnownAgents();
+      if (!known.includes(explicit)) {
+        return c.json(
+          { error: 'unknown_agent', agentId: explicit, valid: known },
+          400,
+        );
+      }
+      owner = explicit;
+      assignmentReason = 'explicit assignment';
+    } else {
+      try {
+        const assign = await autoAssign(title, prompt);
+        owner = assign.owner;
+        assignmentReason = assign.reason;
+      } catch (err) {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err) },
+          'mission auto-assign failed; defaulting to main',
+        );
+        owner = 'main';
+        assignmentReason = 'auto-assign failed; defaulted to main';
+      }
+    }
+
+    const mission = await createMission({
+      ownerAgent: owner,
+      createdByAgent: 'dashboard',
+      createdByChat: dashboardIdentity(c),
+      title,
+      body: prompt,
+      assignmentReason,
+    });
+    return c.json({ mission }, 201);
+  });
+
   router.post('/missions/:owner/:id/status', async (c) => {
     const owner = c.req.param('owner');
     const id = c.req.param('id');
@@ -1038,6 +1140,33 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const ok = await updateMissionStatus(owner, id, body.status);
     return c.json({ ok, owner, id, status: body.status });
+  });
+
+  // Reassign a mission to a different owner agent. Owner is part of the
+  // mission PK, so the repo moves the row across partitions. Body:
+  // { ownerAgent }. The Missions detail modal's Reassign action calls this.
+  router.post('/missions/:owner/:id/reassign', async (c) => {
+    const owner = c.req.param('owner');
+    const id = c.req.param('id');
+    const body = await c.req
+      .json<{ ownerAgent?: string }>()
+      .catch(() => null);
+    const newOwner = body?.ownerAgent?.trim();
+    if (!newOwner) {
+      return c.json({ error: 'missing_ownerAgent' }, 400);
+    }
+    const known = listKnownAgents();
+    if (!known.includes(newOwner)) {
+      return c.json(
+        { error: 'unknown_agent', agentId: newOwner, valid: known },
+        400,
+      );
+    }
+    const mission = await reassignMission(owner, id, newOwner);
+    if (!mission) {
+      return c.json({ error: 'not_found', owner, id }, 404);
+    }
+    return c.json({ ok: true, mission });
   });
 
   router.get('/hive', async (c) => {
@@ -1336,6 +1465,67 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   return router;
+}
+
+/**
+ * Upsert the `knowledgeScope:` line in an agent's agent.yaml in S3. The
+ * vector-search tool resolves an agent's scope by reading this file (via
+ * agent-loader's fetchKnowledgeScope), so persisting only to the DDB row would
+ * leave vector search unchanged. Reads the current yaml (flat `key: value`
+ * lines), replaces the knowledgeScope line if present or appends it, and writes
+ * it back. No-op when CONFIG_BUCKET is unset (local/dev).
+ */
+async function persistKnowledgeScopeToS3(
+  agentId: string,
+  scope: string,
+): Promise<void> {
+  const configBucket = process.env.CONFIG_BUCKET;
+  if (!configBucket) return;
+  const { S3Client, GetObjectCommand, PutObjectCommand, NoSuchKey } = await import(
+    '@aws-sdk/client-s3'
+  );
+  const s3 = new S3Client({ region: process.env.AWS_REGION ?? 'us-east-1' });
+  const key = `agents/${agentId}/agent.yaml`;
+
+  let existing = '';
+  try {
+    const obj = await s3.send(
+      new GetObjectCommand({ Bucket: configBucket, Key: key }),
+    );
+    existing = (await obj.Body?.transformToString()) ?? '';
+  } catch (err) {
+    const name = (err as { name?: string }).name ?? '';
+    if (!(err instanceof NoSuchKey) && name !== 'NoSuchKey' && name !== 'NotFound') {
+      throw err;
+    }
+    // Missing yaml is expected for CLAUDE.md-only agents; start from blank.
+  }
+
+  const line = `knowledgeScope: ${scope}`;
+  const lines = existing ? existing.split('\n') : [];
+  let replaced = false;
+  const next = lines.map((l) => {
+    const sep = l.indexOf(':');
+    if (sep > 0 && l.slice(0, sep).trim() === 'knowledgeScope') {
+      replaced = true;
+      return line;
+    }
+    return l;
+  });
+  if (!replaced) {
+    // Drop a trailing blank line if present, then append.
+    while (next.length > 0 && next[next.length - 1].trim() === '') next.pop();
+    next.push(line);
+  }
+
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: configBucket,
+      Key: key,
+      Body: next.join('\n') + '\n',
+      ContentType: 'text/yaml; charset=utf-8',
+    }),
+  );
 }
 
 export interface DDBRow {
