@@ -1,7 +1,13 @@
 import { useState, useEffect } from 'preact/hooks';
 import { Route, Switch, Router } from 'wouter-preact';
-import { getToken, setToken, isRemembered } from './lib/api';
-import { currentRole, ROLE_RANK, loadRole, type Role } from './lib/auth';
+import { getToken, setToken } from './lib/api';
+import {
+  currentRole,
+  ROLE_RANK,
+  loadRole,
+  hasCapability,
+  type Role,
+} from './lib/auth';
 import './lib/theme';
 import { Sidebar, sidebarCollapsed } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -33,8 +39,11 @@ import { HiveMind } from './pages/HiveMind';
 import { ScheduledTasks } from './pages/ScheduledTasks';
 import { WarRoom } from './pages/WarRoom';
 import { Settings } from './pages/Settings';
+import Members from './pages/Members';
 import { Jarvis } from './routes/Jarvis';
 import { Login } from './pages/Login';
+import { AcceptInvite } from './pages/AcceptInvite';
+import { VerifyLogin } from './pages/VerifyLogin';
 import { NotFound } from './pages/NotFound';
 
 function AuthGate({ children }: { children: preact.ComponentChildren }) {
@@ -52,6 +61,13 @@ function AuthGate({ children }: { children: preact.ComponentChildren }) {
   return <>{children}</>;
 }
 
+/**
+ * Legacy role gate (preserved). Tokens minted before Wave 4a carry only a
+ * role; this keeps the original viewer/operator/admin rank check working so we
+ * never regress the existing gating. New, finer-grained surfaces gate on a
+ * capability via RequireCapability instead. The backend re-authorizes every
+ * route regardless — this only decides what the UI renders.
+ */
 function RequireRole({ need, children }: { need: Role; children: preact.ComponentChildren }) {
   const role = currentRole.value;
   if (role === null) {
@@ -62,6 +78,38 @@ function RequireRole({ need, children }: { need: Role; children: preact.Componen
       <EmptyState
         title={`${need.charAt(0).toUpperCase() + need.slice(1)} access required`}
         description={`This page needs the ${need} role. Your token is scoped to ${role}. Ask an administrator to issue a token with the right role.`}
+      />
+    );
+  }
+  return <>{children}</>;
+}
+
+/**
+ * Capability gate for the Wave 4a/4b permission profiles. Mirrors RequireRole
+ * but funnels through hasCapability() (the same gate the backend uses) instead
+ * of the legacy role rank. currentRole resolves to null only before whoami has
+ * been attempted; while it is null we show the neutral "checking" state (the
+ * capability set hydrates from cache alongside the role, so this matches the
+ * RequireRole timing) rather than flashing a denial. The backend is the real
+ * authority; this only hides a surface the principal can't use.
+ */
+function RequireCapability({
+  need,
+  label,
+  children,
+}: {
+  need: string;
+  label: string;
+  children: preact.ComponentChildren;
+}) {
+  if (currentRole.value === null) {
+    return <div class="text-body-sm text-muted py-16 text-center">Checking permissions...</div>;
+  }
+  if (!hasCapability(need)) {
+    return (
+      <EmptyState
+        title={`${label} access required`}
+        description={`This page needs the "${need}" permission. Your account does not hold it. Ask an administrator to update your profile.`}
       />
     );
   }
@@ -107,6 +155,12 @@ function AppShell() {
             <Route path="/hive" component={HiveMind} />
             <Route path="/scheduled" component={ScheduledTasks} />
             <Route path="/warroom" component={WarRoom} />
+            {/* Member management is admin-tier: gate on the members:write capability. */}
+            <Route path="/members">
+              <RequireCapability need="members:write" label="Member management">
+                <Members />
+              </RequireCapability>
+            </Route>
             <Route path="/settings" component={Settings} />
             {/* Jarvis gates itself via the fail-closed manifest; no RequireRole. */}
             <Route path="/jarvis" component={Jarvis} />
@@ -125,9 +179,30 @@ function AppShell() {
 export function App() {
   return (
     <Router base="/dashboard">
-      <AuthGate>
-        <AppShell />
-      </AuthGate>
+      {/*
+        Pre-auth routes. /accept and /verify are reached from a magic-link
+        email BEFORE the user has a session, so they MUST render outside the
+        AuthGate. Each stores the returned session token via the shared onLogin
+        flow (setToken) and then redirects into the authenticated shell. Every
+        other path falls through to AuthGate → AppShell.
+      */}
+      <Switch>
+        <Route path="/accept">
+          <AcceptInvite
+            onLogin={(t: string, remember: boolean) => setToken(t, remember)}
+          />
+        </Route>
+        <Route path="/verify">
+          <VerifyLogin
+            onLogin={(t: string, remember: boolean) => setToken(t, remember)}
+          />
+        </Route>
+        <Route>
+          <AuthGate>
+            <AppShell />
+          </AuthGate>
+        </Route>
+      </Switch>
     </Router>
   );
 }

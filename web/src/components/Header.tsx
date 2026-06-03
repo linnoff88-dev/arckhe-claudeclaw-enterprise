@@ -1,6 +1,6 @@
 import { useLocation } from 'wouter-preact';
 import { clearToken } from '../lib/api';
-import { themePreference, setTheme, resolvedTheme } from '../lib/theme';
+import { themePreference, setTheme, resolvedTheme, brand, DEFAULT_COMPANY_NAME } from '../lib/theme';
 import { toggleMobileMenu } from './Sidebar';
 import { NotificationBell } from './NotificationBell';
 
@@ -38,6 +38,10 @@ export function Header() {
   const [location] = useLocation();
   const crumbs = getBreadcrumbs(location);
   const dark = resolvedTheme.value === 'dark';
+  // White-label brand. Falls back to the default company name when unset; the
+  // logo only renders when an explicit logo_url is configured.
+  const companyName = brand.value.companyName?.trim() || DEFAULT_COMPANY_NAME;
+  const logoUrl = brand.value.logoUrl?.trim() || null;
 
   function cycleTheme() {
     const order = ['light', 'dark', 'system'] as const;
@@ -58,6 +62,18 @@ export function Header() {
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
         </svg>
       </button>
+
+      <div class="flex items-center gap-2 shrink-0" aria-label="Workspace brand">
+        {logoUrl && (
+          <img
+            src={logoUrl}
+            alt={`${companyName} logo`}
+            class="h-6 w-auto max-w-[120px] object-contain rounded-sm"
+          />
+        )}
+        <span class="text-body-sm font-semibold text-primary truncate max-w-[160px]">{companyName}</span>
+        <span class="hidden sm:block w-px h-5 bg-border" aria-hidden="true" />
+      </div>
 
       <nav class="flex items-center gap-1.5 text-caption text-muted overflow-hidden" aria-label="Breadcrumb">
         {crumbs.map((c, i) => (

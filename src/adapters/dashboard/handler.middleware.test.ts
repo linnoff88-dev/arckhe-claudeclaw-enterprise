@@ -11,10 +11,18 @@ function principalFor(raw: string): TokenPrincipal | null {
   return { tokenHash: `hash-${role}`, label: role, hashPrefix16: role, role };
 }
 
-vi.mock('../../lib/auth/dashboard-auth.js', () => ({
-  extractBearerToken: (authHeader?: string) => (authHeader ?? '').replace(/^Bearer\s+/i, ''),
-  authenticateDashboardToken: (raw: string) => Promise.resolve(principalFor(raw)),
-}));
+vi.mock('../../lib/auth/dashboard-auth.js', async (importActual) => {
+  // Keep the real capability resolution (capabilitiesForPrincipal et al.) — the
+  // Wave 4b /whoami handler calls it through the dashboard-auth import, so the
+  // mock MUST expose it or whoami throws and 500s. Only the token-extraction /
+  // authentication entrypoints are stubbed so we can drive auth by role string.
+  const actual = await importActual<typeof import('../../lib/auth/dashboard-auth.js')>();
+  return {
+    ...actual,
+    extractBearerToken: (authHeader?: string) => (authHeader ?? '').replace(/^Bearer\s+/i, ''),
+    authenticateDashboardToken: (raw: string) => Promise.resolve(principalFor(raw)),
+  };
+});
 
 vi.mock('../../lib/state/kill-switches-repo.js', async (importActual) => {
   const actual = await importActual<typeof import('../../lib/state/kill-switches-repo.js')>();

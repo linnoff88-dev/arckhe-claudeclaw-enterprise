@@ -125,19 +125,40 @@ describe('route-drift guard', () => {
     const app = readFileSync(appPath, 'utf8');
     const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    // Static routes in App.tsx (exclude the `:param` detail routes and the
-    // path-less NotFound catch-all).
+    // The pre-auth routes (/accept, /verify) render OUTSIDE the AuthGate in the
+    // top-level Switch — they are reached from a magic-link email before a
+    // session exists. They are intentionally NOT part of the authenticated,
+    // Jarvis-navigable surface, so they are excluded from the drift check.
+    const PRE_AUTH_ROUTES = new Set(['/accept', '/verify']);
+
+    // Static routes in App.tsx (exclude the `:param` detail routes, the
+    // path-less NotFound catch-all, and the pre-auth routes above).
     const appPaths = [...app.matchAll(/<Route\s+path="([^"]+)"/g)]
       .map((m) => m[1])
-      .filter((p) => !p.includes(':'));
+      .filter((p) => !p.includes(':') && !PRE_AUTH_ROUTES.has(p));
 
     expect(new Set(ROUTE_TABLE.map((r) => r.route))).toEqual(new Set(appPaths));
 
-    // minRole drift: App.tsx encodes it via a <RequireRole need="…"> wrapper.
+    // minRole drift: App.tsx encodes the gate either as a <RequireRole need="…">
+    // wrapper (legacy role rank) or, for finer-grained surfaces, a
+    // <RequireCapability need="…"> wrapper. Map the capability to the templated
+    // profile tier that holds it so the table's minRole stays honest:
+    // members:write lives only in admin/owner, so /members is admin-tier.
+    const CAPABILITY_MIN_ROLE: Record<string, JarvisRole> = {
+      'members:write': 'admin',
+    };
     for (const r of ROUTE_TABLE) {
-      const wrapped = new RegExp(`path="${escape(r.route)}"><RequireRole need="(\\w+)"`);
-      const m = app.match(wrapped);
-      const appRole = m ? m[1] : 'viewer';
+      const roleWrap = app.match(
+        new RegExp(`path="${escape(r.route)}"><RequireRole need="(\\w+)"`),
+      );
+      const capWrap = app.match(
+        new RegExp(`path="${escape(r.route)}">\\s*<RequireCapability need="([\\w:]+)"`),
+      );
+      const appRole = roleWrap
+        ? roleWrap[1]
+        : capWrap
+          ? CAPABILITY_MIN_ROLE[capWrap[1]] ?? 'viewer'
+          : 'viewer';
       expect(appRole, `minRole drift on ${r.route}`).toBe(r.minRole);
     }
   });

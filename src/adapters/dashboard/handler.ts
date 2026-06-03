@@ -712,13 +712,56 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     await next();
   });
 
-  router.get('/whoami', (c) => {
+  // Wave 4b: whoami carries the caller's identity AND their resolved RBAC set so
+  // the SPA can gate the sidebar / route guards on capabilities (web auth.ts
+  // hasCapability) instead of the coarse legacy role. role + label stay for
+  // backward compat with pre-4b clients. The principal is always present here —
+  // the router-wide middleware (router.use('*')) rejects unauthenticated
+  // requests with 401 before any route runs — but we still null-guard so a
+  // future direct caller can't NPE.
+  router.get('/whoami', async (c) => {
     const p = getPrincipal(c);
+    if (!p) {
+      // Defensive: the middleware should have 401'd already. Return the
+      // backward-compatible empty shape rather than throwing.
+      return c.json({
+        role: 'viewer' as TokenRole,
+        label: null,
+        email: null,
+        profileId: null,
+        capabilities: [] as string[],
+        hashPrefix: null,
+        expiresAt: null,
+      });
+    }
+    // Resolve the effective capability set + profileId through the ONE reviewed
+    // helper (capabilitiesForPrincipal → dashboard-auth.capabilitiesForPrincipal),
+    // the same path the per-route hasCapability gate uses, so whoami can never
+    // report a set that disagrees with enforcement.
+    const { profileId, caps } = await capabilitiesForPrincipal(p);
+    // Email lives on the user row, not the token principal. Resolve it from the
+    // bound userId (present on Wave-4a member sessions; absent on the env root /
+    // legacy operator tokens → email stays null). Fail soft: a lookup error
+    // never blocks whoami, it just omits the email.
+    let email: string | null = null;
+    if (p.userId) {
+      const user = await getUser(p.userId).catch((err) => {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err) },
+          'whoami user lookup failed — omitting email',
+        );
+        return null;
+      });
+      email = user?.email ?? null;
+    }
     return c.json({
-      role: p?.role ?? 'viewer',
-      label: p?.label ?? null,
-      hashPrefix: p?.hashPrefix16 ?? null,
-      expiresAt: p?.expiresAt ?? null,
+      role: p.role,
+      label: p.label ?? null,
+      email,
+      profileId,
+      capabilities: Array.from(caps).sort(),
+      hashPrefix: p.hashPrefix16 ?? null,
+      expiresAt: p.expiresAt ?? null,
     });
   });
 

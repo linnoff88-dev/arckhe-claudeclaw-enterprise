@@ -6,7 +6,15 @@ import { Skeleton } from '../components/Skeleton';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
 import { toast } from '../components/Toast';
-import { setTheme, themePreference } from '../lib/theme';
+import {
+  setTheme,
+  themePreference,
+  setBrand,
+  refreshBrand,
+  DEFAULT_PRIMARY,
+  DEFAULT_ACCENT,
+  DEFAULT_COMPANY_NAME,
+} from '../lib/theme';
 
 type Role = 'viewer' | 'operator' | 'admin';
 
@@ -71,8 +79,18 @@ export function Settings() {
   const [savingCap, setSavingCap] = useState(false);
   const [idleInput, setIdleInput] = useState('');
   const [savingIdle, setSavingIdle] = useState(false);
+  const [brandName, setBrandName] = useState('');
+  const [brandLogo, setBrandLogo] = useState('');
+  const [brandPrimary, setBrandPrimary] = useState('');
+  const [brandAccent, setBrandAccent] = useState('');
+  const [savingBrand, setSavingBrand] = useState(false);
 
   const isAdmin = myRole === 'admin';
+
+  // A blank field means "use the default". Color inputs render a value, so we
+  // show the default hex when nothing is configured but treat that as unset.
+  const primaryValue = brandPrimary || DEFAULT_PRIMARY;
+  const accentValue = brandAccent || DEFAULT_ACCENT;
 
   function load() {
     // Each call is independent so an admin-only 403 on /tokens (for a
@@ -84,7 +102,10 @@ export function Settings() {
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
       api.costCap.get(),
       api.config.get('session', 'idle_minutes'),
-    ]).then(([t, c, who, tk, cap, idle]) => {
+      // refreshBrand syncs the live theme + localStorage cache and returns the
+      // resolved brand, which we mirror into the form fields below.
+      refreshBrand(),
+    ]).then(([t, c, who, tk, cap, idle, br]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -95,6 +116,12 @@ export function Settings() {
       }
       if (idle.status === 'fulfilled' && idle.value.value != null) {
         setIdleInput(idle.value.value);
+      }
+      if (br.status === 'fulfilled') {
+        setBrandName(br.value.companyName ?? '');
+        setBrandLogo(br.value.logoUrl ?? '');
+        setBrandPrimary(br.value.primaryColor ?? '');
+        setBrandAccent(br.value.accentColor ?? '');
       }
     }).finally(() => setLoading(false));
   }
@@ -131,6 +158,56 @@ export function Settings() {
       toast(err instanceof Error ? err.message : 'Failed', 'error');
     }
     setSavingIdle(false);
+  }
+
+  async function saveBranding() {
+    const name = brandName.trim();
+    const logo = brandLogo.trim();
+    const primary = brandPrimary.trim();
+    const accent = brandAccent.trim();
+
+    const hexRe = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+    if (primary && !hexRe.test(primary)) {
+      toast('Primary color must be a hex value like #6366f1', 'error');
+      return;
+    }
+    if (accent && !hexRe.test(accent)) {
+      toast('Accent color must be a hex value like #06b6d4', 'error');
+      return;
+    }
+    if (logo && !/^https?:\/\//i.test(logo)) {
+      toast('Logo URL must start with http:// or https://', 'error');
+      return;
+    }
+
+    setSavingBrand(true);
+    try {
+      // Persist every key (empty string clears it server-side back to default).
+      await Promise.all([
+        api.config.set('branding', 'company_name', name),
+        api.config.set('branding', 'logo_url', logo),
+        api.config.set('branding', 'primary_color', primary),
+        api.config.set('branding', 'accent_color', accent),
+      ]);
+      // Apply live so the header + theme update without a reload.
+      setBrand({
+        companyName: name || null,
+        logoUrl: logo || null,
+        primaryColor: primary || null,
+        accentColor: accent || null,
+      });
+      toast('Branding updated', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed', 'error');
+    }
+    setSavingBrand(false);
+  }
+
+  function resetBranding() {
+    setBrandName('');
+    setBrandLogo('');
+    setBrandPrimary('');
+    setBrandAccent('');
   }
 
   useEffect(() => { load(); }, []);
@@ -346,6 +423,82 @@ export function Settings() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div class="bg-surface border border-border rounded-xl p-6">
+            <h2 class="text-heading-sm font-semibold mb-1">Branding</h2>
+            <p class="text-body-sm text-secondary mb-4">
+              White-label the dashboard. Company name and logo show in the header; the colors drive the theme. Leave a field blank to use the default.
+            </p>
+            {!isAdmin ? (
+              <p class="text-body-sm text-muted">
+                Branding requires an admin token. Your current access is <span class="font-medium text-secondary">{myRole}</span>.
+              </p>
+            ) : (
+              <div class="space-y-4">
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Company name</label>
+                  <input
+                    value={brandName}
+                    onInput={(e) => setBrandName((e.target as HTMLInputElement).value)}
+                    placeholder={DEFAULT_COMPANY_NAME}
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Logo URL</label>
+                  <input
+                    value={brandLogo}
+                    onInput={(e) => setBrandLogo((e.target as HTMLInputElement).value)}
+                    placeholder="https://example.com/logo.svg"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                  <div>
+                    <label class="block text-caption text-secondary font-medium mb-1">Primary color</label>
+                    <div class="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={primaryValue}
+                        onInput={(e) => setBrandPrimary((e.target as HTMLInputElement).value)}
+                        aria-label="Primary color"
+                        class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
+                      />
+                      <input
+                        value={brandPrimary}
+                        onInput={(e) => setBrandPrimary((e.target as HTMLInputElement).value)}
+                        placeholder={DEFAULT_PRIMARY}
+                        class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-caption text-secondary font-medium mb-1">Accent color</label>
+                    <div class="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={accentValue}
+                        onInput={(e) => setBrandAccent((e.target as HTMLInputElement).value)}
+                        aria-label="Accent color"
+                        class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
+                      />
+                      <input
+                        value={brandAccent}
+                        onInput={(e) => setBrandAccent((e.target as HTMLInputElement).value)}
+                        placeholder={DEFAULT_ACCENT}
+                        class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div class="flex gap-3 pt-1">
+                  <Button size="sm" loading={savingBrand} onClick={saveBranding}>Save branding</Button>
+                  <Button variant="ghost" size="sm" onClick={resetBranding}>Reset to defaults</Button>
+                </div>
+                <p class="text-caption text-muted">Reset clears the fields. Click Save branding to persist the change.</p>
+              </div>
+            )}
           </div>
 
           <div class="bg-surface border border-border rounded-xl p-6">

@@ -1,4 +1,43 @@
 const TOKEN_KEY = 'cce_token';
+// The logged-in human's identity, surfaced to the backend on EVERY request via
+// the X-Dashboard-User header so the audit log records who did what (closing the
+// shared-token audit gap). Sourced from /whoami after login (set by auth.ts via
+// setDashboardUser) and cached so a hard refresh tags requests with the right
+// identity before whoami re-resolves. The backend sanitizes + caps this value,
+// so it is a hint, never an authorization input — the bearer token alone
+// authorizes; this only labels the actor in the audit trail.
+const DASHBOARD_USER_KEY = 'cce_dashboard_user';
+
+function readCachedDashboardUser(): string {
+  try {
+    return localStorage.getItem(DASHBOARD_USER_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+let dashboardUser = readCachedDashboardUser();
+
+/**
+ * Set (or clear, with an empty string) the identity sent on the
+ * X-Dashboard-User header. auth.ts calls this with the email from /whoami after
+ * login; clearToken() resets it on logout. Persisted so the header is correct
+ * immediately on a hard refresh, before /whoami round-trips.
+ */
+export function setDashboardUser(identity: string): void {
+  dashboardUser = identity;
+  try {
+    if (identity) localStorage.setItem(DASHBOARD_USER_KEY, identity);
+    else localStorage.removeItem(DASHBOARD_USER_KEY);
+  } catch {
+    // localStorage unavailable (private mode/quota) — the in-memory value still
+    // tags requests for this tab; persistence is best-effort.
+  }
+}
+
+export function getDashboardUser(): string {
+  return dashboardUser;
+}
 
 export function getToken(): string {
   return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY) ?? '';
@@ -21,6 +60,9 @@ export function clearToken(): void {
   // higher-privilege) nav before /whoami resolves for the new token.
   localStorage.removeItem('cce_role');
   localStorage.removeItem('cce_label');
+  // Drop the cached audit identity so the next session never tags requests as
+  // the previous human until the new /whoami resolves.
+  setDashboardUser('');
   // Clean up legacy keys from old UIs
   localStorage.removeItem('cce_dashboard_token');
   sessionStorage.removeItem('claudeclaw_token');
@@ -32,14 +74,20 @@ export function isRemembered(): boolean {
 
 async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   const token = getToken();
+  const headers: Record<string, string> = {
+    ...(opts.headers as Record<string, string> | undefined),
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+  // Tag every request with the logged-in human so the backend audit log can
+  // attribute actions to a person, not just the shared bearer token. Omitted
+  // when unknown (pre-login) so we never send an empty/misleading value.
+  const who = getDashboardUser();
+  if (who) headers['X-Dashboard-User'] = who;
   const res = await fetch(`/api${path}`, {
     ...opts,
     signal,
-    headers: {
-      ...opts.headers,
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
   });
   if (res.status === 401) {
     clearToken();
@@ -266,6 +314,31 @@ export interface IamApplyRequest {
   confirm: true;
 }
 
+// The legacy 3-rung role, mirrored here so api.ts has no import cycle with
+// auth.ts (auth.ts imports api.ts). auth.ts keeps `Role` as the canonical name
+// the rest of the UI imports; this is the same union under a distinct name.
+export type WhoAmIRole = 'viewer' | 'operator' | 'admin';
+
+// Identity returned by GET /api/whoami. role/label are the legacy fields the
+// existing nav already consumes; email/profileId/capabilities are the Wave 4b
+// additions that drive the capability-aware UI. capabilities is the flat set
+// resolved from the caller's profile (see src/lib/auth/permissions.ts).
+export interface WhoAmI {
+  role: WhoAmIRole;
+  label: string | null;
+  email: string | null;
+  profileId: string | null;
+  capabilities: string[];
+}
+
+// Shape returned by the magic-link consume routes (accept + verify). `token` is
+// the per-user session bearer to store via the auth/onLogin flow.
+export interface MagicConsumeResult {
+  token: string;
+  email: string;
+  profileId: string;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {}, signal),
   post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
@@ -275,6 +348,35 @@ export const api = {
   put: <T>(path: string, body: unknown, signal?: AbortSignal) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, signal),
   del: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'DELETE' }, signal),
+
+  // Magic-link passwordless auth (Wave 4a backend, mounted at /api/auth). These
+  // are the ONLY pre-session routes: login is called from the Login page with no
+  // bearer; accept/verify are reached from an emailed link before any session
+  // exists. login always resolves 202 (no account enumeration). accept/verify
+  // return the per-user session token to store via the auth/onLogin flow.
+  auth: {
+    login: (email: string, signal?: AbortSignal) =>
+      request<{ status: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ email }) }, signal),
+    // GET is read-only (does NOT consume the token); used to preview the invitee
+    // email before they accept. A missing/expired/consumed token is a uniform
+    // 404 (request() surfaces it as a thrown Error).
+    inviteInfo: (token: string, signal?: AbortSignal) =>
+      request<{ email: string; profileId: string }>(
+        `/auth/invite/${encodeURIComponent(token)}`,
+        {},
+        signal,
+      ),
+    acceptInvite: (token: string, signal?: AbortSignal) =>
+      request<MagicConsumeResult>(
+        `/auth/invite/${encodeURIComponent(token)}/accept`,
+        { method: 'POST' },
+        signal,
+      ),
+    verify: (token: string, signal?: AbortSignal) =>
+      request<MagicConsumeResult>('/auth/verify', { method: 'POST', body: JSON.stringify({ token }) }, signal),
+  },
+
+  whoami: (signal?: AbortSignal) => request<WhoAmI>('/whoami', {}, signal),
 
   // Generic runtime config key-value store backed by claudeclaw-runtime-config.
   // Reads can be operator; writes are admin-gated by the backend.

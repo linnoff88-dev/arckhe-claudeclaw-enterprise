@@ -110,6 +110,10 @@ export const ROUTE_TABLE: readonly RouteMeta[] = [
   { route: '/scheduled', label: 'Scheduled', section: 'Advanced', minRole: 'viewer' },
   { route: '/warroom', label: 'War Room', section: 'Collaboration', minRole: 'viewer' },
   { route: '/integrations', label: 'Integrations', section: 'Collaboration', minRole: 'operator' },
+  // Member management is admin-tier. App.tsx gates it on the `members:write`
+  // capability (RequireCapability, not RequireRole); that capability lives only
+  // in the admin/owner profiles, so the navigable minRole is admin.
+  { route: '/members', label: 'Members', section: 'Team', minRole: 'admin' },
   { route: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator' },
   { route: '/kill-switches', label: 'Kill Switches', section: 'Security', minRole: 'admin' },
   { route: '/dlp', label: 'DLP', section: 'Security', minRole: 'admin' },
