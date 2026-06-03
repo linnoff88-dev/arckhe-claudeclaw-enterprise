@@ -107,11 +107,34 @@ export interface OrchestrateOptions {
   userTurnSeq: number;
   /** The user message text, parsed for @mentions to target specific agents. */
   userText: string;
+  /**
+   * Optional push sink for agent replies and system notes, used by surfaces
+   * without an SSE channel (e.g. Telegram) to deliver each message as it lands.
+   * The dashboard leaves this unset and consumes the SSE channel instead.
+   * Delivery failures never affect orchestration.
+   */
+  deliver?: (msg: { kind: 'agent' | 'system'; agentId?: string; text: string }) => void | Promise<void>;
 }
 
 export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<void> {
   const { meetingId, userTurnSeq, userText } = opts;
   const channel = getChannel(meetingId);
+
+  // Surfaces without an SSE channel (Telegram) pass opts.deliver to receive
+  // each agent reply / system note as it lands. A delivery failure must never
+  // affect orchestration.
+  const relay = async (msg: { kind: 'agent' | 'system'; agentId?: string; text: string }) => {
+    if (!opts.deliver) return;
+    try { await opts.deliver(msg); }
+    catch (err) { logger.warn({ meetingId, err: err instanceof Error ? err.message : String(err) }, 'warroom: deliver hook failed'); }
+  };
+  // Persist + broadcast (SSE) + relay (push) a system note in one place.
+  const sysNote = async (text: string) => {
+    const note = await publishTurn(meetingId, 'system', 'system', text);
+    channel.emit({ type: 'system_note', text: note.content });
+    await relay({ kind: 'system', text: note.content });
+  };
+
   try {
     // Defense in depth: the router already gates on warroom_disabled, but the
     // orchestrator runs async so we re-check before spending anything.
@@ -123,13 +146,7 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
 
     const all = meeting.participants ?? [];
     if (all.length === 0) {
-      const note = await publishTurn(
-        meetingId,
-        'system',
-        'system',
-        'No agents are in this room, so there is no one to respond. Add participants when you create the room.',
-      );
-      channel.emit({ type: 'system_note', text: note.content });
+      await sysNote('No agents are in this room, so there is no one to respond. Add participants when you create the room.');
       return;
     }
 
@@ -141,21 +158,9 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
     const responders = (targeted ? mentioned : all).slice(0, MAX_PARTICIPANTS_PER_TURN);
 
     if (!targeted && /(?:^|[^\w])@[\w-]+/.test(userText)) {
-      const note = await publishTurn(
-        meetingId,
-        'system',
-        'system',
-        'No tagged agent is in this room, so everyone will weigh in. Add the agent as a participant to address it directly.',
-      );
-      channel.emit({ type: 'system_note', text: note.content });
+      await sysNote('No tagged agent is in this room, so everyone will weigh in. Add the agent as a participant to address it directly.');
     } else if (!targeted && all.length > MAX_PARTICIPANTS_PER_TURN) {
-      const note = await publishTurn(
-        meetingId,
-        'system',
-        'system',
-        `Only the first ${MAX_PARTICIPANTS_PER_TURN} participants respond per message, to bound cost.`,
-      );
-      channel.emit({ type: 'system_note', text: note.content });
+      await sysNote(`Only the first ${MAX_PARTICIPANTS_PER_TURN} participants respond per message, to bound cost.`);
     }
 
     // Snapshot the transcript including the just-posted user turn. We append
@@ -184,19 +189,14 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
         const text = (resp.text || '').trim() || '(no response)';
         const turn = await publishTurn(meetingId, agentId, 'agent', text, agentId);
         channel.emit({ type: 'agent_done', agentId, text, seq: turn.seq });
+        await relay({ kind: 'agent', agentId, text });
         history.push(turn);
       } catch (err) {
         const hardStop =
           err instanceof KillSwitchActiveError || err instanceof CostCapExceededError;
         const msg = err instanceof Error ? err.message : 'agent failed to respond';
         logger.warn({ meetingId, agentId, err: msg, hardStop }, 'warroom: agent turn failed');
-        const note = await publishTurn(
-          meetingId,
-          'system',
-          'system',
-          hardStop ? `Responses stopped: ${msg}` : `${agentId} could not respond (${msg}).`,
-        ).catch(() => null);
-        if (note) channel.emit({ type: 'system_note', text: note.content });
+        await sysNote(hardStop ? `Responses stopped: ${msg}` : `${agentId} could not respond (${msg}).`).catch(() => {});
         // On a kill switch / cost cap, don't keep spending across the rest.
         if (hardStop) break;
       }

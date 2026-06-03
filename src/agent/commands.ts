@@ -30,6 +30,7 @@ import {
   endMeeting,
 } from '../lib/warroom/meetings-repo.js';
 import { publishTurn, getHistory } from '../lib/warroom/publisher.js';
+import { parseMentions } from '../lib/warroom/orchestrator.js';
 
 export interface CommandResult {
   reply: string;
@@ -149,11 +150,20 @@ export async function runCommand(
     }
 
     case 'warroom': {
-      const title = rest || 'War Room';
+      // Participants: any @agents tagged in the command, otherwise all known
+      // agents (capped). An empty room can't respond, so it always gets agents.
+      const tagged = parseMentions(rest, known);
+      const participants = tagged.length ? tagged : known.slice(0, 5);
+      const title = rest.replace(/(?:^|\s)@[\w-]+/g, '').trim() || 'War Room';
       try {
-        const room = await createMeeting({ createdBy: chatId, title, participants: [] });
+        const room = await createMeeting({ createdBy: chatId, title, participants });
         await setWarroomMode(agentId, chatId, room.meetingId);
-        return { reply: `War Room started: ${room.title}\n\nAll your messages now go to this room. Type /endroom to leave.` };
+        return {
+          reply:
+            `War Room started: ${room.title}\n` +
+            `Participants: ${participants.join(', ')}\n\n` +
+            `Every message goes to the room and all of them weigh in. Tag one with @id (e.g. "@${participants[0] ?? 'ops'} ...") to ask just that agent. Type /endroom to leave.`,
+        };
       } catch (err) {
         return { reply: `Failed to create war room: ${err instanceof Error ? err.message : String(err)}` };
       }

@@ -36,6 +36,7 @@ import { loadAgent } from '../../lib/config/agent-loader.js';
 import { resolveModel } from '../../lib/bedrock/models.js';
 import { publishTurn } from '../../lib/warroom/publisher.js';
 import { getMeeting } from '../../lib/warroom/meetings-repo.js';
+import { orchestrateWarroomTurn } from '../../lib/warroom/orchestrator.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
 
@@ -183,7 +184,20 @@ async function handleMessage(
     if (room?.status === 'active') {
       try {
         const turn = await publishTurn(room.meetingId, userId ?? chatId, 'user', rawText);
-        await sendMessage(botAgentId, replyChatId, `[${room.title} #${turn.seq}] ${rawText}`, { replyToMessageId: replyTo });
+        void sendChatAction(botAgentId, replyChatId, 'typing');
+        // Fan the turn out to the room's agents and deliver each reply back to
+        // this chat as it lands (Telegram has no SSE). Fire-and-forget so the
+        // webhook returns fast; the orchestrator never throws. @mentions in the
+        // message target specific agents; otherwise everyone weighs in.
+        void orchestrateWarroomTurn({
+          meetingId: room.meetingId,
+          userTurnSeq: turn.seq,
+          userText: rawText,
+          deliver: async (m) => {
+            const body = m.kind === 'system' ? `ℹ️ ${m.text}` : `${m.agentId}:\n${m.text}`;
+            await sendMessage(botAgentId, replyChatId, body).catch(() => {});
+          },
+        });
       } catch (err) {
         await sendMessage(botAgentId, replyChatId, `War room error: ${err instanceof Error ? err.message : String(err)}`, { replyToMessageId: replyTo });
       }
