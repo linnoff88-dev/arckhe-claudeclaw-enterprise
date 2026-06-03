@@ -34,6 +34,27 @@ export interface HiveNote {
   createdAt: string;
 }
 
+/**
+ * Shared hive contract row consumed by `buildSystemPrompt`'s
+ * `<hive_context>` block and by the HiveMind dashboard page.
+ * `ts` is the ISO timestamp (alias of `createdAt`). `HiveNote`
+ * is a superset of this shape so existing callers keep compiling.
+ */
+export interface HiveEntry {
+  authorAgentId: string;
+  authorChatId: string;
+  topic?: string;
+  content: string;
+  ts: string;
+}
+
+export interface RecentHiveOpts {
+  agentId?: string;
+  sinceDays?: number;
+  limit?: number;
+  topic?: string;
+}
+
 export async function logToHive(args: {
   authorAgentId: string;
   authorChatId: string;
@@ -91,11 +112,37 @@ export async function searchHiveByTopic(
   return (out.Items ?? []).map((i) => toNote(i as Record<string, unknown>));
 }
 
-export async function recentHive(limit = 20): Promise<HiveNote[]> {
-  // Walk back through the last 7 days of partitions until we have enough.
-  const out: HiveNote[] = [];
+/**
+ * Recent hive entries within a rolling window (default 30 days).
+ *
+ * Accepts either the legacy positional `limit` (kept so existing
+ * callers in jarvis.ts / handler.ts / agent-tools.ts compile
+ * unchanged) or the shared-contract `RecentHiveOpts` object.
+ * Returned rows satisfy both `HiveNote` and `HiveEntry` (they carry
+ * the contract's `ts` field aliasing `createdAt`).
+ *
+ * The Hive Mind is cross-agent by design, so `agentId` is a BIAS, not a
+ * filter: it pushes the calling agent's own notes to the front while still
+ * surfacing org-wide context from every other agent (the hive contract).
+ * `topic`, where given, is a hard filter — that scoping is intentional.
+ */
+export async function recentHive(
+  opts: RecentHiveOpts | number = {},
+): Promise<(HiveNote & HiveEntry)[]> {
+  const o: RecentHiveOpts = typeof opts === 'number' ? { limit: opts } : opts;
+  const limit = o.limit ?? 50;
+  const sinceDays = o.sinceDays ?? 30;
+  const wantAgent = o.agentId;
+  const wantTopic = o.topic;
+
+  // Walk back through the window of daily partitions, collecting candidates.
+  // Each day's rows already arrive newest-first; days are visited newest-first,
+  // so `candidates` stays globally newest-first. We over-collect (no agent
+  // filter here) so the org-wide notes are available to surface alongside the
+  // calling agent's own.
+  const candidates: (HiveNote & HiveEntry)[] = [];
   const today = new Date();
-  for (let i = 0; i < 7 && out.length < limit; i++) {
+  for (let i = 0; i < sinceDays && candidates.length < limit; i++) {
     const d = new Date(today);
     d.setUTCDate(today.getUTCDate() - i);
     const key = d.toISOString().slice(0, 10).replace(/-/g, '');
@@ -105,14 +152,28 @@ export async function recentHive(limit = 20): Promise<HiveNote[]> {
         KeyConditionExpression: 'PK = :pk',
         ExpressionAttributeValues: { ':pk': `DATE#${key}` },
         ScanIndexForward: false,
-        Limit: limit - out.length,
+        Limit: limit - candidates.length,
       }),
     );
     for (const item of resp.Items ?? []) {
-      out.push(toNote(item as Record<string, unknown>));
+      const note = toNote(item as Record<string, unknown>);
+      if (wantTopic && note.topic !== wantTopic) continue;
+      candidates.push(note);
+      if (candidates.length >= limit) break;
     }
   }
-  return out;
+
+  if (!wantAgent) return candidates;
+
+  // Bias: the calling agent's own notes first (preserving recency within each
+  // group), then every other agent's notes. Nothing is dropped — the block
+  // still carries org-wide context, just ordered toward this agent.
+  const own: (HiveNote & HiveEntry)[] = [];
+  const others: (HiveNote & HiveEntry)[] = [];
+  for (const note of candidates) {
+    (note.authorAgentId === wantAgent ? own : others).push(note);
+  }
+  return [...own, ...others];
 }
 
 /**
@@ -141,7 +202,8 @@ export async function searchHiveText(
   return matches;
 }
 
-function toNote(i: Record<string, unknown>): HiveNote {
+function toNote(i: Record<string, unknown>): HiveNote & HiveEntry {
+  const createdAt = String(i.createdAt ?? '');
   return {
     id: String(i.id ?? ''),
     authorAgentId: String(i.authorAgentId ?? ''),
@@ -150,6 +212,7 @@ function toNote(i: Record<string, unknown>): HiveNote {
     ...(i.topic ? { topic: String(i.topic) } : {}),
     tags: Array.isArray(i.tags) ? (i.tags as string[]) : [],
     importance: Number(i.importance ?? 50),
-    createdAt: String(i.createdAt ?? ''),
+    createdAt,
+    ts: createdAt,
   };
 }

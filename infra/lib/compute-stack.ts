@@ -29,7 +29,7 @@ import {
   Secret as EcsSecret,
   PropagatedTagSource,
 } from 'aws-cdk-lib/aws-ecs';
-import type { IVpc, SecurityGroup } from 'aws-cdk-lib/aws-ec2';
+import { SubnetType, type IVpc, type SecurityGroup } from 'aws-cdk-lib/aws-ec2';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import {
   ApplicationLoadBalancer,
@@ -47,6 +47,9 @@ import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { Role, ServicePrincipal, PolicyStatement, Effect, type IRole } from 'aws-cdk-lib/aws-iam';
 import { Secret as SmSecret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Key } from 'aws-cdk-lib/aws-kms';
+import { Code, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { Rule, Schedule } from 'aws-cdk-lib/aws-events';
+import { LambdaFunction as LambdaTarget } from 'aws-cdk-lib/aws-events-targets';
 import {
   APP,
   BEDROCK_MODELS,
@@ -445,6 +448,286 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         }),
       });
     }
+
+    // ── Memory-consolidation worker task def (Wave 3a) ──────────
+    // A nightly Fargate one-shot. It reuses the SAME orchestrator image
+    // (the consolidation worker entrypoint compiles into the image at
+    // dist/workers/consolidation-worker.js) but runs a different command
+    // and only carries the env the consolidator actually touches
+    // (memories + consolidations tables, the kill switch, audit log, and
+    // the Bedrock Haiku model). It deliberately does NOT carry the ALB /
+    // Jarvis / scheduler / posture env, and it has no ports or health
+    // check — it runs to completion and exits. The spawner Lambda below
+    // injects CONSOLIDATION_AGENT_ID / CONSOLIDATION_CHAT_ID per task.
+    const consolidationTaskFamily = `${APP}-consolidation-worker`;
+    const consolidationTaskDef = new FargateTaskDefinition(this, 'ConsolidationTaskDef', {
+      family: consolidationTaskFamily,
+      // A one-shot summarizer; the orchestrator tier sizing is overkill, so
+      // pin the smallest valid Fargate shape to keep the nightly run cheap.
+      cpu: 512,
+      memoryLimitMiB: 1024,
+      runtimePlatform: {
+        operatingSystemFamily: OperatingSystemFamily.LINUX,
+        cpuArchitecture: CpuArchitecture.ARM64,
+      },
+      taskRole: props.taskRole,
+      executionRole: taskExecutionRole,
+    });
+    consolidationTaskDef.addContainer('worker', {
+      image: ContainerImage.fromEcrRepository(ecrRepo, 'latest'),
+      containerName: 'worker',
+      // Run the worker entrypoint instead of the orchestrator server. The
+      // spawner targets the container named 'worker' for its env overrides.
+      command: ['node', 'dist/workers/consolidation-worker.js'],
+      essential: true,
+      logging: LogDrivers.awsLogs({
+        streamPrefix: 'consolidation',
+        logGroup,
+      }),
+      environment: {
+        NODE_ENV: 'production',
+        LOG_LEVEL: 'info',
+        AWS_REGION: region,
+        AWS_ACCOUNT_ID: account,
+        // Bedrock model used by the consolidator (Haiku). Same fallback
+        // chain as the orchestrator container so CI deploys still work.
+        BEDROCK_HAIKU_MODEL: process.env.BEDROCK_HAIKU_MODEL || BEDROCK_MODELS.haiku,
+        BEDROCK_DEFAULT_MODEL:
+          process.env.BEDROCK_DEFAULT_MODEL ||
+          process.env.BEDROCK_SONNET_MODEL ||
+          BEDROCK_MODELS.sonnet,
+        // Tables the consolidator and its dependencies read/write.
+        TABLE_MEMORIES: RESOURCE_NAMES.ddb.memories,
+        TABLE_CONSOLIDATIONS: RESOURCE_NAMES.ddb.consolidations,
+        TABLE_KILL_SWITCHES: RESOURCE_NAMES.ddb.killSwitches,
+        TABLE_AUDIT_LOG: RESOURCE_NAMES.ddb.auditLog,
+        TABLE_RUNTIME_CONFIG: RESOURCE_NAMES.ddb.runtimeConfig,
+      },
+    });
+
+    // ── Consolidation spawner Lambda + nightly schedule (Wave 3a) ──
+    // The spawner scans the sparse gsi2-unconsolidated index for every
+    // (agent, chat) pair with pending memories and runs one consolidation
+    // worker task per pair (idempotent via the spawn ledger + RunTask
+    // clientToken). It lives here in compute-stack because it needs the
+    // cluster name, the worker task-def family, and the Fargate subnets +
+    // security group — all defined in this stack.
+    //
+    // The handler logic is the canonical TypeScript in
+    // src/lambdas/consolidation-spawner.ts; this inline JS mirrors that
+    // (fixed) query so the stack stays deployable without a Lambda bundler
+    // step (matching the Code.fromInline convention in backup-stack and
+    // the dynamo reaper). Keep the two in sync when either changes.
+    const privateSubnets = props.vpc.selectSubnets({
+      subnetType: SubnetType.PRIVATE_WITH_EGRESS,
+    });
+    const consolidationSpawnerSource = `
+const { ECSClient, RunTaskCommand } = require('@aws-sdk/client-ecs');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { createHash, randomUUID } = require('node:crypto');
+
+const region = process.env.AWS_REGION;
+const CLUSTER = process.env.ECS_CLUSTER;
+const TASK_DEFINITION = process.env.CONSOLIDATION_TASK_DEF;
+const SUBNET_IDS = (process.env.CONSOLIDATION_SUBNETS || '').split(',').filter(Boolean);
+const SECURITY_GROUP = process.env.CONSOLIDATION_SG || '';
+const SPAWN_LEDGER_TABLE = process.env.TABLE_SPAWN_LEDGER;
+const MEMORIES_TABLE = process.env.TABLE_MEMORIES;
+const MAX_SCAN_PAGES = 50;
+
+const ecs = new ECSClient({ region });
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region }));
+
+function clientToken(agentId, chatId, date) {
+  return createHash('sha256').update(agentId + ':' + chatId + ':' + date).digest('hex').slice(0, 32);
+}
+
+async function isAlreadySpawned(agentId, chatId, date) {
+  const out = await ddb.send(new GetCommand({
+    TableName: SPAWN_LEDGER_TABLE,
+    Key: { PK: 'SPAWN#' + agentId + '#' + chatId, SK: 'DATE#' + date },
+  }));
+  return !!out.Item;
+}
+
+async function recordSpawn(agentId, chatId, date, taskArn) {
+  await ddb.send(new PutCommand({
+    TableName: SPAWN_LEDGER_TABLE,
+    Item: {
+      PK: 'SPAWN#' + agentId + '#' + chatId,
+      SK: 'DATE#' + date,
+      taskArn,
+      spawnedAt: new Date().toISOString(),
+      ttl: Math.floor(Date.now() / 1000) + 7 * 86400,
+    },
+  }));
+}
+
+async function findAgentsWithUnconsolidated() {
+  // Sparse GSI: rows drop off the index once marked consolidated, so a Scan
+  // of the small index enumerates every pending (agent, chat) pair. A Query
+  // KeyCondition cannot use begins_with on the partition key.
+  const seen = new Set();
+  const results = [];
+  let lastKey;
+  let pages = 0;
+  do {
+    const out = await ddb.send(new ScanCommand({
+      TableName: MEMORIES_TABLE,
+      IndexName: 'gsi2-unconsolidated',
+      ProjectionExpression: 'GSI2PK, GSI2SK',
+      ExclusiveStartKey: lastKey,
+    }));
+    for (const item of out.Items || []) {
+      const agentId = String(item.GSI2PK || '').replace('AGENT#', '');
+      const skParts = String(item.GSI2SK || '').split('#');
+      const chatId = skParts[0] === 'UNCON' ? (skParts[1] || '') : '';
+      const key = agentId + ':' + chatId;
+      if (agentId && chatId && !seen.has(key)) {
+        seen.add(key);
+        results.push({ agentId, chatId });
+      }
+    }
+    lastKey = out.LastEvaluatedKey;
+    pages++;
+  } while (lastKey && pages < MAX_SCAN_PAGES);
+  if (lastKey) {
+    console.warn('findAgentsWithUnconsolidated hit MAX_SCAN_PAGES (' + MAX_SCAN_PAGES + '); next run continues');
+  }
+  return results;
+}
+
+exports.handler = async () => {
+  const date = new Date().toISOString().slice(0, 10);
+  const targets = await findAgentsWithUnconsolidated();
+  let spawned = 0;
+  for (const t of targets) {
+    const { agentId, chatId } = t;
+    if (await isAlreadySpawned(agentId, chatId, date)) continue;
+    const token = clientToken(agentId, chatId, date);
+    const workerId = randomUUID();
+    try {
+      const result = await ecs.send(new RunTaskCommand({
+        cluster: CLUSTER,
+        taskDefinition: TASK_DEFINITION,
+        launchType: 'FARGATE',
+        networkConfiguration: {
+          awsvpcConfiguration: {
+            subnets: SUBNET_IDS,
+            securityGroups: SECURITY_GROUP ? [SECURITY_GROUP] : undefined,
+            assignPublicIp: 'DISABLED',
+          },
+        },
+        overrides: {
+          containerOverrides: [{
+            name: 'worker',
+            environment: [
+              { name: 'CONSOLIDATION_AGENT_ID', value: agentId },
+              { name: 'CONSOLIDATION_CHAT_ID', value: chatId },
+              { name: 'CONSOLIDATION_WORKER_ID', value: workerId },
+            ],
+          }],
+        },
+        clientToken: token,
+      }));
+      const taskArn = (result.tasks && result.tasks[0] && result.tasks[0].taskArn) || 'unknown';
+      await recordSpawn(agentId, chatId, date, taskArn);
+      spawned++;
+    } catch (err) {
+      console.error('Failed to spawn consolidation for ' + agentId + '/' + chatId + ':', err && err.message ? err.message : String(err));
+    }
+  }
+  return { spawned };
+};
+`;
+
+    const consolidationSpawnerRole = new Role(this, 'ConsolidationSpawnerRole', {
+      assumedBy: new ServicePrincipal('lambda.amazonaws.com'),
+      description: 'Nightly memory-consolidation spawner Lambda',
+    });
+    consolidationSpawnerRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'Logs',
+        effect: Effect.ALLOW,
+        actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
+        resources: [`arn:aws:logs:${region}:${account}:log-group:/aws/lambda/${APP}-consolidation-spawner*`],
+      }),
+    );
+    consolidationSpawnerRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'ScanMemoriesAndLedger',
+        effect: Effect.ALLOW,
+        actions: ['dynamodb:Scan', 'dynamodb:Query', 'dynamodb:GetItem', 'dynamodb:PutItem'],
+        resources: [
+          `arn:aws:dynamodb:${region}:${account}:table/${RESOURCE_NAMES.ddb.memories}`,
+          `arn:aws:dynamodb:${region}:${account}:table/${RESOURCE_NAMES.ddb.memories}/index/*`,
+          `arn:aws:dynamodb:${region}:${account}:table/${RESOURCE_NAMES.ddb.spawnLedger}`,
+        ],
+      }),
+    );
+    consolidationSpawnerRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'RunConsolidationWorker',
+        effect: Effect.ALLOW,
+        actions: ['ecs:RunTask'],
+        resources: [
+          `arn:aws:ecs:${region}:${account}:task-definition/${consolidationTaskFamily}:*`,
+        ],
+        conditions: {
+          ArnEquals: { 'ecs:cluster': this.cluster.clusterArn },
+        },
+      }),
+    );
+    // RunTask must PassRole both the task role and the execution role to ECS.
+    consolidationSpawnerRole.addToPolicy(
+      new PolicyStatement({
+        sid: 'PassEcsRoles',
+        effect: Effect.ALLOW,
+        actions: ['iam:PassRole'],
+        resources: [props.taskRole.roleArn, taskExecutionRole.roleArn],
+        conditions: {
+          StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
+        },
+      }),
+    );
+
+    const consolidationSpawner = new LambdaFunction(this, 'ConsolidationSpawner', {
+      functionName: `${APP}-consolidation-spawner`,
+      runtime: Runtime.NODEJS_20_X,
+      handler: 'index.handler',
+      code: Code.fromInline(consolidationSpawnerSource),
+      role: consolidationSpawnerRole,
+      timeout: Duration.minutes(5),
+      memorySize: 256,
+      environment: {
+        ECS_CLUSTER: this.cluster.clusterName,
+        CONSOLIDATION_TASK_DEF: consolidationTaskFamily,
+        CONSOLIDATION_SUBNETS: privateSubnets.subnetIds.join(','),
+        CONSOLIDATION_SG: props.fargateSecurityGroup.securityGroupId,
+        TABLE_SPAWN_LEDGER: RESOURCE_NAMES.ddb.spawnLedger,
+        TABLE_MEMORIES: RESOURCE_NAMES.ddb.memories,
+      },
+      description: 'Nightly scan for unconsolidated memories; spawns one Fargate consolidation worker per agent+chat',
+    });
+
+    // Nightly at 02:30 UTC (offset from the 02:00 DDB-export cron so the two
+    // daily jobs don't contend). EventBridge invokes the spawner, which then
+    // fans out to per-(agent,chat) Fargate one-shots.
+    new Rule(this, 'ConsolidationSchedule', {
+      ruleName: `${APP}-consolidation-nightly`,
+      description: 'Triggers the memory-consolidation spawner once per day at 02:30 UTC',
+      schedule: Schedule.cron({ hour: '2', minute: '30' }),
+      targets: [new LambdaTarget(consolidationSpawner)],
+    });
+
+    new CfnOutput(this, 'ConsolidationTaskDefFamily', {
+      value: consolidationTaskFamily,
+      description: 'Fargate task-def family for the memory-consolidation worker',
+    });
+    new CfnOutput(this, 'ConsolidationSpawnerName', {
+      value: consolidationSpawner.functionName,
+    });
 
     // ── ALB ─────────────────────────────────────────────────────
     this.loadBalancer = new ApplicationLoadBalancer(this, 'Alb', {

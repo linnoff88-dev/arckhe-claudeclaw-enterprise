@@ -9,7 +9,7 @@
  */
 
 import { ECSClient, RunTaskCommand } from '@aws-sdk/client-ecs';
-import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, GetCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -60,26 +60,53 @@ async function recordSpawn(agentId: string, chatId: string, date: string, taskAr
   );
 }
 
+/** Hard ceiling on pages so a runaway scan can't loop forever. */
+const MAX_SCAN_PAGES = 50;
+
 async function findAgentsWithUnconsolidated(): Promise<Array<{ agentId: string; chatId: string }>> {
-  const out = await ddb.send(
-    new QueryCommand({
-      TableName: MEMORIES_TABLE,
-      IndexName: 'gsi2-unconsolidated',
-      KeyConditionExpression: 'begins_with(GSI2PK, :prefix)',
-      ExpressionAttributeValues: { ':prefix': 'AGENT#' },
-      Limit: 100,
-    }),
-  );
+  // The gsi2-unconsolidated index is SPARSE: a row only carries GSI2PK/GSI2SK
+  // while it is unconsolidated, and markConsolidated() REMOVEs both attributes
+  // (memories-repo.ts), so the row drops off the index. There is no single
+  // partition that holds every agent, and a Query KeyCondition cannot use
+  // begins_with on the partition key — so we Scan the (already small, sparse)
+  // index to enumerate every (agent, chat) pair that still has work pending.
+  //
+  // GSI2PK = AGENT#<agentId>, GSI2SK = UNCON#<chatId>#<createdAt>#<id>.
   const seen = new Set<string>();
   const results: Array<{ agentId: string; chatId: string }> = [];
-  for (const item of out.Items ?? []) {
-    const agentId = String(item.PK ?? '').replace('AGENT#', '');
-    const chatId = String(item.chatId ?? '');
-    const key = `${agentId}:${chatId}`;
-    if (!seen.has(key) && agentId && chatId) {
-      seen.add(key);
-      results.push({ agentId, chatId });
+  let lastKey: Record<string, unknown> | undefined;
+  let pages = 0;
+
+  do {
+    const out = await ddb.send(
+      new ScanCommand({
+        TableName: MEMORIES_TABLE,
+        IndexName: 'gsi2-unconsolidated',
+        ProjectionExpression: 'GSI2PK, GSI2SK',
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    for (const item of out.Items ?? []) {
+      const agentId = String(item.GSI2PK ?? '').replace('AGENT#', '');
+      // GSI2SK = UNCON#<chatId>#<createdAt>#<id>; chatId is the segment after
+      // the UNCON# prefix. chatIds never contain '#', so split is safe.
+      const skParts = String(item.GSI2SK ?? '').split('#');
+      const chatId = skParts[0] === 'UNCON' ? skParts[1] ?? '' : '';
+      const key = `${agentId}:${chatId}`;
+      if (agentId && chatId && !seen.has(key)) {
+        seen.add(key);
+        results.push({ agentId, chatId });
+      }
     }
+    lastKey = out.LastEvaluatedKey as Record<string, unknown> | undefined;
+    pages++;
+  } while (lastKey && pages < MAX_SCAN_PAGES);
+
+  if (lastKey) {
+    console.warn(
+      `findAgentsWithUnconsolidated hit MAX_SCAN_PAGES (${MAX_SCAN_PAGES}); ` +
+        `${results.length} pairs found, remaining pairs will be picked up on the next run`,
+    );
   }
   return results;
 }

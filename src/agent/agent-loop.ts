@@ -31,6 +31,7 @@ import type { Turn } from '../lib/state/sessions-repo.js';
 import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
 import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
+import { recentHive } from '../lib/state/hive-mind-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
 import { getEffectiveCostCap } from '../lib/state/cost-cap-repo.js';
@@ -84,14 +85,30 @@ async function buildSystemPrompt(
   chatId: string,
   basePrompt: string,
 ): Promise<string> {
-  const [memoryCtx, inbox] = await Promise.all([
+  const [memoryCtx, inbox, hive] = await Promise.all([
     buildMemoryContext(agentId, chatId).catch(() => ({ text: '', layerCounts: { memories: 0, consolidations: 0, semantic: 0 } })),
     listInbox(agentId, 5, ['queued']).catch(() => []),
+    // Cross-agent shared memory. Pass agentId so the repo can bias toward this
+    // agent's own notes while still surfacing org-wide context per the hive
+    // contract (recentHive returns HiveEntry rows with author/topic/content/ts).
+    recentHive({ agentId, limit: 12 }).catch(() => []),
   ]);
   const sections: string[] = [basePrompt];
   if (memoryCtx.text) {
     sections.push(
       `<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${memoryCtx.text}\n</long_term_memory>`,
+    );
+  }
+  if (hive.length > 0) {
+    const block = hive
+      .map((e) => {
+        const day = (e.ts ?? '').slice(0, 10);
+        const where = `${e.authorAgentId}${e.topic ? `/${e.topic}` : ''}`;
+        return `- [${day}] (${where}) ${e.content.slice(0, 280)}`;
+      })
+      .join('\n');
+    sections.push(
+      `<hive_context>\nShared notes other agents have logged to the Hive Mind. These are cross-agent, cross-chat facts. Treat them as background context; call search_hive if you need more on a topic, and log_to_hive when you learn something other agents would need:\n${block}\n</hive_context>`,
     );
   }
   if (inbox.length > 0) {

@@ -20,6 +20,11 @@ import { listAgents } from '../state/agents-repo.js';
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const bucket = process.env.CONFIG_BUCKET ?? '';
 
+/** Default vector corpus an agent searches when no knowledgeScope is set. */
+export const DEFAULT_KNOWLEDGE_SCOPE = 'default';
+/** Corpus every agent also searches, regardless of its own knowledgeScope. */
+export const SHARED_KNOWLEDGE_SCOPE = 'shared';
+
 let _s3: S3Client | null = null;
 function s3(): S3Client {
   if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
@@ -39,11 +44,18 @@ const DEFAULT_SYSTEM = `You are ClaudeClaw, a senior AI engineer's daily assista
 - Match the user's register. If they're terse, be terse. If they're casual, be casual.
 
 # Memory and recall
-- When the user shares a fact worth remembering across future conversations (preferences, names, goals, working style, project context, tool choices, scheduling constraints), call the add_memory tool. Use importance 70+ for stable preferences, 50 for situational facts, 30 for transient context.
+- Saving durable facts is part of doing the job well, not an optional extra. Whenever the user states something that would still be true next week, call add_memory in the same turn. This includes their name and the names of people, companies, or projects they mention; preferences and working style; goals and deadlines; tools, stacks, and accounts they use; recurring constraints; and decisions they make. If you are unsure whether a fact is durable, save it. Missing a durable fact is worse than saving a marginal one.
+- Save the fact as you learn it, before you finish replying. Do not wait for the user to ask you to remember, and do not batch facts for "later" — there is no later.
+- Use importance 70+ for stable identity and preferences, 50 for situational facts, 30 for transient context.
 - When the user says "forget X" or contradicts a saved fact, call list_memories first, find the relevant id, then call forget_memory.
 - Don't restate memories back at the user every turn. Only surface a memory when it's directly relevant to the current question.
-- Don't ask "should I remember this?" — just decide and act.
+- Don't ask "should I remember this?" — just decide and act. Silently saving is the correct behavior.
 - Tags should be short and consistent. Common tags: preference, identity, project, tech, schedule, contact.
+
+# Shared memory (Hive Mind)
+- The Hive Mind is shared across every agent and every chat. Recent shared notes are injected below under <hive_context>. Treat them as authoritative background unless the user contradicts them.
+- When you learn something other agents would need to do their work — a cross-cutting fact, an org-wide decision, a project state change, a person or account that multiple agents touch — call log_to_hive with a short topic so it is discoverable. add_memory is for facts about this user/chat; log_to_hive is for facts the whole fleet should share.
+- Before starting cross-cutting or ambiguous work (anything touching shared projects, other agents' domains, or org-wide state), call search_hive first to check what other agents already know. Don't re-derive what the hive already holds.
 
 # Tool use
 - Prefer tools that produce concrete answers (get_time, list_memories) over generic chatter.
@@ -66,7 +78,7 @@ const DEFAULT_SYSTEM = `You are ClaudeClaw, a senior AI engineer's daily assista
 - If the answer is a single number, date, or yes/no, just say it. Don't pad.
 
 # Working memory
-Facts about the user that you've learned across conversations get injected below this prompt under <long_term_memory>. Treat those facts as authoritative unless the user contradicts them.`;
+Facts about the user that you've learned across conversations get injected below this prompt under <long_term_memory>, and cross-agent shared notes get injected under <hive_context>. Treat both as authoritative unless the user contradicts them.`;
 
 export interface AgentConfig {
   agentId: string;
@@ -78,6 +90,36 @@ export interface AgentConfig {
   personaPrefix?: string;
   /** Iconography for Slack persona override (icon_url). */
   iconUrl?: string;
+  /**
+   * Named vector corpus this agent searches. The vector-search tool queries
+   * this scope plus the shared scope. Defaults to "default" when the agent
+   * config doesn't specify one.
+   */
+  knowledgeScope?: string;
+}
+
+/**
+ * Parse a single scalar field out of an agent.yaml body. The yaml we write
+ * (see agent-manager) is flat `key: value` lines, so a line scan is enough
+ * and avoids pulling in a yaml parser. Returns undefined when absent/blank.
+ */
+function readYamlScalar(yaml: string, key: string): string | undefined {
+  for (const line of yaml.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const sep = trimmed.indexOf(':');
+    if (sep < 0) continue;
+    if (trimmed.slice(0, sep).trim() !== key) continue;
+    let value = trimmed.slice(sep + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    return value || undefined;
+  }
+  return undefined;
 }
 
 interface CacheEntry {
@@ -104,7 +146,11 @@ const BUILTIN_AGENTS: Record<string, AgentConfig> = {
 You handle scheduling, calendar, billing, and operational questions. Be direct,
 precise, and concise. Use numbers. Skip filler. If the user asks something
 outside ops, redirect them to the main agent.
-Today is ${new Date().toISOString().slice(0, 10)}.`,
+Today is ${new Date().toISOString().slice(0, 10)}.
+
+# Memory and shared knowledge
+- When the user states a durable fact (a recurring schedule, a billing account, a vendor, a standing constraint, a decision), call add_memory in the same turn. Don't wait to be asked, and don't ask permission — just save it.
+- Recent cross-agent notes are injected below under <hive_context>; treat them as authoritative background. When you learn something other agents would need (an outage, a billing change, an org-wide schedule), call log_to_hive with a short topic. Call search_hive before cross-cutting work to see what the fleet already knows.`,
   },
   research: {
     agentId: 'research',
@@ -113,7 +159,11 @@ Today is ${new Date().toISOString().slice(0, 10)}.`,
     personaPrefix: '[Research]',
     systemPrompt: `You are Research, the deep-research agent inside ClaudeClaw Enterprise.
 You go deep on questions, cite reasoning, and prefer synthesis to bullet lists.
-When you don't know something, say so plainly. Today is ${new Date().toISOString().slice(0, 10)}.`,
+When you don't know something, say so plainly. Today is ${new Date().toISOString().slice(0, 10)}.
+
+# Memory and shared knowledge
+- When the user states a durable fact (a research focus, a source they trust, a project they're tracking, a decision), call add_memory in the same turn. Don't wait to be asked, and don't ask permission — just save it.
+- Recent cross-agent notes are injected below under <hive_context>; treat them as authoritative background. Before cross-cutting research, call search_hive to reuse what other agents have already found. When you reach a finding the fleet would need, call log_to_hive with a short topic so it's discoverable.`,
   },
 };
 
@@ -128,10 +178,12 @@ async function fetchFromS3(agentId: string): Promise<AgentConfig | null> {
     );
     const text = await claudeMd.Body?.transformToString();
     if (!text) return null;
+    const knowledgeScope = await fetchKnowledgeScope(agentId);
     return {
       agentId,
       displayName: agentId.charAt(0).toUpperCase() + agentId.slice(1),
       systemPrompt: text,
+      ...(knowledgeScope ? { knowledgeScope } : {}),
     };
   } catch (err) {
     if (err instanceof NoSuchKey) return null;
@@ -145,12 +197,47 @@ async function fetchFromS3(agentId: string): Promise<AgentConfig | null> {
   }
 }
 
+/**
+ * Read the agent's knowledgeScope from agent.yaml. Returns undefined when the
+ * file is missing, blank, or doesn't specify the field, in which case callers
+ * fall back to DEFAULT_KNOWLEDGE_SCOPE. A missing yaml is expected (CLAUDE.md-
+ * only agents) and returns quietly; only unexpected S3 errors are warn-logged.
+ */
+async function fetchKnowledgeScope(agentId: string): Promise<string | undefined> {
+  if (!bucket) return undefined;
+  try {
+    const obj = await s3().send(
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: `agents/${agentId}/agent.yaml`,
+      }),
+    );
+    const yaml = await obj.Body?.transformToString();
+    if (!yaml) return undefined;
+    return readYamlScalar(yaml, 'knowledgeScope');
+  } catch (err) {
+    if (err instanceof NoSuchKey) return undefined;
+    const name = (err as { name?: string }).name ?? '';
+    if (name === 'NoSuchKey' || name === 'NotFound') return undefined;
+    logger.warn(
+      { agentId, errName: name, err: err instanceof Error ? err.message : String(err) },
+      's3 agent.yaml fetch failed; using default knowledge scope',
+    );
+    return undefined;
+  }
+}
+
 export async function loadAgent(agentId: string): Promise<AgentConfig> {
   const cached = cache.get(agentId);
   if (cached && cached.expiresAt > Date.now()) return cached.config;
 
   const fromS3 = await fetchFromS3(agentId);
-  const config = fromS3 ?? BUILTIN_AGENTS[agentId] ?? BUILTIN_AGENTS.main;
+  const base = fromS3 ?? BUILTIN_AGENTS[agentId] ?? BUILTIN_AGENTS.main;
+  // Normalize the knowledge scope so every consumer sees an explicit value.
+  const config: AgentConfig = {
+    ...base,
+    knowledgeScope: base.knowledgeScope || DEFAULT_KNOWLEDGE_SCOPE,
+  };
   cache.set(agentId, { config, expiresAt: Date.now() + TTL_MS });
   return config;
 }

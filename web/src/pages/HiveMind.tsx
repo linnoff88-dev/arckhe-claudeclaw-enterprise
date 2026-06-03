@@ -9,9 +9,10 @@ interface HiveNote {
   PK?: string;
   SK?: string;
   content?: string;
-  from?: string;
-  to?: string;
-  category?: string;
+  authorAgentId?: string;
+  authorChatId?: string;
+  topic?: string;
+  ts?: string;
   createdAt?: string;
   [k: string]: unknown;
 }
@@ -59,10 +60,10 @@ export function HiveMind() {
           {notes.map((n, i) => (
             <div key={i} class="bg-surface border border-border rounded-xl p-5">
               <div class="flex items-center gap-2 mb-2 flex-wrap">
-                {n.from && <Badge variant="info">from: {n.from}</Badge>}
-                {n.to && <Badge variant="success">to: {n.to}</Badge>}
-                {n.category && <Badge variant="default">{n.category}</Badge>}
-                {n.createdAt && <span class="text-caption text-muted ml-auto">{new Date(n.createdAt).toLocaleString()}</span>}
+                {n.authorAgentId && <Badge variant="info">agent: {n.authorAgentId}</Badge>}
+                {n.authorChatId && <Badge variant="success">chat: {n.authorChatId}</Badge>}
+                {n.topic && <Badge variant="default">{n.topic}</Badge>}
+                {(n.ts ?? n.createdAt) && <span class="text-caption text-muted ml-auto">{new Date(n.ts ?? n.createdAt as string).toLocaleString()}</span>}
               </div>
               <pre class="text-body-sm text-primary whitespace-pre-wrap font-sans break-words">{n.content ?? JSON.stringify(n, null, 2)}</pre>
             </div>
