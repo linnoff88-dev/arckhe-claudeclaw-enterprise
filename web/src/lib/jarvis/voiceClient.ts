@@ -53,6 +53,24 @@ export class VoiceClient {
   // NOT by connect() — so a reconnect never re-arms the mic and a release before
   // the socket is ready never opens it. Connection establishment is separate.
   private wantMic = false;
+  // Greeting protection. On a FRESH session we ask the server to greet
+  // (greet:true). The greeting starts playing moments after session_ready, so
+  // if we opened the mic hot the loud first frame would trip barge-in and clip
+  // it. Instead we hold the mic until the greeting's first speaking_stop.
+  //  - greetRequested: did THIS connect() ask for a greeting? Captured at
+  //    connect() time because session_ready resets reconnectAttempts before we
+  //    could re-derive it.
+  //  - greetingActive: true between session_ready and the greeting finishing;
+  //    suppresses barge-in and defers the mic open. Only set when we actually
+  //    intended to open the mic (wantMic), so wantMic semantics stay intact.
+  private greetRequested = false;
+  private greetingActive = false;
+  // Safety net: if the greeting never produces a speaking_stop (missing/failed
+  // greeting), open the mic anyway so Jarvis can't get stuck deaf.
+  private greetTimer: ReturnType<typeof setTimeout> | null = null;
+  // How long to wait for the greeting's speaking_stop before opening the mic
+  // regardless. Comfortably longer than a one-line greeting.
+  private static readonly GREET_FALLBACK_MS = 6000;
 
   async connect(): Promise<void> {
     // Guard against double-connect (e.g. rapid PTT taps): a live/connecting
@@ -63,14 +81,17 @@ export class VoiceClient {
     const g = this.gen;
     setState('connecting');
     this.glow.setState('connecting');
+    // Greet only on a fresh, user-initiated connect — not on a transient
+    // auto-reconnect (which would replay "How are you, sir?"). Capture it now:
+    // session_ready resets reconnectAttempts, so we couldn't re-derive it there.
+    const greet = this.reconnectAttempts === 0;
+    this.greetRequested = greet;
     let ticket: string;
     try {
       const res = await fetch('/api/jarvis/ws-ticket', {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-        // Greet only on a fresh, user-initiated connect — not on a transient
-        // auto-reconnect (which would replay "How are you, sir?").
-        body: JSON.stringify({ greet: this.reconnectAttempts === 0 }),
+        body: JSON.stringify({ greet }),
       });
       if (g !== this.gen) return; // disconnected while the ticket was in flight
       if (res.status === 503) {
@@ -136,6 +157,8 @@ export class VoiceClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.endGreeting(); // clear greeting protection + its safety timer
+    this.greetRequested = false;
     this.closing = true;
     this.stopListening();
     this.glow.dispose();
@@ -206,6 +229,32 @@ export class VoiceClient {
     this.worklet = null;
   }
 
+  // ── greeting protection ───────────────────────────────────────────
+  /** Start the safety timer that opens the mic if the greeting never produces a
+   *  speaking_stop (so Jarvis can't get stuck deaf). Generation-guarded so a
+   *  late fire after disconnect() is a no-op. */
+  private armGreetFallback(): void {
+    if (this.greetTimer !== null) clearTimeout(this.greetTimer);
+    const g = this.gen;
+    this.greetTimer = setTimeout(() => {
+      this.greetTimer = null;
+      if (g !== this.gen || this.closing || !this.greetingActive) return;
+      this.endGreeting();
+      if (this.wantMic) void this.startListening();
+    }, VoiceClient.GREET_FALLBACK_MS);
+  }
+
+  /** Clear greeting protection: drop the active flag and the safety timer.
+   *  Idempotent; called by the greeting's speaking_stop, the fallback, and
+   *  disconnect(). */
+  private endGreeting(): void {
+    this.greetingActive = false;
+    if (this.greetTimer !== null) {
+      clearTimeout(this.greetTimer);
+      this.greetTimer = null;
+    }
+  }
+
   /** Create + resume the playback context and gain. Synchronous + idempotent so
    *  it can run inside a click gesture; the capture worklet loads separately. */
   private ensurePlaybackCtx(): void {
@@ -239,7 +288,8 @@ export class VoiceClient {
       if (data.type !== 'audio' || !data.buffer) return;
       // Instant barge-in: if Jarvis is mid-speech and the user starts talking,
       // cut Jarvis off right away rather than waiting for Nova's slower signal.
-      if (this.isSpeaking() && rms16(data.buffer) > BARGEIN_RMS) {
+      // Suppressed while the opening greeting plays so it can't self-clip.
+      if (!this.greetingActive && this.isSpeaking() && rms16(data.buffer) > BARGEIN_RMS) {
         if (++this.bargeFrames >= BARGEIN_FRAMES) {
           this.bargeFrames = 0;
           this.bargein();
@@ -319,7 +369,19 @@ export class VoiceClient {
         this.bargingIn = false;
         // Only open the mic if the user still wants it (push-to-talk may already
         // have been released before the socket became ready).
-        if (this.wantMic) void this.startListening();
+        if (this.wantMic) {
+          if (this.greetRequested) {
+            // Fresh session: hold the mic so the greeting (which plays moments
+            // from now) can't trip barge-in on its own first frame. The mic
+            // opens on the greeting's first speaking_stop (below), or via the
+            // safety timer if the greeting never arrives.
+            this.greetingActive = true;
+            this.armGreetFallback();
+          } else {
+            // Reconnect: no greeting, resume capture immediately as before.
+            void this.startListening();
+          }
+        }
         break;
       case 'audio_out':
         if (this.bargingIn) break; // discard until barge_in_ack
@@ -350,7 +412,13 @@ export class VoiceClient {
         break;
       }
       case 'speaking_stop':
-        if (this.listening) {
+        if (this.greetingActive) {
+          // The greeting just finished: clear protection and open the mic now,
+          // so the user hears the whole greeting and only then starts being
+          // heard. Normal barge-in is active from this point on.
+          this.endGreeting();
+          if (this.wantMic) void this.startListening();
+        } else if (this.listening) {
           setState('listening');
           this.glow.setState('listening');
         }
