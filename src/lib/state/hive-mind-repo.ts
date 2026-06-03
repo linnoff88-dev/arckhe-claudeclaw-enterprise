@@ -67,6 +67,7 @@ export async function logToHive(args: {
   const createdAt = new Date();
   const dateKey = createdAt.toISOString().slice(0, 10).replace(/-/g, '');
   const tsMs = createdAt.getTime();
+  const importance = args.importance ?? 50;
   const note: HiveNote = {
     id,
     authorAgentId: args.authorAgentId,
@@ -74,9 +75,14 @@ export async function logToHive(args: {
     content: args.content,
     ...(args.topic ? { topic: args.topic } : {}),
     tags: args.tags ?? [],
-    importance: args.importance ?? 50,
+    importance,
     createdAt: createdAt.toISOString(),
   };
+  // Activate the table's TTL (attribute name `ttl`, epoch seconds). Without a
+  // ttl attribute on the item DynamoDB never expires it, so the table — and
+  // the searchHiveText scan corpus — would grow without bound. Higher-
+  // importance notes live longer: 60 days floor, up to ~360 days at imp 100.
+  const ttl = Math.floor(tsMs / 1000) + (60 + importance * 3) * 86_400;
   await ddb().send(
     new PutCommand({
       TableName: TABLE,
@@ -88,6 +94,7 @@ export async function logToHive(args: {
         ...(args.topic
           ? { GSI2PK: `TOPIC#${args.topic}`, GSI2SK: `TS#${tsMs}#${id}` }
           : {}),
+        ttl,
         ...note,
       },
     }),

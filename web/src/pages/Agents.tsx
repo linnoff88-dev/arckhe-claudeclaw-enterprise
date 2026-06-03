@@ -8,6 +8,7 @@ import { SkeletonCard } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
 import { EmptySearch, EmptyBot, SuccessCheck } from '../components/Icons';
 import { Button } from '../components/Button';
+import { Toggle } from '../components/Toggle';
 import { TldrBar } from '../components/TldrBar';
 import { Badge } from '../components/Badge';
 import { ConfirmDialog } from '../components/Modal';
@@ -229,13 +230,17 @@ function AgentCard({ agent, onRefresh }: { agent: AgentSummary; onRefresh: () =>
             </div>
 
             <div class="flex gap-2 pt-3 border-t border-border" onClick={(e) => e.preventDefault()}>
-              <button
-                onClick={toggleStatus}
-                disabled={busy}
-                class="text-caption text-secondary hover:text-primary disabled:opacity-50 font-medium transition-colors"
+              <Toggle
+                size="sm"
+                checked={agent.status === 'active'}
+                busy={busy}
+                ariaLabel={agent.status === 'active' ? 'Active, switch off to deactivate' : 'Deactivated, switch on to activate'}
+                onChange={() => toggleStatus()}
               >
-                {agent.status === 'active' ? 'Deactivate' : 'Activate'}
-              </button>
+                <span class="text-caption font-medium text-secondary">
+                  {agent.status === 'active' ? 'Active' : 'Off'}
+                </span>
+              </Toggle>
               {!['main', 'ops', 'research'].includes(agent.id) && (
                 <button
                   onClick={() => setDeleteOpen(true)}

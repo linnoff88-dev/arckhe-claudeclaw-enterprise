@@ -126,24 +126,48 @@ export async function listMemoriesForChat(
   return (out.Items ?? []).map((i) => toMemory(agentId, i as MemoryItem));
 }
 
-/** Top-N by importance (then recency) across all chats for an agent. */
+/**
+ * Half-life (days) for read-time importance decay. A memory's *stored*
+ * importance is never mutated; we only down-weight it for ranking as it ages
+ * so stale facts stop sitting permanently at the top of the prompt window.
+ */
+const IMPORTANCE_HALF_LIFE_DAYS = 45;
+
+/**
+ * Effective importance, used for ranking only. Decays exponentially with age.
+ * Deliberately-saved memories (`source: 'user'`, i.e. an explicit add_memory)
+ * decay toward a floor rather than to zero, so an intentional fact outlives an
+ * auto-ingested one of equal raw importance.
+ */
+function effectiveImportance(m: Memory, nowMs: number): number {
+  const ageDays = Math.max(0, (nowMs - Date.parse(m.createdAt)) / 86_400_000);
+  const decay = Math.exp(-ageDays / IMPORTANCE_HALF_LIFE_DAYS);
+  const floor = m.source === 'user' ? 0.5 : 0;
+  return m.importance * (floor + (1 - floor) * decay);
+}
+
+/** Top-N by effective (age-decayed) importance, then recency, for an agent. */
 export async function topMemoriesByImportance(
   agentId: string,
   chatId: string,
   limit = 10,
 ): Promise<Memory[]> {
+  const now = Date.now();
+  const byEffective = (a: Memory, b: Memory) =>
+    effectiveImportance(b, now) - effectiveImportance(a, now) ||
+    b.createdAt.localeCompare(a.createdAt);
+
   const recent = await listMemoriesForChat(agentId, chatId, 50);
   if (recent.length < 50) {
-    return recent
-      .sort((a, b) => b.importance - a.importance || b.createdAt.localeCompare(a.createdAt))
-      .slice(0, limit);
+    return recent.sort(byEffective).slice(0, limit);
   }
-  // Memory count >= 50: use GSI1 (sorted by importance desc) so we don't
-  // silently drop high-importance older memories beyond the recent-50 window.
+  // Memory count >= 50: pull a candidate pool from gsi1-importance (sorted by
+  // *stored* importance desc) so we don't silently drop high-importance older
+  // memories beyond the recent-50 window, then re-rank by effective importance.
   const out = await ddb().send(
     new QueryCommand({
       TableName: TABLE,
-      IndexName: 'gsi1',
+      IndexName: 'gsi1-importance',
       KeyConditionExpression: 'GSI1PK = :pk',
       ExpressionAttributeValues: {
         ':pk': `AGENT#${agentId}`,
@@ -157,6 +181,7 @@ export async function topMemoriesByImportance(
   const items = (out.Items ?? []) as MemoryItem[];
   return items
     .map((i) => toMemory(agentId, i))
+    .sort(byEffective)
     .slice(0, limit);
 }
 

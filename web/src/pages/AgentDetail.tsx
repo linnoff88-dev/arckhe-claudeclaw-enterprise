@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { api, getToken } from '../lib/api';
 import { Button } from '../components/Button';
+import { Toggle } from '../components/Toggle';
 import { Select } from '../components/Select';
 import { Badge } from '../components/Badge';
 import { StatusDot } from '../components/StatusDot';
@@ -736,12 +737,15 @@ function SettingsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
         <p class="text-body-sm text-secondary mb-4">
           {agent.status === 'active' ? 'This agent is currently processing messages.' : 'This agent is deactivated and will not process messages.'}
         </p>
-        <Button
-          variant={agent.status === 'active' ? 'danger' : 'primary'}
-          onClick={() => setDeactivateOpen(true)}
+        <Toggle
+          checked={agent.status === 'active'}
+          ariaLabel={agent.status === 'active' ? 'Agent active, switch off to deactivate' : 'Agent deactivated, switch on to activate'}
+          onChange={() => setDeactivateOpen(true)}
         >
-          {agent.status === 'active' ? 'Deactivate Agent' : 'Activate Agent'}
-        </Button>
+          <span class={`text-body-sm font-medium ${agent.status === 'active' ? 'text-success' : 'text-muted'}`}>
+            {agent.status === 'active' ? 'Active' : 'Deactivated'}
+          </span>
+        </Toggle>
       </div>
 
       <div class="bg-surface border border-border rounded-xl p-6">

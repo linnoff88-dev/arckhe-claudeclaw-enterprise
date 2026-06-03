@@ -9,6 +9,7 @@ import {
 import { Skeleton } from '../components/Skeleton';
 import { BarChart } from '../components/BarChart';
 import { TldrBar } from '../components/TldrBar';
+import { Toggle } from '../components/Toggle';
 import { hasCapability } from '../lib/auth';
 import { toast } from '../components/Toast';
 
@@ -318,15 +319,17 @@ export function Cost() {
               >
                 Run check now
               </button>
-              <button
-                onClick={toggleWatch}
-                disabled={watchBusy || watchEnabled === null}
-                class={`px-3 py-2 text-body-sm rounded-lg font-medium disabled:opacity-50 transition-colors ${
-                  watchEnabled ? 'bg-success/15 text-success' : 'bg-primary/10 text-primary hover:bg-primary/20'
-                }`}
+              <Toggle
+                checked={!!watchEnabled}
+                busy={watchBusy}
+                disabled={watchEnabled === null}
+                ariaLabel={watchEnabled ? 'Daily cost watch on' : 'Daily cost watch off'}
+                onChange={() => toggleWatch()}
               >
-                {watchEnabled === null ? '...' : watchEnabled ? 'Daily watch: ON' : 'Enable daily watch'}
-              </button>
+                <span class="text-body-sm font-medium text-secondary whitespace-nowrap">
+                  {watchEnabled === null ? 'Daily watch …' : watchEnabled ? 'Daily watch on' : 'Daily watch off'}
+                </span>
+              </Toggle>
             </div>
           </div>
         </div>

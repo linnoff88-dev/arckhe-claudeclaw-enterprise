@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'preact/hooks';
 import { api } from '../lib/api';
 import { currentLabel, hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
+import { Toggle } from '../components/Toggle';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { Modal } from '../components/Modal';
@@ -191,9 +192,19 @@ export function Panic() {
             <dd class="text-primary">{snapshotCount}</dd>
           </dl>
           {canControl && (
-            <div class="flex gap-3 items-center">
-              <Button variant="primary" onClick={() => setAction('restore')}>Restore from snapshot</Button>
-              <InfoTooltip term="restore" />
+            <div class="flex gap-4 items-center flex-wrap">
+              <Toggle
+                checked
+                tone="danger"
+                busy={busy || propagating > 0}
+                ariaLabel="Panic active, switch off to restore from snapshot"
+                onChange={() => setAction('restore')}
+              >
+                <span class="text-body-sm font-medium text-danger inline-flex items-center gap-1">
+                  Panic active — switch off to restore
+                  <InfoTooltip term="restore" />
+                </span>
+              </Toggle>
               <Button variant="danger" onClick={() => setAction('force')}>Force release</Button>
               <InfoTooltip term="force release" />
             </div>
@@ -237,7 +248,15 @@ export function Panic() {
                   class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
                 />
               </div>
-              <Button variant="danger" onClick={() => setAction('engage')}>Engage panic</Button>
+              <Toggle
+                checked={false}
+                tone="danger"
+                busy={busy || propagating > 0}
+                ariaLabel="Panic disengaged, switch on to engage panic"
+                onChange={() => setAction('engage')}
+              >
+                <span class="text-body-sm font-medium text-secondary">Panic disengaged — switch on to engage</span>
+              </Toggle>
             </>
           )}
         </div>

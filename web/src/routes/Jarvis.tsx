@@ -25,6 +25,7 @@ import {
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { OrbCanvas } from '../components/OrbCanvas';
+import { Toggle } from '../components/Toggle';
 import '../lib/jarvis/jarvis.css';
 
 const STATUS: Record<JarvisSessionState, string> = {
@@ -165,18 +166,17 @@ export function Jarvis() {
             Send
           </button>
         </form>
-        <label class="flex items-center gap-2 text-body-sm cursor-pointer whitespace-nowrap" style={{ color: '#8fb6c8' }}>
-          <input
-            type="checkbox"
-            checked={ptt}
-            onChange={(e) => {
-              const on = (e.target as HTMLInputElement).checked;
-              jarvisPushToTalk.value = on;
-              localStorage.setItem('cce_jarvis_ptm', String(on));
-            }}
-          />
-          Push-to-talk
-        </label>
+        <Toggle
+          size="sm"
+          checked={ptt}
+          ariaLabel="Push-to-talk"
+          onChange={(on) => {
+            jarvisPushToTalk.value = on;
+            localStorage.setItem('cce_jarvis_ptm', String(on));
+          }}
+        >
+          <span class="text-body-sm whitespace-nowrap" style={{ color: '#8fb6c8' }}>Push-to-talk</span>
+        </Toggle>
       </div>
     </div>
   );

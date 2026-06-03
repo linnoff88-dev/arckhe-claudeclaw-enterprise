@@ -40,6 +40,8 @@ interface WRMessage {
   type: 'user' | 'agent' | 'system';
   text: string;
   ts: number;
+  /** True while an agent reply is still streaming in. */
+  streaming?: boolean;
 }
 
 export function WarRoom() {
@@ -82,42 +84,125 @@ export function WarRoom() {
     } catch { /* war room might not have meetings endpoint yet */ }
   }
 
-  function connectSSE(roomId: string) {
+  // Insert or replace a message by id, so a streamed reply finalised by
+  // agent_done and the same turn arriving later via /history never double up.
+  function upsertMessage(msg: WRMessage) {
+    setMessages((prev) => {
+      const i = prev.findIndex((m) => m.id === msg.id);
+      if (i === -1) return [...prev, msg];
+      const next = prev.slice();
+      next[i] = msg;
+      return next;
+    });
+  }
+
+  async function openRoom(roomId: string) {
     eventSourceRef.current?.close();
+    setSelectedRoom(roomId);
     setMessages([]);
     const token = getToken();
+
+    // Load the existing transcript first, so re-opening a room shows its
+    // history instead of a blank pane, then stream only events after the last
+    // seq to avoid replaying what we already have.
+    let sinceSeq = 0;
+    try {
+      const res = await fetch(`/api/warroom/${roomId}/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
+        setMessages(
+          turns.map((t) => ({
+            id: `s${t.seq}`,
+            from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
+            type: t.type,
+            text: t.content,
+            ts: Date.parse(t.ts ?? '') || Date.now(),
+          })),
+        );
+        sinceSeq = turns.reduce((mx, t) => Math.max(mx, t.seq), 0);
+      }
+    } catch { /* fall back to empty history + live stream */ }
+
     // Stream lives at /api/warroom/:id/stream and accepts the token as a query
     // param (EventSource cannot set an Authorization header).
-    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
+    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}&sinceSeq=${sinceSeq}`);
     es.onmessage = (e) => {
       try {
         const event = JSON.parse(e.data);
-        // The server emits typed channel events; only render conversation
-        // turns. Ignore keepalive pings and lifecycle events.
-        if (event.type === 'turn_start') {
-          const speaker = String(event.speaker ?? 'agent');
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: String(event.turnId ?? event.ts ?? Date.now()),
+        switch (event.type) {
+          // The human turn. Agent turns arrive via agent_typing/chunk/done.
+          case 'turn_start': {
+            const speaker = String(event.speaker ?? 'user');
+            upsertMessage({
+              id: `s${event.turnId}`,
               from: speaker,
-              type: speaker === 'dashboard' ? 'user' : 'agent',
+              type: speaker === 'system' ? 'system' : 'user',
               text: String(event.content ?? ''),
-              ts: Number(event.ts ?? Date.now()),
-            },
-          ]);
-        } else if (event.type === 'meeting_ended') {
-          setMessages((prev) => [
-            ...prev,
-            { id: `ended-${Date.now()}`, from: 'system', type: 'system', text: 'Meeting ended.', ts: Date.now() },
-          ]);
+              ts: Date.parse(event.ts ?? '') || Date.now(),
+            });
+            break;
+          }
+          // An agent started composing — show a typing bubble.
+          case 'agent_typing': {
+            const agentId = String(event.agentId);
+            setMessages((prev) =>
+              prev.some((m) => m.id === `live:${agentId}`)
+                ? prev
+                : [...prev, { id: `live:${agentId}`, from: agentId, type: 'agent', text: '', ts: Date.now(), streaming: true }],
+            );
+            break;
+          }
+          // Streamed delta — append to that agent's live bubble.
+          case 'agent_chunk': {
+            const agentId = String(event.agentId);
+            const delta = String(event.delta ?? '');
+            setMessages((prev) => {
+              const id = `live:${agentId}`;
+              if (!prev.some((m) => m.id === id)) {
+                return [...prev, { id, from: agentId, type: 'agent', text: delta, ts: Date.now(), streaming: true }];
+              }
+              return prev.map((m) => (m.id === id ? { ...m, text: m.text + delta } : m));
+            });
+            break;
+          }
+          // Reply finished — replace the live bubble with the committed turn.
+          case 'agent_done': {
+            const agentId = String(event.agentId);
+            const text = String(event.text ?? '');
+            const seq = Number(event.seq);
+            setMessages((prev) => {
+              const withoutLive = prev.filter((m) => m.id !== `live:${agentId}`);
+              const committed: WRMessage = { id: `s${seq}`, from: agentId, type: 'agent', text, ts: Date.now() };
+              const i = withoutLive.findIndex((m) => m.id === committed.id);
+              if (i === -1) return [...withoutLive, committed];
+              const next = withoutLive.slice();
+              next[i] = committed;
+              return next;
+            });
+            break;
+          }
+          case 'system_note': {
+            setMessages((prev) => [...prev, { id: `sys${prev.length}-${Date.now()}`, from: 'system', type: 'system', text: String(event.text ?? ''), ts: Date.now() }]);
+            break;
+          }
+          // Round finished — clear any leftover empty typing bubbles.
+          case 'turn_complete': {
+            setMessages((prev) => prev.filter((m) => !(m.streaming && !m.text)));
+            break;
+          }
+          case 'meeting_ended': {
+            setMessages((prev) => [...prev, { id: `ended-${Date.now()}`, from: 'system', type: 'system', text: 'Meeting ended.', ts: Date.now() }]);
+            break;
+          }
         }
       } catch { /* skip malformed event */ }
     };
     es.onerror = () => { setConnected(false); };
     es.onopen = () => { setConnected(true); };
     eventSourceRef.current = es;
-    setSelectedRoom(roomId);
   }
 
   async function createRoom() {
@@ -134,7 +219,7 @@ export function WarRoom() {
       if (res.ok) {
         const meeting: Meeting = await res.json();
         await loadRooms();
-        if (meeting.meetingId) connectSSE(meeting.meetingId);
+        if (meeting.meetingId) openRoom(meeting.meetingId);
       }
     } catch { /* ignore */ }
     setCreating(false);
@@ -194,7 +279,7 @@ export function WarRoom() {
             {rooms.map((r) => (
               <button
                 key={r.id}
-                onClick={() => connectSSE(r.id)}
+                onClick={() => openRoom(r.id)}
                 class={`w-full text-left px-3 py-2.5 rounded-lg transition-colors text-body-sm
                   ${selectedRoom === r.id ? 'bg-primary/10 text-primary font-medium' : 'text-secondary hover:bg-surface-hover'}`}
               >
@@ -216,7 +301,15 @@ export function WarRoom() {
             <>
               <div class="px-4 py-3 border-b border-border flex items-center gap-2">
                 <span class={`w-2 h-2 rounded-full ${connected ? 'bg-success' : 'bg-danger'}`} />
-                <span class="text-body-sm font-medium text-primary">{selectedRoom}</span>
+                <span class="text-body-sm font-medium text-primary truncate">
+                  {rooms.find((r) => r.id === selectedRoom)?.topic || 'War Room'}
+                </span>
+                {(() => {
+                  const agents = rooms.find((r) => r.id === selectedRoom)?.agents ?? [];
+                  return agents.length > 0
+                    ? <span class="text-caption text-muted truncate">· {agents.join(', ')}</span>
+                    : null;
+                })()}
               </div>
               <div class="flex-1 overflow-y-auto p-4 space-y-3">
                 {messages.map((m) => (
@@ -228,12 +321,33 @@ export function WarRoom() {
                         ? 'bg-warning/10 text-warning border border-warning/20 rounded-bl-sm'
                         : 'bg-bg-sunken border border-border rounded-bl-sm'}`}>
                       {m.type !== 'user' && <p class="text-caption font-semibold mb-1">{m.from}</p>}
-                      <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>
+                      {m.streaming && !m.text
+                        ? <span class="text-caption text-muted animate-pulse">typing…</span>
+                        : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
                     </div>
                   </div>
                 ))}
                 <div ref={messagesEndRef} />
               </div>
+              {(() => {
+                const ags = rooms.find((r) => r.id === selectedRoom)?.agents ?? [];
+                if (!ags.length) return null;
+                return (
+                  <div class="px-4 pt-3 -mb-1 flex flex-wrap items-center gap-1.5">
+                    <span class="text-caption text-muted mr-1">Tag an agent to direct your question:</span>
+                    {ags.map((a) => (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => setInput((v) => `${v.replace(/\s*$/, '')} @${a} `.replace(/^\s+/, ''))}
+                        class="px-2 py-0.5 rounded-full text-caption font-medium bg-bg-elevated text-secondary border border-border hover:border-primary hover:text-primary transition-colors"
+                      >
+                        @{a}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
               <form
                 onSubmit={(e) => { e.preventDefault(); sendMessage(); }}
                 class="p-4 border-t border-border flex gap-3"
@@ -241,7 +355,7 @@ export function WarRoom() {
                 <input
                   value={input}
                   onInput={(e) => setInput((e.target as HTMLInputElement).value)}
-                  placeholder="Type a message..."
+                  placeholder="Message the room, or @tag an agent..."
                   class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted"
                 />
                 <Button type="submit" disabled={!input.trim()}>Send</Button>

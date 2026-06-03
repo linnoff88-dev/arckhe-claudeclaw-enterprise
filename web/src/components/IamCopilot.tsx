@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api, type IamDraftResult, type IamApplyAction } from '../lib/api';
 import { toast } from './Toast';
+import { Toggle } from './Toggle';
 
 const FINDING_STYLE: Record<string, string> = {
   ERROR: 'text-danger bg-danger/10',
@@ -100,7 +101,9 @@ export function IamCopilot() {
         ...(action.includes('role') ? { roleName } : {}),
         ...(action.includes('user') ? { userName } : {}),
         ...(action === 'attach_role_policy' || action === 'attach_user_policy' ? { policyArn } : {}),
-        ...(needsDoc || action === 'create_policy' ? { policyName } : {}),
+        // needsDoc already covers create_policy, so the extra check was both
+        // redundant and a type error (action is narrowed by this point).
+        ...(needsDoc ? { policyName } : {}),
       });
       toast(r.detail + (r.arn ? ` (${r.arn})` : ''), 'success');
       setConfirm(false);
@@ -221,9 +224,13 @@ aws iam put-role-policy --role-name ROLE --policy-name ${policyName || 'NAME'} -
             <div class="border-t border-border pt-4">
               <div class="flex items-center justify-between mb-1">
                 <span class="text-caption text-primary uppercase tracking-wider">Apply from dashboard · armed</span>
-                <button onClick={toggleApply} disabled={armBusy} class="text-caption text-muted hover:text-danger disabled:opacity-50">
-                  {armBusy ? '…' : 'Disarm'}
-                </button>
+                <Toggle
+                  checked
+                  tone="danger"
+                  busy={armBusy}
+                  ariaLabel="In-dashboard apply armed, switch off to disarm"
+                  onChange={() => toggleApply()}
+                />
               </div>
               <div class="flex flex-wrap gap-2 mt-2">
                 <select
@@ -278,13 +285,15 @@ aws iam put-role-policy --role-name ROLE --policy-name ${policyName || 'NAME'} -
                 In-dashboard apply is disabled (safe default). Drafting, validation, and the commands
                 above all work without it. Arming lets this dashboard write IAM directly.
               </p>
-              <button
-                onClick={toggleApply}
-                disabled={armBusy}
-                class="px-3 py-2 text-body-sm rounded-lg font-medium bg-danger/10 text-danger hover:bg-danger/20 disabled:opacity-50 transition-colors"
+              <Toggle
+                checked={false}
+                tone="danger"
+                busy={armBusy}
+                ariaLabel="In-dashboard apply disarmed, switch on to arm"
+                onChange={() => toggleApply()}
               >
-                {armBusy ? 'Arming…' : 'Enable apply (arm)'}
-              </button>
+                <span class="text-body-sm font-medium text-secondary">{armBusy ? 'Arming…' : 'Enable apply (arm)'}</span>
+              </Toggle>
             </div>
           )}
         </div>

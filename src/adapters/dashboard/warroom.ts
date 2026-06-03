@@ -10,6 +10,7 @@ import {
 } from '../../lib/warroom/meetings-repo.js';
 import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
 import { getChannel } from '../../lib/warroom/events.js';
+import { orchestrateWarroomTurn } from '../../lib/warroom/orchestrator.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 import {
@@ -99,7 +100,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     }>();
     const meeting = await createMeeting({
       createdBy: body.createdBy ?? 'dashboard',
-      title: body.title ?? 'War Room',
+      // Default an empty/whitespace topic so inert "Untitled" rooms can't slip
+      // through (?? only catches undefined, not '').
+      title: body.title?.trim() || 'War Room',
       participants: body.participants ?? [],
       toolPolicyOverride: body.toolPolicyOverride,
       importMemoriesFrom: body.importMemoriesFrom,
@@ -158,6 +161,12 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
       detail: { meetingId, seq: turn.seq, speaker: turn.speaker },
       result: 'ok',
     });
+
+    // Fan the user turn out to the participant agents. Fire-and-forget: the
+    // agent replies stream back to the client over the SSE channel, so we
+    // return the user turn immediately rather than blocking on Bedrock. The
+    // orchestrator never throws (it surfaces failures as system_note turns).
+    void orchestrateWarroomTurn({ meetingId, userTurnSeq: turn.seq, userText: turn.content });
 
     return c.json(turn);
   });

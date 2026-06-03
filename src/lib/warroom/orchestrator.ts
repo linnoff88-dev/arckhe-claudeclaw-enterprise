@@ -1,0 +1,211 @@
+/**
+ * War Room orchestrator — the piece that turns a meeting into an actual
+ * multi-agent conversation instead of an echo.
+ *
+ * On each *user* turn we fan out to the meeting's participant agents. Every
+ * agent runs once through the normal agent runner (`runAgentTurn`), so all the
+ * usual guardrails apply automatically and for free: the bedrock_global and
+ * cost_cap_per_day kill switches, sessions_frozen, the Bedrock guardrail, DLP
+ * egress scanning, per-identity rate limits, and usage/cost accounting. Each
+ * reply is persisted as an 'agent' turn and streamed to subscribers over the
+ * meeting channel.
+ *
+ * Why this is safe and bounded:
+ *  - We only orchestrate on user turns and never re-trigger on agent turns, so
+ *    agents cannot loop talking to each other.
+ *  - Each participant answers at most once per user turn.
+ *  - Fan-out is capped at MAX_PARTICIPANTS_PER_TURN so one message can never
+ *    spawn an unbounded (or unboundedly expensive) number of Bedrock calls.
+ *  - It runs sequentially, so each agent sees the prior agents' replies from
+ *    this round — that is what makes it read like a discussion.
+ *  - On a hard stop (kill switch / cost cap) we stop the whole round instead of
+ *    burning spend on the remaining agents.
+ *  - It never throws: it is invoked fire-and-forget from the turn handler, so
+ *    any failure is surfaced as a system_note and logged, never propagated.
+ */
+
+import {
+  runAgentTurn,
+  KillSwitchActiveError,
+  CostCapExceededError,
+} from '../../agent/agent-loop.js';
+import { getMeeting } from './meetings-repo.js';
+import { publishTurn, getHistory } from './publisher.js';
+import { getChannel } from './events.js';
+import { isKillSwitchActive } from '../state/kill-switches-repo.js';
+import { logger } from '../../observability/logger.js';
+import type { Meeting, WarroomTurn } from './types.js';
+
+// Bound the fan-out. Participants beyond this many do not respond to a given
+// message (they remain in the room and still see the transcript).
+const MAX_PARTICIPANTS_PER_TURN = 5;
+// How many trailing transcript turns each agent is shown as context.
+const MAX_CONTEXT_TURNS = 24;
+// Per-turn content clamp so a single long message can't blow the prompt.
+const MAX_TURN_CHARS = 1200;
+
+function speakerLabel(t: WarroomTurn): string {
+  if (t.type === 'user') return `User (${t.speaker})`;
+  if (t.type === 'system') return 'System';
+  return t.agentId || t.speaker || 'agent';
+}
+
+/**
+ * Parse @mentions from a user message, resolved against the room's participant
+ * ids. `@all` / `@everyone` / `@room` target the whole room. Returns the matched
+ * participant ids in participant order (deduped). Empty => no targeting, so the
+ * caller fans out to everyone. Only current participants can be targeted; the @
+ * must not be glued to a preceding word char, so "user@ops.com" never matches.
+ */
+export function parseMentions(text: string, participants: string[]): string[] {
+  if (!text) return [];
+  if (/(?:^|[^\w])@(?:all|everyone|room)\b/i.test(text)) return [...participants];
+  return participants.filter((p) => {
+    const esc = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^\\w])@${esc}\\b`, 'i').test(text);
+  });
+}
+
+/**
+ * Render the room as a single framing prompt for one agent. We pass the whole
+ * transcript inside one user message (rather than as multi-role history) so we
+ * never trip Bedrock's strict user/assistant alternation with N speakers.
+ */
+function buildContextPrompt(
+  meeting: Meeting,
+  history: WarroomTurn[],
+  agentId: string,
+  directed: boolean,
+): string {
+  const recent = history.slice(-MAX_CONTEXT_TURNS);
+  const transcript = recent
+    .map((t) => `[${speakerLabel(t)}]: ${t.content.slice(0, MAX_TURN_CHARS)}`)
+    .join('\n');
+  const others = (meeting.participants ?? []).filter((p) => p !== agentId);
+  return [
+    `You are "${agentId}", one of several AI agents in a live War Room working session.`,
+    `Meeting topic: ${meeting.title || 'War Room'}.`,
+    others.length
+      ? `Other participants: ${others.join(', ')}.`
+      : 'You are the only agent present.',
+    '',
+    'Transcript so far (most recent last):',
+    transcript || '(no messages yet)',
+    '',
+    directed
+      ? `You were directly tagged (@${agentId}) in the latest message. Answer it head-on from your own area of expertise.`
+      : '',
+    `Respond as ${agentId} only. Be concise — a few sentences. Address the latest message, and build on or respectfully challenge what other agents said rather than repeating it. Speak only for yourself, and do not prefix your reply with your own name.`,
+  ].join('\n');
+}
+
+export interface OrchestrateOptions {
+  meetingId: string;
+  /** Seq of the user turn that triggered this round; used for turn_complete. */
+  userTurnSeq: number;
+  /** The user message text, parsed for @mentions to target specific agents. */
+  userText: string;
+}
+
+export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<void> {
+  const { meetingId, userTurnSeq, userText } = opts;
+  const channel = getChannel(meetingId);
+  try {
+    // Defense in depth: the router already gates on warroom_disabled, but the
+    // orchestrator runs async so we re-check before spending anything.
+    const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
+    if (disabled.active) return;
+
+    const meeting = await getMeeting(meetingId);
+    if (!meeting || meeting.status !== 'active') return;
+
+    const all = meeting.participants ?? [];
+    if (all.length === 0) {
+      const note = await publishTurn(
+        meetingId,
+        'system',
+        'system',
+        'No agents are in this room, so there is no one to respond. Add participants when you create the room.',
+      );
+      channel.emit({ type: 'system_note', text: note.content });
+      return;
+    }
+
+    // @mention targeting: if the user tagged specific agents, only they answer
+    // (each told it was directly addressed). Otherwise everyone weighs in,
+    // capped to bound cost.
+    const mentioned = parseMentions(userText, all);
+    const targeted = mentioned.length > 0;
+    const responders = (targeted ? mentioned : all).slice(0, MAX_PARTICIPANTS_PER_TURN);
+
+    if (!targeted && /(?:^|[^\w])@[\w-]+/.test(userText)) {
+      const note = await publishTurn(
+        meetingId,
+        'system',
+        'system',
+        'No tagged agent is in this room, so everyone will weigh in. Add the agent as a participant to address it directly.',
+      );
+      channel.emit({ type: 'system_note', text: note.content });
+    } else if (!targeted && all.length > MAX_PARTICIPANTS_PER_TURN) {
+      const note = await publishTurn(
+        meetingId,
+        'system',
+        'system',
+        `Only the first ${MAX_PARTICIPANTS_PER_TURN} participants respond per message, to bound cost.`,
+      );
+      channel.emit({ type: 'system_note', text: note.content });
+    }
+
+    // Snapshot the transcript including the just-posted user turn. We append
+    // each reply locally so later agents in this round see earlier ones.
+    const history = await getHistory(meetingId, 0, 100);
+
+    for (const agentId of responders) {
+      channel.emit({ type: 'agent_typing', agentId });
+      try {
+        const prompt = buildContextPrompt(meeting, history, agentId, targeted);
+        let prev = '';
+        const resp = await runAgentTurn({
+          agentId,
+          // Give each room its own per-agent memory/context namespace.
+          chatId: `warroom:${meetingId}`,
+          userText: prompt,
+          history: [],
+          surface: 'system',
+          onChunk: (cumulative) => {
+            // runAgentTurn reports cumulative text; emit the new delta only.
+            const delta = cumulative.slice(prev.length);
+            prev = cumulative;
+            if (delta) channel.emit({ type: 'agent_chunk', agentId, delta });
+          },
+        });
+        const text = (resp.text || '').trim() || '(no response)';
+        const turn = await publishTurn(meetingId, agentId, 'agent', text, agentId);
+        channel.emit({ type: 'agent_done', agentId, text, seq: turn.seq });
+        history.push(turn);
+      } catch (err) {
+        const hardStop =
+          err instanceof KillSwitchActiveError || err instanceof CostCapExceededError;
+        const msg = err instanceof Error ? err.message : 'agent failed to respond';
+        logger.warn({ meetingId, agentId, err: msg, hardStop }, 'warroom: agent turn failed');
+        const note = await publishTurn(
+          meetingId,
+          'system',
+          'system',
+          hardStop ? `Responses stopped: ${msg}` : `${agentId} could not respond (${msg}).`,
+        ).catch(() => null);
+        if (note) channel.emit({ type: 'system_note', text: note.content });
+        // On a kill switch / cost cap, don't keep spending across the rest.
+        if (hardStop) break;
+      }
+    }
+  } catch (err) {
+    logger.error(
+      { meetingId, err: err instanceof Error ? err.message : String(err) },
+      'warroom: orchestration failed',
+    );
+  } finally {
+    // Always close the round so the UI can clear its "typing" state.
+    channel.emit({ type: 'turn_complete', turnId: String(userTurnSeq) });
+  }
+}
