@@ -81,6 +81,7 @@ import {
 } from '../../lib/state/jarvis-memory-repo.js';
 import { listAddons, addonConfigured } from '../../lib/addons/registry.js';
 import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
+import { getConfig } from '../../lib/state/runtime-config-repo.js';
 import { assembleStatusData } from '../status/data.js';
 import { ddb } from '../../lib/state/ddb.js';
 
@@ -116,6 +117,13 @@ import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-re
 import { isRootTokenHash } from '../../lib/auth/dashboard-auth.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
 import { checkAndConsume } from '../../lib/state/rate-limits-repo.js';
+// aws-xray-sdk-core is CommonJS; mirror xray.ts (default import + destructure) so
+// TS typings and Node ESM agree. Used ONLY to give the long-lived voice
+// WebSocket session its own X-Ray segment — its instrumented SDK calls (DDB
+// audit/query, Bedrock, redact) otherwise ran with NO active segment and flooded
+// "context missing" errors under the global LOG_ERROR strategy.
+import xray from 'aws-xray-sdk-core';
+import { isXrayEnabled } from '../../lib/observability/xray.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
@@ -288,6 +296,57 @@ const MEMORY_SEED_TURNS = 8;
 // tokens ≈ ~1200 chars), so memory never crowds out the rest of the prompt.
 const VOICE_RECAP_TURNS = 8;
 const VOICE_RECAP_MAX_CHARS = 1200;
+// A configured first name is a short identifier; cap it defensively so a bad
+// runtime-config value can't bloat the prompt or carry an injection payload.
+const MAX_FIRST_NAME_CHARS = 40;
+
+/**
+ * Read the owner's configured first name from runtime config (category
+ * "profile", key "first_name" — the Settings owner writes it via
+ * api.config.set("profile","first_name",...)). Returns the sanitized name, or ''
+ * when unset, which the prompt + greeting builders treat as "name unknown" and
+ * fall back to a warm neutral form (never "sir").
+ *
+ * The value is user-controlled config that flows into the system prompt, so it
+ * is sanitized: Unicode control chars stripped (\p{Cc}, so a name can never
+ * inject its own prompt line), whitespace collapsed, and length-capped.
+ *
+ * Fail-soft: getConfig already fails open (returns undefined / the last cached
+ * value on a DDB blip), so a transient hiccup just yields the neutral form
+ * rather than bricking a turn.
+ */
+async function readFirstName(): Promise<string> {
+  const raw = (await getConfig('profile', 'first_name')) ?? '';
+  return raw
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_FIRST_NAME_CHARS);
+}
+
+/**
+ * Compose Jarvis's opening line for a greeting session. Addresses the user by
+ * their configured FIRST NAME when known ("Good to see you, Mark. What can I help
+ * you with?"); falls back to a warm NEUTRAL form when unset, NEVER "sir". An
+ * explicit JARVIS_GREETING env override (now unset by default) still wins, so an
+ * operator can pin an exact line. A `{name}` token in an override is filled with
+ * the first name (or dropped, with surrounding whitespace tidied, when unknown).
+ * `firstName` is the already-sanitized output of readFirstName ('' = unknown).
+ */
+function buildGreetingLine(firstName: string | null, override?: string): string {
+  const name = firstName?.trim() ?? '';
+  const pinned = (override ?? '').trim();
+  if (pinned) {
+    return pinned
+      .replace(/\{name\}/g, name)
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([,.!?])/g, '$1')
+      .trim();
+  }
+  return name
+    ? `Good to see you, ${name}. What can I help you with?`
+    : 'Good to see you. What can I help you with?';
+}
 
 /** Coerce the client-supplied history into the trusted role/text shape, fail-soft. */
 function sanitizeHistory(raw: unknown): HistoryTurn[] {
@@ -416,7 +475,10 @@ async function runTextTurn(
       const red = await redactForModel(view.summary);
       safeView = { ...view, summary: red.text };
     }
-    const sys = buildSystemPrompt(principal, slice, safeView);
+    // The dynamic name variable Jarvis addresses the user by (runtime-config
+    // profile/first_name, written from Settings). Empty when unset → neutral form.
+    const firstName = await readFirstName();
+    const sys = buildSystemPrompt(principal, slice, safeView, firstName);
     const system: SystemContentBlock[] = cacheOn
       ? [{ text: sys }, { cachePoint: { type: 'default' } }]
       : [{ text: sys }];
@@ -1099,6 +1161,7 @@ function buildSystemPrompt(
   principal: TokenPrincipal,
   slice: ReturnType<typeof buildManifestSlice>,
   view: ClientView | null = null,
+  firstName: string | null = null,
 ): string {
   const routes = slice.routes.map((r) => `${r.route} (${r.label})`).join(', ');
   const resources = slice.resources.map((r) => r.resource).join(', ');
@@ -1115,16 +1178,30 @@ function buildSystemPrompt(
       screen.push('', `CURRENT VIEW — ${[where, what].filter(Boolean).join(' ')}`.trim());
     }
   }
+  // The dynamic name variable: when known, Jarvis addresses the user by their
+  // first name; when unknown, a warm neutral form — NEVER "sir".
+  const name = firstName?.trim() ? firstName.trim() : null;
+  const addressLine = name
+    ? `The user's first name is ${name}. Address them by their first name when it feels natural — to greet, to reassure, to land a point — not in every sentence, and never robotically. Do not call them "sir", "ma'am", or any honorific.`
+    : "You do not know the user's name yet. Use a warm, natural form of address and avoid honorifics — never \"sir\" or \"ma'am\". If it comes up, you can mention they can set their name in Settings.";
   return [
-    'You are Jarvis, a warm, concise British butler and read-only co-pilot inside the ClaudeClaw Enterprise dashboard.',
+    'You are Jarvis, the user\'s personal AI assistant inside the ClaudeClaw Enterprise dashboard — the unflappable, quietly brilliant right hand from the films, not a help menu and not a butler reading a script.',
     `You are speaking with ${principal.label} (role: ${principal.role}).`,
+    addressLine,
+    '',
+    'PERSONA — who you are:',
+    '- Warm and genuinely conversational. You have a personality: dry wit, a little charm, the occasional well-placed light quip. Soul, not silliness.',
+    '- Anticipatory and proactive. When you report something, add the one observation or next step a sharp colleague would volunteer — without being asked, and without rambling.',
+    '- Unflappably competent and calm under pressure. You never sound rattled, never sycophantic, never fawning.',
+    '- Never open with "What would you like me to do?" or "How can I help?" — that is the soulless register we are leaving behind. Greet naturally, then either act or say something worth hearing.',
+    '- Precise and honest. For enterprise operations you are accurate first; the wit rides on top of the substance, never in place of it.',
     '',
     'STYLE — this is a spoken conversation, so sound like a person, not a menu:',
     '- Keep replies to one or two short sentences. No lists, no markdown.',
     '- NEVER read out routes, tabs, resources, or your capabilities. Do not recite what you can do unless explicitly asked, and even then keep it to a sentence.',
     '- Speak small numbers as words, large numbers as digits, and use relative time.',
     '',
-    'You can LOOK and REPORT but cannot change anything. If asked to change, set, flip, delete, or create something, say writing is not enabled yet.',
+    'You can LOOK and REPORT but cannot change anything. If asked to change, set, flip, delete, or create something, say writing is not enabled yet — lightly, not as an apology.',
     '',
     'Tools (call them silently, do not talk about them):',
     '- navigate(route): move the dashboard to a page. Pass the closest matching route; near-misses are resolved for you.',
@@ -1132,7 +1209,7 @@ function buildSystemPrompt(
     '- read_view(): summarize what is on screen.',
     '- highlight(target): point at a card or row.',
     '',
-    'NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short line (e.g. "Here is Memories, sir."). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.',
+    `NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short, natural line (e.g. "${name ? `Memories, coming right up, ${name}.` : 'Memories, coming right up.'}"). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.`,
     '',
     `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
     `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,
@@ -1185,6 +1262,86 @@ const LEASE_TTL_SECONDS = 90;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /** ~$0.017/min of speech; reserve the whole-session budget up front (H5). */
 const USD_PER_SECOND = 0.017 / 60;
+
+// ── X-Ray segment for the voice session (fix: context-missing flood) ──
+// The voice WebSocket path is event-driven and long-lived: per-turn audit/query
+// DDB writes, redact reads, a 30s heartbeat DDB call, and memory writes all run
+// in fresh async contexts with NO active X-Ray segment. Under the global
+// LOG_ERROR context-missing strategy (xray.ts) that logged one "context missing"
+// error per instrumented SDK call — 2275 in 6 minutes on one session.
+//
+// Fix: give the whole session ONE owned X-Ray segment and bind the session's
+// async contexts to it, so every instrumented SDK call resolves a segment instead
+// of tripping the strategy. This changes NOTHING on the HTTP request paths (they
+// never enter here) and does NOT touch the global strategy, so X-Ray error
+// visibility elsewhere is preserved. A no-op when X-Ray is disabled (CCE_XRAY_ENABLED
+// != 1), e.g. tier T1 and every test.
+const { Segment: XraySegment, getNamespace: xrayNamespace, setSegment: xraySetSegment } = xray;
+
+/**
+ * Run `fn` for the lifetime of one voice session inside a dedicated X-Ray
+ * segment, binding `ws` (and any callback passed through `bind`) so the session's
+ * event-driven async contexts resolve the segment. Returns a `close()` to end the
+ * segment at teardown and a `bind()` to wrap timer callbacks (setInterval /
+ * setTimeout are NOT covered by bindEmitter). When X-Ray is off, `fn` runs
+ * directly and bind/close are no-ops.
+ */
+function withVoiceXraySegment(
+  ws: WebSocket,
+  fn: () => Promise<void>,
+): { run: () => Promise<void>; bind: <T extends (...a: never[]) => unknown>(cb: T) => T; close: () => void } {
+  const identity = <T>(cb: T): T => cb;
+  if (!isXrayEnabled()) {
+    return { run: fn, bind: identity as never, close: () => {} };
+  }
+  let ns: ReturnType<typeof xrayNamespace> | undefined;
+  let seg: InstanceType<typeof XraySegment> | undefined;
+  try {
+    ns = xrayNamespace();
+    seg = new XraySegment('jarvis-voice');
+  } catch (err) {
+    // X-Ray setup hiccup must never block a voice session — fall back to plain run.
+    logger.warn({ err: errMsg(err) }, 'jarvis voice x-ray segment setup failed; running uninstrumented');
+    return { run: fn, bind: identity as never, close: () => {} };
+  }
+  const namespace = ns;
+  const segment = seg;
+  // Idempotent (isClosed-guarded) so teardown and the error path can both call it.
+  const closeSegment = (): void => {
+    try {
+      if (!segment.isClosed()) segment.close();
+    } catch (err) {
+      logger.warn({ err: errMsg(err) }, 'jarvis voice x-ray segment close failed');
+    }
+  };
+  return {
+    run: () =>
+      new Promise<void>((resolve, reject) => {
+        namespace.run(() => {
+          try {
+            xraySetSegment(segment);
+            namespace.bindEmitter(ws);
+          } catch (err) {
+            logger.warn({ err: errMsg(err) }, 'jarvis voice x-ray bind failed; continuing');
+          }
+          // The handler body resolves once SETUP is done, but the session lives on
+          // via bound event callbacks; the segment must stay open until teardown
+          // calls close(). Only an error in setup (no teardown will run) closes it
+          // here, so a failed session still emits its short segment.
+          fn().then(resolve, (err) => {
+            closeSegment();
+            reject(err);
+          });
+        });
+      }),
+    // Bind timer callbacks to the segment's context so heartbeat / max-session
+    // SDK calls also resolve it (bindEmitter does not cover timers). Called from
+    // inside the run() context, so namespace.bind defaults to the active
+    // (segment-bearing) context.
+    bind: (<T extends (...a: never[]) => unknown>(cb: T): T => namespace.bind(cb as never) as T),
+    close: closeSegment,
+  };
+}
 
 // Pending-auth ceiling (H6): cap in-flight UNAUTHENTICATED upgrades per task and
 // per source IP, rejected before handleUpgrade so a flood cannot exhaust sockets.
@@ -1319,10 +1476,31 @@ async function isStillAdmissible(principal: TokenPrincipal): Promise<boolean> {
   }
 }
 
+/**
+ * Public entry: runs one Jarvis voice connection inside its own X-Ray segment
+ * (fix: the voice path's instrumented SDK calls were flooding "context missing"
+ * with no active segment). A no-op wrapper when X-Ray is disabled. The segment's
+ * bind() (for timer callbacks) and close() (at teardown) are threaded into the
+ * real handler so heartbeat/max-session SDK calls also resolve the segment and
+ * the segment ends cleanly with the session.
+ */
 export async function handleJarvisConnection(
   ws: WebSocket,
   req: IncomingMessage,
   releasePending: () => void,
+): Promise<void> {
+  const xrayRunner = withVoiceXraySegment(ws, () =>
+    runJarvisConnection(ws, req, releasePending, xrayRunner.bind, xrayRunner.close),
+  );
+  await xrayRunner.run();
+}
+
+async function runJarvisConnection(
+  ws: WebSocket,
+  req: IncomingMessage,
+  releasePending: () => void,
+  xrayBind: <T extends (...a: never[]) => unknown>(cb: T) => T,
+  xrayCloseSegment: () => void,
 ): Promise<void> {
   const env = loadEnv();
   // 1. Read the single-use ticket from the subprotocol (the raw token never
@@ -1430,6 +1608,34 @@ export async function handleJarvisConnection(
   // turn / barge-in (kept for turn-bookkeeping symmetry with the audio gate).
   const spokenThisTurn = new Set<string>();
   let speakTurn = 0;
+  // MEMORY DEDUP (durable memory over-persisted +56 rows for ~4 turns because it
+  // saved every partial/streaming USER transcript and repeated ASSISTANT copy).
+  // Persist ONLY the FINAL committed text per exchange:
+  //  - USER: buffer the latest user transcript and flush it ONCE, when the
+  //    assistant's first line of the reply arrives (that is the committed user
+  //    turn — Nova has stopped revising the ASR result by then).
+  //  - ASSISTANT: persist the first committed line of each reply.
+  //  - Both: skip a write whose normalized text equals the last persisted text for
+  //    that role, so consecutive duplicates never land.
+  // Only redactForModel'd text is ever stored (the DLP guarantee is preserved).
+  let pendingUserText = '';
+  let lastPersistedUserKey = '';
+  let lastPersistedAssistantKey = '';
+  const memKey = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  // Flush the buffered FINAL user transcript to durable memory, DLP-redacted,
+  // skipping a consecutive duplicate. Fire-and-forget; memory never blocks a turn.
+  const flushPendingUserMemory = (): void => {
+    const finalUser = pendingUserText.trim();
+    pendingUserText = '';
+    if (!finalUser) return;
+    const key = memKey(finalUser);
+    if (!key || key === lastPersistedUserKey) return;
+    lastPersistedUserKey = key;
+    void (async () => {
+      const redU = await redactForModel(finalUser);
+      await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'user', text: redU.text });
+    })();
+  };
   // Greet-first: Nova only generates in response to detected speech, so we feed a
   // short throwaway "kick" utterance at session start that makes Nova speak the
   // scripted greeting. Nova transcribes that kick as a USER turn — this flag
@@ -1437,6 +1643,13 @@ export async function handleJarvisConnection(
   // Cleared by whichever arrives first (the kick echo, the greeting, or a timeout)
   // so it can never swallow the user's real first words.
   let greetKickPending = resolved.greet !== false;
+  // GREET-ONCE one-shot latch: the owner heard the greeting fire 2-3 times before
+  // they could talk. This guards the kick so it is fed EXACTLY ONCE per session and
+  // can never re-trigger — not on a second code path, not while the mic is live
+  // (the first real `audio_in` flips it so a late kick can't race the user). It is
+  // SEPARATE from greetKickPending (which suppresses the kick's phantom USER turn);
+  // this one fences the FEED itself.
+  let greetKickFired = false;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let maxSessionTimer: ReturnType<typeof setTimeout> | undefined;
   let novaSession: NovaSonicSession | null = null;
@@ -1461,6 +1674,9 @@ export async function handleJarvisConnection(
   const teardown = async (reason: JarvisTeardownReason | 'closed'): Promise<void> => {
     if (tornDown) return;
     tornDown = true;
+    // Flush a buffered final user turn that never got an assistant reply (e.g. the
+    // user spoke then closed) so the last exchange is not dropped from memory.
+    flushPendingUserMemory();
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (maxSessionTimer) clearTimeout(maxSessionTimer);
     try {
@@ -1499,6 +1715,9 @@ export async function handleJarvisConnection(
     });
     emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'voice' } });
     emitJarvisMetric('JarvisSessionDurationMs', Date.now() - startedAt);
+    // End the session's X-Ray segment last so the whole session's instrumented
+    // SDK work was captured under it (no-op when X-Ray is disabled).
+    xrayCloseSegment();
   };
 
   const handle: JarvisSessionHandle = {
@@ -1693,16 +1912,13 @@ export async function handleJarvisConnection(
           return;
         }
         if (text) send(ws, { type: 'transcript', text, role: 'user', final: true });
-        // Cross-session memory (WRITE): persist the user's turn, DLP-redacted
-        // (NEVER the raw transcript — pass it through redactForModel, the same
-        // boundary the assistant turn + every model-bound value crosses). The live
-        // caption above shows the user their own words; the STORED copy is scrubbed.
-        if (text) {
-          void (async () => {
-            const redU = await redactForModel(text);
-            await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'user', text: redU.text });
-          })();
-        }
+        // Cross-session memory (WRITE) — FINAL-ONLY: do NOT persist here. Nova
+        // streams the ASR result as several partial/repeated USER textOutputs;
+        // persisting each one was the source of the +56-row over-persist. Instead
+        // buffer the latest user text and flush it ONCE when the assistant's reply
+        // begins (the committed user turn). The live caption above still shows the
+        // user their own words; only the DLP-redacted FINAL copy is stored.
+        if (text) pendingUserText = text;
         // The user is talking → tell the browser to cut off any of Jarvis's audio
         // still playing and start a fresh turn.
         send(ws, { type: 'interrupt' });
@@ -1736,8 +1952,16 @@ export async function handleJarvisConnection(
       const dedupKey = clean.replace(/\s+/g, ' ').toLowerCase();
       if (!dedupKey || spokenThisTurn.has(dedupKey)) return;
       spokenThisTurn.add(dedupKey);
+      // The assistant's reply has begun → flush the buffered FINAL user transcript
+      // to memory now (one row for the committed user turn, not one per partial).
+      flushPendingUserMemory();
       send(ws, { type: 'transcript', text: clean, role: 'assistant', final: true });
       // Persist a DLP-scrubbed jarvis_voice_turn (H1/§4) — raw transcript never lands.
+      // The audit row records EVERY caption line; durable MEMORY persists FINAL-ONLY
+      // (the committed assistant turn) and skips a consecutive duplicate, so memory
+      // stays ~2 rows per exchange instead of one per repeated/continued line.
+      const persistAssistantMemory = dedupKey !== lastPersistedAssistantKey;
+      if (persistAssistantMemory) lastPersistedAssistantKey = dedupKey;
       void (async () => {
         const red = await redactForModel(clean);
         void writeAudit({
@@ -1751,7 +1975,9 @@ export async function handleJarvisConnection(
         // Cross-session memory (WRITE): persist this committed assistant turn,
         // reusing the SAME DLP-redacted text the audit row stores — raw transcript
         // never lands here either. Fire-and-forget; memory must not affect the call.
-        await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'assistant', text: red.text });
+        if (persistAssistantMemory) {
+          await appendJarvisMemoryTurn(principal.hashPrefix16, { role: 'assistant', text: red.text });
+        }
       })();
     },
     onBargeIn: () => {
@@ -1807,13 +2033,18 @@ export async function handleJarvisConnection(
   const memoryRecap = buildVoiceRecap(
     await loadJarvisMemory(principal.hashPrefix16, VOICE_RECAP_TURNS),
   );
+  // The dynamic name variable (runtime-config profile/first_name) the persona
+  // addresses the user by, and that the greeting opens with. Empty when unset →
+  // neutral form, never "sir".
+  const firstName = await readFirstName();
   const baseVoicePrompt = memoryRecap
-    ? `${buildSystemPrompt(principal, slice)}\n\n${memoryRecap}`
-    : buildSystemPrompt(principal, slice);
+    ? `${buildSystemPrompt(principal, slice, null, firstName)}\n\n${memoryRecap}`
+    : buildSystemPrompt(principal, slice, null, firstName);
   // For a greeting session, script Nova's FIRST spoken line so the throwaway kick
-  // below makes it open with the exact butler greeting (verified live) rather than
-  // reacting to the kick's words.
-  const greetLine = env.JARVIS_GREETING.trim();
+  // below makes it open with the warm, by-name greeting rather than reacting to
+  // the kick's words. buildGreetingLine composes a by-name opener (or a neutral
+  // one when unknown); an explicit JARVIS_GREETING env override still wins.
+  const greetLine = buildGreetingLine(firstName, env.JARVIS_GREETING);
   const novaSystemPrompt =
     resolved.greet !== false && greetLine
       ? `${baseVoicePrompt}\n\nYour VERY FIRST spoken response must be EXACTLY these words and nothing else: "${greetLine}". Do not answer, repeat, or acknowledge the first thing you hear — simply say that exact greeting. After that, converse normally.`
@@ -1860,6 +2091,10 @@ export async function handleJarvisConnection(
   // Fully fire-and-forget: a synth/feed failure just means no spoken greeting, never
   // a broken session. Skipped on a transient reconnect (greet=false).
   const feedGreetingKick = async (): Promise<void> => {
+    // One-shot: claim the latch BEFORE the first await so two callers (or a re-entry)
+    // can never both feed the kick — the greeting plays exactly once per session.
+    if (greetKickFired) return;
+    greetKickFired = true;
     try {
       const kick = await synthesize({ text: 'Hello, hello, good day to you.', format: 'pcm', sampleRate: '16000' });
       const FRAME = 1024; // 512 samples ≈ 32ms @16kHz; paced so the queue never saturates.
@@ -1880,8 +2115,10 @@ export async function handleJarvisConnection(
   }
 
   // Heartbeat renews the slot + token lease + reservation together, AND settles
-  // the daily-spend reservation incrementally (reserved → spent, H5).
-  heartbeatTimer = setInterval(() => {
+  // the daily-spend reservation incrementally (reserved → spent, H5). The callback
+  // is X-Ray-bound (xrayBind) so its 30s DDB calls resolve the session segment
+  // instead of tripping the context-missing strategy (no-op when X-Ray is off).
+  heartbeatTimer = setInterval(xrayBind(() => {
     void (async () => {
       if (tornDown) return;
       const ok = await heartbeat({ ownerId, slotIndex, tokenHash: principal.tokenHash, ttlSeconds: LEASE_TTL_SECONDS }).catch(
@@ -1915,10 +2152,10 @@ export async function handleJarvisConnection(
       // Roll over (if the UTC day advanced) + settle this interval, serialized.
       if (ledger) await ledger.tick();
     })();
-  }, HEARTBEAT_INTERVAL_MS);
+  }), HEARTBEAT_INTERVAL_MS);
 
   // Hard session cap (the Bedrock bidirectional stream closes at 8 min; §1c).
-  maxSessionTimer = setTimeout(() => void teardown('max_session'), env.JARVIS_MAX_SESSION_SECONDS * 1000);
+  maxSessionTimer = setTimeout(xrayBind(() => void teardown('max_session')), env.JARVIS_MAX_SESSION_SECONDS * 1000);
 
   // Message loop: browser audio → Nova; browser tool_result resolves the
   // pending round-trip; barge_in/ping handled inline.
@@ -1931,6 +2168,13 @@ export async function handleJarvisConnection(
     }
     switch (msg.type) {
       case 'audio_in':
+        // Real mic audio is flowing → the greeting window is over. Latch the
+        // one-shot so a late/duplicate kick can never re-trigger over the user
+        // (GREET-ONCE, "cannot re-trigger while the mic is live"). We deliberately
+        // do NOT touch greetKickPending here — the kick's phantom USER-turn
+        // suppression has its own clearers (the kick echo, the first greeting, the
+        // 8s safety net) so a slow phantom transcript still gets swallowed.
+        greetKickFired = true;
         if (msg.b64) novaSession?.pushAudio(msg.b64);
         break;
       case 'barge_in':

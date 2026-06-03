@@ -154,29 +154,46 @@ export function currentRoute(): { route: string; query: string } {
   };
 }
 
+/** Cap on any single read so a page's text cannot crowd the model context. */
+const READ_VIEW_MAX_CHARS = 2000;
+
 /**
- * Allow-listed page summary (H2). Prefers a page-provided getJarvisSummary()
- * hook, else [data-jarvis-readable] elements, never a blanket #main-content
- * scrape. Settings/token routes and [data-jarvis-private] subtrees are excluded.
+ * Page summary for read_view, in strict precedence:
+ *  1. a page-provided getJarvisSummary() hook (the RICH, curated summary), else
+ *  2. [data-jarvis-readable] elements (opt-in readable regions), else
+ *  3. '' — no blanket scrape. read_view returns ONLY allow-listed content (H2),
+ *     so a page that registered neither a hook nor readable markers is silent.
+ *
+ * The opt-in design is the only read path: pages that curate their summary
+ * (Cost, Overview, Kill Switches) expose it deliberately; everything else is
+ * not readable rather than scraped wholesale.
+ *
+ * Settings/token routes and [data-jarvis-private] subtrees are excluded BEFORE
+ * any DOM read so credential-bearing pages and subtrees are never read.
  */
 export function readView(): string {
   const w = window as unknown as { getJarvisSummary?: () => string };
   if (typeof w.getJarvisSummary === 'function') {
     try {
-      return String(w.getJarvisSummary()).slice(0, 2000);
+      return String(w.getJarvisSummary()).slice(0, READ_VIEW_MAX_CHARS);
     } catch {
-      /* fall through */
+      /* curated hook threw — fall through to the readable-markers path */
     }
   }
+  // Hard gate: never scrape settings/token routes by any DOM path below.
   if (/\/(settings|tokens)\b/i.test(location.pathname)) return '';
   const nodes = Array.from(document.querySelectorAll('[data-jarvis-readable]')).filter(
     (n) => !n.closest('[data-jarvis-private]'),
   );
-  return nodes
-    .map((n) => (n as HTMLElement).innerText.trim())
-    .filter(Boolean)
-    .join(' • ')
-    .slice(0, 2000);
+  if (nodes.length > 0) {
+    const readable = nodes
+      .map((n) => (n as HTMLElement).innerText.trim())
+      .filter(Boolean)
+      .join(' • ')
+      .slice(0, READ_VIEW_MAX_CHARS);
+    if (readable) return readable;
+  }
+  return '';
 }
 
 /**

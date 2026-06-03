@@ -187,12 +187,17 @@ const envSchema = z.object({
   // The Polly TTS knobs below are NO LONGER on the Jarvis voice path (Nova speaks
   // natively). They remain only for the greeting "kick" (a short throwaway Polly
   // clip fed to Nova at session start so it greets first — never played to the
-  // user) and for the Telegram voice adapter. JARVIS_GREETING is the exact opening
-  // line Nova is scripted to speak.
+  // user) and for the Telegram voice adapter.
   JARVIS_TTS_VOICE_ID: z.string().default('Brian'),
   JARVIS_TTS_ENGINE: z.string().default('neural'),
   JARVIS_TTS_LANGUAGE: z.string().default('en-GB'),
-  JARVIS_GREETING: z.string().default('Hello, sir. How may I help you?'),
+  // OPTIONAL greeting OVERRIDE. Unset by default — Jarvis composes its own warm,
+  // by-name opener at runtime (see buildGreetingLine in adapters/dashboard/jarvis.ts),
+  // addressing the user by the runtime-config profile/first_name when known and a
+  // warm neutral form otherwise. NEVER defaults to "sir": the old curt
+  // 'Hello, sir. How may I help you?' default is intentionally gone (round-2
+  // persona fix). Set this only to pin an exact opening line.
+  JARVIS_GREETING: z.string().optional(),
   // Fail-closed launch gate (H7). Default OFF: a fresh deploy never exposes
   // Jarvis regardless of DDB state. String-flag convention ("true" = on);
   // interpreted by src/lib/jarvis/jarvis-flags.ts.

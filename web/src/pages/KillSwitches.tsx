@@ -6,7 +6,7 @@ import { Button } from '../components/Button';
 import { toast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { InfoTooltip } from '../components/InfoTooltip';
-import { hasDefinition } from '../lib/glossary';
+import { hasDefinition, getDefinition } from '../lib/glossary';
 
 interface KillSwitch {
   name: string;
@@ -44,6 +44,40 @@ export function KillSwitches() {
   }
 
   useEffect(() => { load(); return () => { Object.values(timersRef.current).forEach(clearInterval); }; }, []);
+
+  // Jarvis screen-awareness (H2): expose a curated summary of the switches and
+  // their meaning so read_view returns the live on-screen state rather than the
+  // generic main-content scrape, and questions like "what does bedrock_global
+  // mean?" answer well. We prefer the glossary definition (authoritative, plain
+  // language) and fall back to the switch's API description. Switch names/states
+  // are operational metadata, not credentials, so this is safe to surface.
+  useEffect(() => {
+    const w = window as unknown as { getJarvisSummary?: () => string };
+    w.getJarvisSummary = () => {
+      const parts: string[] = ['Page: Kill Switches (circuit breakers for emergency control).'];
+      if (loading) return parts.concat('Switches are still loading.').join(' ');
+      if (switches.length === 0) return parts.concat('No kill switches are configured.').join(' ');
+      const active = switches.filter((s) => s.active);
+      parts.push(
+        `${switches.length} switch${switches.length === 1 ? '' : 'es'} total, ${active.length} tripped (active)${
+          active.length ? `: ${active.map((s) => s.name).join(', ')}` : ''
+        }.`,
+      );
+      // Per-switch line: name, current state, and what it does. The on-tripped
+      // reason is included so Jarvis can explain why something is engaged.
+      for (const s of switches) {
+        const meaning = getDefinition(s.name) ?? s.description ?? 'Controls a system behavior.';
+        const state = s.active ? 'TRIPPED' : 'clear';
+        const why = s.active && s.reason ? ` Reason: ${s.reason}.` : '';
+        parts.push(`${s.name} — ${state}. ${meaning}${why}`);
+      }
+      return parts.join(' ');
+    };
+    return () => {
+      const ww = window as unknown as { getJarvisSummary?: () => string };
+      if (ww.getJarvisSummary) delete ww.getJarvisSummary;
+    };
+  }, [switches, loading]);
 
   async function toggle(s: KillSwitch) {
     setToggling(true);

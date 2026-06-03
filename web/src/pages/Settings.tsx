@@ -87,6 +87,10 @@ export function Settings() {
   const [savingCap, setSavingCap] = useState(false);
   const [idleInput, setIdleInput] = useState('');
   const [savingIdle, setSavingIdle] = useState(false);
+  // Jarvis reads profile/first_name from runtime-config to address the user by
+  // name; this field is the single writer for it.
+  const [firstName, setFirstName] = useState('');
+  const [savingName, setSavingName] = useState(false);
 
   // Named-theme library + active id come straight from the engine signals
   // (theme.ts), which are hydrated from the localStorage cache at module load so
@@ -118,11 +122,12 @@ export function Settings() {
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
       api.costCap.get(),
       api.config.get('session', 'idle_minutes'),
+      api.config.get('profile', 'first_name'),
       // Reconcile the theme library + active id with the authoritative backend
       // config. The engine already applied the cached active theme at boot, so
       // this only refreshes (and re-skins if the server differs).
       reconcileThemes(),
-    ]).then(([t, c, who, tk, cap, idle, th]) => {
+    ]).then(([t, c, who, tk, cap, idle, name, th]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -133,6 +138,9 @@ export function Settings() {
       }
       if (idle.status === 'fulfilled' && idle.value.value != null) {
         setIdleInput(idle.value.value);
+      }
+      if (name.status === 'fulfilled' && name.value.value != null) {
+        setFirstName(name.value.value);
       }
       if (th.status === 'rejected') {
         // The cached/boot theme stays live; just surface why the refresh failed.
@@ -254,6 +262,21 @@ export function Settings() {
     setSavingIdle(false);
   }
 
+  async function saveFirstName() {
+    const next = firstName.trim();
+    setSavingName(true);
+    try {
+      await api.config.set('profile', 'first_name', next);
+      // Reflect the trimmed value we actually persisted (so a trailing space the
+      // user typed doesn't linger in the field).
+      setFirstName(next);
+      toast(next ? 'Name saved' : 'Name cleared', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed', 'error');
+    }
+    setSavingName(false);
+  }
+
   useEffect(() => { load(); }, []);
 
   async function createToken() {
@@ -338,6 +361,33 @@ export function Settings() {
                 <Badge variant={ROLE_BADGE[myRole]} class="mt-0.5">{myRole}</Badge>
               </div>
             </div>
+          </div>
+
+          <div class="bg-surface border border-border rounded-xl p-6">
+            <h2 class="text-heading-sm font-semibold mb-4">Your name</h2>
+            <p class="text-body-sm text-secondary mb-4">First name Jarvis uses to address you. Leave blank for a neutral greeting. Applies fleet-wide within ~30 seconds.</p>
+            {isAdmin ? (
+              <div class="flex items-end gap-3">
+                <div class="max-w-[240px]">
+                  <label class="block text-caption text-secondary font-medium mb-1">First name</label>
+                  <input
+                    value={firstName}
+                    onInput={(e) => setFirstName((e.target as HTMLInputElement).value)}
+                    placeholder="e.g. Mark"
+                    maxLength={60}
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <Button size="sm" loading={savingName} onClick={saveFirstName}>Save</Button>
+              </div>
+            ) : (
+              <p class="text-body-sm text-muted">
+                {firstName
+                  ? <>Jarvis addresses you as <span class="font-medium text-secondary">{firstName}</span>.</>
+                  : 'No name set; Jarvis uses a neutral greeting.'}
+                {' '}Setting it requires an admin token (your access is <span class="font-medium text-secondary">{myRole}</span>).
+              </p>
+            )}
           </div>
 
           <div class="bg-surface border border-border rounded-xl p-6">

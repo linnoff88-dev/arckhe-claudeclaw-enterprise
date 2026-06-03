@@ -112,7 +112,7 @@ function AppShell() {
         class={`transition-all duration-normal ${collapsed ? 'lg:ml-[var(--sidebar-width-collapsed)]' : 'lg:ml-[var(--sidebar-width)]'}`}
       >
         <Header />
-        <main id="main-content" class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
+        <main id="main-content" data-jarvis-readable class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
           <ErrorBoundary>
           <Switch>
             {/* Wave 5 (granular RBAC): the 12 data tabs the old coarse
