@@ -4,6 +4,24 @@ import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { toast } from '../components/Toast';
+import { InfoTooltip } from '../components/InfoTooltip';
+
+// Plain-language explanation of why a recipient is not yet receiving alerts.
+// Surfaced next to the status badge for Pending confirmation / Unknown rows.
+const PENDING_HELP =
+  'AWS emailed this address a confirmation link on subscribe. Until the recipient clicks it, ' +
+  'the subscription stays pending and no alerts are sent. Use Refresh after they confirm to ' +
+  'pull the latest status from SNS.';
+
+const UNKNOWN_HELP =
+  'SNS did not report a confirmed/pending state for this recipient (it may be a locally added ' +
+  'record SNS has not surfaced yet). Use Refresh to re-check, or remove and re-add the recipient.';
+
+// No backend route resends the AWS confirmation email today, so the action is
+// shown disabled with this explanation. See deferred backend work.
+const RESEND_HELP =
+  'Resending the AWS confirmation email is not available yet. Backend support is pending. ' +
+  'For now, remove the recipient and add them again to trigger a fresh confirmation email.';
 
 // Map an SNS subscription state to a badge variant + label. A pending
 // subscription is amber because it does nothing until the recipient clicks
@@ -41,10 +59,13 @@ export function Alerting() {
   const [email, setEmail] = useState('');
   const [subscribing, setSubscribing] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState<string | null>(null);
 
+  // Re-fetch the full alert config. `list()` returns live SNS subscription
+  // statuses, so this also doubles as the "did they confirm yet?" check.
   const load = useCallback(() => {
     setError(null);
-    api.alerts.list()
+    return api.alerts.list()
       .then((d) => {
         setSubs(d.subscriptions ?? []);
         setAlarms(d.alarms ?? []);
@@ -54,7 +75,19 @@ export function Alerting() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
+
+  // Per-row status refresh. There is no per-recipient status endpoint, so we
+  // re-pull the whole list (which carries live SNS state) and show a spinner on
+  // the row that asked for it. Surfaces the new status of every recipient.
+  async function refreshStatus(addr: string) {
+    setRefreshing(addr);
+    try {
+      await load();
+    } finally {
+      setRefreshing(null);
+    }
+  }
 
   async function subscribe() {
     const trimmed = email.trim();
@@ -161,21 +194,52 @@ export function Alerting() {
                 <tbody>
                   {subs.map((s) => {
                     const badge = SUB_BADGE[s.status] ?? SUB_BADGE.Unknown;
+                    const pending = s.status === 'PendingConfirmation';
+                    const unconfirmed = pending || s.status === 'Unknown';
                     return (
                       <tr key={s.email} class="border-b border-border last:border-0">
                         <td class="px-4 py-2.5 text-primary font-medium break-all">{s.email}</td>
                         <td class="px-4 py-2.5">
-                          <Badge variant={badge.variant}>{badge.label}</Badge>
+                          <span class="inline-flex items-center gap-1.5">
+                            <Badge variant={badge.variant}>{badge.label}</Badge>
+                            {unconfirmed && (
+                              <InfoTooltip text={pending ? PENDING_HELP : UNKNOWN_HELP} />
+                            )}
+                          </span>
                         </td>
                         <td class="px-4 py-2.5 text-right">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={removing === s.email}
-                            onClick={() => remove(s.email)}
-                          >
-                            Remove
-                          </Button>
+                          <div class="inline-flex items-center justify-end gap-1">
+                            {unconfirmed && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  loading={refreshing === s.email}
+                                  disabled={removing === s.email}
+                                  onClick={() => refreshStatus(s.email)}
+                                >
+                                  Refresh
+                                </Button>
+                                {/* Resend has no backend route yet (see deferred);
+                                    show it disabled with an explanation. */}
+                                <span class="inline-flex items-center gap-1">
+                                  <Button size="sm" variant="ghost" disabled>
+                                    Resend confirmation
+                                  </Button>
+                                  <InfoTooltip text={RESEND_HELP} />
+                                </span>
+                              </>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={removing === s.email}
+                              disabled={refreshing === s.email}
+                              onClick={() => remove(s.email)}
+                            >
+                              Remove
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );

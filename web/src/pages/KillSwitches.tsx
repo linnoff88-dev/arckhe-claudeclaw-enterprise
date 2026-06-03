@@ -4,6 +4,9 @@ import { Skeleton } from '../components/Skeleton';
 import { Modal } from '../components/Modal';
 import { Button } from '../components/Button';
 import { toast } from '../components/Toast';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { InfoTooltip } from '../components/InfoTooltip';
+import { hasDefinition } from '../lib/glossary';
 
 interface KillSwitch {
   name: string;
@@ -27,6 +30,10 @@ export function KillSwitches() {
   const [search, setSearch] = useState('');
   const [toggleStates, setToggleStates] = useState<Record<string, ToggleState>>({});
   const [countdowns, setCountdowns] = useState<Record<string, number>>({});
+  // The switch the user is type-to-confirming a trip on. Disarm (lower impact)
+  // confirms straight from the Modal; tripping (the dangerous direction) routes
+  // through the typed-phrase gate below.
+  const [tripConfirm, setTripConfirm] = useState<KillSwitch | null>(null);
   const timersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
 
   function load() {
@@ -69,6 +76,7 @@ export function KillSwitches() {
     }
     setToggling(false);
     setModalSwitch(null);
+    setTripConfirm(null);
     setReason('');
   }
 
@@ -119,6 +127,7 @@ export function KillSwitches() {
                   const state = toggleStates[s.name] ?? 'idle';
                   const countdown = countdowns[s.name] ?? 0;
                   const isEmergency = EMERGENCY_SWITCHES.includes(s.name);
+                  const busy = state !== 'idle';
                   return (
                     <div
                       key={s.name}
@@ -126,13 +135,32 @@ export function KillSwitches() {
                         ${s.active ? 'border-danger/40 bg-danger/5' : 'border-border'}`}
                     >
                       <div class="flex items-start justify-between mb-2">
-                        <h3 class="text-body font-semibold text-primary">{s.name.replace(/_/g, ' ')}</h3>
-                        <div class={`w-2.5 h-2.5 rounded-full ${
+                        <h3 class="text-body font-semibold text-primary inline-flex items-center gap-1.5">
+                          <span>{s.name.replace(/_/g, ' ')}</span>
+                          {hasDefinition(s.name) && <InfoTooltip term={s.name} />}
+                        </h3>
+                        <div class={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${
                           state === 'pending' ? 'bg-warning animate-pulse' :
                           state === 'propagating' ? 'bg-warning' :
                           s.active ? 'bg-danger' : 'bg-success'
                         }`} />
                       </div>
+
+                      {/* Clear, labeled state so the card reads as "this is tripped /
+                          this is clear" rather than relying on a bare button. */}
+                      <div class="mb-3 inline-flex items-center gap-1.5">
+                        <span
+                          class={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-caption font-medium
+                            ${s.active
+                              ? 'bg-danger/10 text-danger border border-danger/30'
+                              : 'bg-success/10 text-success border border-success/30'}`}
+                        >
+                          <span class={`w-1.5 h-1.5 rounded-full ${s.active ? 'bg-danger' : 'bg-success'}`} />
+                          {s.active ? 'Tripped' : 'Clear'}
+                        </span>
+                        <InfoTooltip term="trip" />
+                      </div>
+
                       <p class="text-caption text-secondary mb-3">
                         {s.description || 'Controls a system behavior.'}
                       </p>
@@ -152,7 +180,7 @@ export function KillSwitches() {
                       <Button
                         variant={s.active ? 'primary' : 'danger'}
                         size="sm"
-                        disabled={state !== 'idle'}
+                        disabled={busy}
                         onClick={() => { setModalSwitch(s); setReason(''); }}
                       >
                         {state === 'pending' ? 'Saving...' : s.active ? 'Disarm' : 'Trip'}
@@ -165,6 +193,8 @@ export function KillSwitches() {
           ))
       }
 
+      {/* Step 1: capture context and an optional reason. For a disarm this also
+          confirms; for a trip the confirm hands off to the typed-phrase gate. */}
       <Modal
         open={!!modalSwitch}
         onClose={() => setModalSwitch(null)}
@@ -196,7 +226,16 @@ export function KillSwitches() {
               <Button
                 variant={modalSwitch.active ? 'primary' : 'danger'}
                 loading={toggling}
-                onClick={() => toggle(modalSwitch)}
+                onClick={() => {
+                  if (modalSwitch.active) {
+                    // Disarming re-enables a behavior; confirm directly.
+                    toggle(modalSwitch);
+                  } else {
+                    // Tripping blocks a behavior across the fleet; require the
+                    // user to type the switch name to confirm.
+                    setTripConfirm(modalSwitch);
+                  }
+                }}
               >
                 {modalSwitch.active ? 'Disarm Switch' : 'Trip Switch'}
               </Button>
@@ -204,6 +243,23 @@ export function KillSwitches() {
           </div>
         )}
       </Modal>
+
+      {/* Step 2 (trip only): type-to-confirm gate. The reason captured above is
+          carried through to toggle(). */}
+      <ConfirmDialog
+        open={!!tripConfirm}
+        title={tripConfirm ? `Trip ${tripConfirm.name.replace(/_/g, ' ')}` : 'Trip switch'}
+        message={
+          tripConfirm
+            ? `This trips the "${tripConfirm.name}" kill switch and blocks the behavior it guards across every worker within ~30 seconds. Type the switch name to confirm.`
+            : ''
+        }
+        confirmPhrase={tripConfirm?.name ?? ''}
+        confirmLabel="Trip switch"
+        danger
+        onConfirm={() => { if (tripConfirm) toggle(tripConfirm); }}
+        onCancel={() => setTripConfirm(null)}
+      />
     </div>
   );
 }

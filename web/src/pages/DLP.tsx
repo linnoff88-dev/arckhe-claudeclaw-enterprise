@@ -5,6 +5,9 @@ import { Badge } from '../components/Badge';
 import { Select } from '../components/Select';
 import { Skeleton } from '../components/Skeleton';
 import { toast } from '../components/Toast';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { InfoTooltip } from '../components/InfoTooltip';
+import { RawJsonBlock } from '../components/RawJsonBlock';
 
 interface ExfilPattern {
   id: string;
@@ -34,6 +37,22 @@ const SEVERITY_OPTIONS = [
   { value: 'warn', label: 'Warn (log only)' },
 ];
 
+/**
+ * Compile-test a regex the same way the exfil guard does at runtime (global +
+ * case-insensitive, see src/lib/safety/exfil-guard.ts). Returns null when the
+ * pattern compiles, otherwise the engine's error message so the operator sees
+ * exactly why it was rejected before it ever reaches the server.
+ */
+function validateRegex(source: string): string | null {
+  if (!source.trim()) return null;
+  try {
+    new RegExp(source, 'gi');
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
 export function DLP() {
   const [patterns, setPatterns] = useState<ExfilPattern[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,6 +68,12 @@ export function DLP() {
   const [nseverity, setNseverity] = useState<'block' | 'warn'>('block');
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+
+  // Pattern queued for deletion via the type-to-confirm dialog.
+  const [pendingDelete, setPendingDelete] = useState<ExfilPattern | null>(null);
+
+  // Client-side compile error for the regex field (null when valid/empty).
+  const regexError = validateRegex(nregex);
 
   function load() {
     api.get<{ patterns: ExfilPattern[] }>('/dlp/patterns')
@@ -74,6 +99,12 @@ export function DLP() {
 
   async function addPattern() {
     if (!nid.trim() || !nname.trim() || !nregex.trim()) return;
+    // Hard gate on the client-side compile test so an invalid regex never
+    // round-trips to the server.
+    if (regexError) {
+      toast(`Invalid regex: ${regexError}`, 'error');
+      return;
+    }
     setAdding(true);
     try {
       await api.post('/dlp/patterns', {
@@ -99,8 +130,10 @@ export function DLP() {
       load();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to remove pattern', 'error');
+    } finally {
+      setRemoving(null);
+      setPendingDelete(null);
     }
-    setRemoving(null);
   }
 
   const blockCount = patterns.filter((p) => p.severity === 'block').length;
@@ -160,7 +193,8 @@ export function DLP() {
                           size="sm"
                           variant="ghost"
                           loading={removing === p.id}
-                          onClick={() => removePattern(p.id)}
+                          disabled={removing !== null}
+                          onClick={() => setPendingDelete(p)}
                         >
                           Remove
                         </Button>
@@ -179,7 +213,10 @@ export function DLP() {
         <div class="bg-surface border border-border rounded-xl p-5">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-caption text-secondary font-medium mb-1">ID</label>
+              <label class="flex items-center gap-1 text-caption text-secondary font-medium mb-1">
+                ID
+                <InfoTooltip text="Stable internal identifier for this pattern. 2-64 chars: lowercase letters, digits, _ or -. Used in audit logs and to delete the pattern later." />
+              </label>
               <input
                 value={nid}
                 onInput={(e) => setNid((e.target as HTMLInputElement).value)}
@@ -189,7 +226,10 @@ export function DLP() {
               <p class="text-overline text-muted mt-1">lowercase, digits, _ or -</p>
             </div>
             <div>
-              <label class="block text-caption text-secondary font-medium mb-1">Name</label>
+              <label class="flex items-center gap-1 text-caption text-secondary font-medium mb-1">
+                Name
+                <InfoTooltip text="Human-readable label shown in the patterns table and in scan results. Make it descriptive enough to recognize at a glance." />
+              </label>
               <input
                 value={nname}
                 onInput={(e) => setNname((e.target as HTMLInputElement).value)}
@@ -199,17 +239,29 @@ export function DLP() {
             </div>
           </div>
           <div class="mt-4">
-            <label class="block text-caption text-secondary font-medium mb-1">Regex</label>
+            <label class="flex items-center gap-1 text-caption text-secondary font-medium mb-1">
+              Regex
+              <InfoTooltip text="The regular expression matched against outbound content. It is compiled case-insensitively and globally (like /.../gi). It must compile as valid JavaScript regex syntax before it can be saved." />
+            </label>
             <input
               value={nregex}
               onInput={(e) => setNregex((e.target as HTMLInputElement).value)}
               placeholder="ACME-[0-9]{6}"
-              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent"
+              aria-invalid={regexError ? 'true' : undefined}
+              class={`w-full bg-bg-elevated border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 ${
+                regexError ? 'border-danger focus:ring-danger' : 'border-border focus:ring-accent'
+              }`}
             />
+            {regexError && (
+              <p class="text-overline text-danger mt-1" role="alert">Invalid regex: {regexError}</p>
+            )}
           </div>
           <div class="mt-4 flex items-end justify-between gap-4">
             <div class="w-full max-w-xs">
-              <label class="block text-caption text-secondary font-medium mb-1">Severity</label>
+              <label class="flex items-center gap-1 text-caption text-secondary font-medium mb-1">
+                Severity
+                <InfoTooltip text="Block hard-fails the response when the pattern matches; nothing is sent. Warn only logs the match and lets the content through. Pick Block to stop exfiltration, Warn to observe first." />
+              </label>
               <Select
                 value={nseverity}
                 onChange={(v) => setNseverity(v as 'block' | 'warn')}
@@ -218,7 +270,7 @@ export function DLP() {
             </div>
             <Button
               loading={adding}
-              disabled={!nid.trim() || !nname.trim() || !nregex.trim()}
+              disabled={!nid.trim() || !nname.trim() || !nregex.trim() || regexError !== null}
               onClick={addPattern}
             >
               Save pattern
@@ -262,17 +314,54 @@ export function DLP() {
                 <ul class="space-y-1.5">
                   {result.matches.map((m, i) => (
                     <li key={i} class="flex items-center gap-2 text-caption">
-                      <Badge variant={m.severity === 'block' ? 'danger' : 'warning'}>{m.severity}</Badge>
+                      <span class="inline-flex items-center gap-1">
+                        <Badge variant={m.severity === 'block' ? 'danger' : 'warning'}>{m.severity}</Badge>
+                        <InfoTooltip term={m.severity} />
+                      </span>
                       <span class="text-primary font-medium">{m.patternName}</span>
                       <span class="font-mono text-muted">{m.snippet}</span>
                     </li>
                   ))}
                 </ul>
               )}
+
+              <div class="mt-4">
+                <RawJsonBlock
+                  title="Scan result"
+                  data={result as unknown as Record<string, unknown>}
+                  fields={[
+                    {
+                      key: 'blocked',
+                      label: 'Outcome',
+                      render: (v) => (
+                        <Badge variant={v ? 'danger' : 'success'}>{v ? 'Would be blocked' : 'Clean'}</Badge>
+                      ),
+                    },
+                    { key: 'matches', label: 'Matches', render: (v) => String((v as unknown[])?.length ?? 0) },
+                    { key: 'scannedBytes', label: 'Bytes scanned' },
+                    { key: 'truncated', label: 'Truncated' },
+                  ]}
+                />
+              </div>
             </div>
           )}
         </div>
       </section>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete custom pattern"
+        message={
+          pendingDelete
+            ? `This permanently removes "${pendingDelete.name}" from the exfil guard. It stops scanning outbound content within about 30 seconds across all workers. Built-in patterns are unaffected.`
+            : ''
+        }
+        confirmPhrase="DELETE"
+        confirmLabel="Delete pattern"
+        danger
+        onConfirm={() => { if (pendingDelete) removePattern(pendingDelete.id); }}
+        onCancel={() => { if (removing === null) setPendingDelete(null); }}
+      />
     </div>
   );
 }

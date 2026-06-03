@@ -7,6 +7,9 @@ import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyAudit } from '../components/Icons';
+import { RawJsonBlock, type RawJsonField } from '../components/RawJsonBlock';
+import { InfoTooltip } from '../components/InfoTooltip';
+import { hasDefinition } from '../lib/glossary';
 
 interface AuditRow {
   PK?: string;
@@ -36,6 +39,57 @@ function formatActorTooltip(row: AuditRow): string {
   if (row.userId) return row.userId;
   return '';
 }
+
+// Labeled fields surfaced in the expanded-row detail. Order matters; RawJsonBlock
+// renders them top to bottom and falls back to "--" for missing values. The "raw
+// JSON" toggle (built into RawJsonBlock) still shows the full untouched record.
+const DETAIL_FIELDS: RawJsonField[] = [
+  {
+    key: 'action',
+    label: 'Action',
+    render: (v) => {
+      const action = v == null ? '' : String(v);
+      if (!action) return '--';
+      return (
+        <span class="inline-flex items-center gap-1.5">
+          <Badge>{action}</Badge>
+          {hasDefinition(action) && <InfoTooltip term={action} />}
+        </span>
+      );
+    },
+  },
+  { key: 'ts', label: 'Time' }, // ISO -> local readable time via RawJsonBlock
+  { key: 'userId', label: 'Actor' },
+  { key: 'operatorLabel', label: 'Operator' },
+  {
+    key: 'surface',
+    label: 'Surface',
+    render: (v) => {
+      const surface = v == null ? '' : String(v);
+      if (!surface) return '--';
+      return (
+        <span class="inline-flex items-center gap-1.5">
+          {surface}
+          {hasDefinition(surface) && <InfoTooltip term={surface} />}
+        </span>
+      );
+    },
+  },
+  { key: 'agentId', label: 'Agent' },
+  { key: 'modelId', label: 'Model' },
+  {
+    key: 'costUsd',
+    label: 'Cost',
+    render: (v) => (typeof v === 'number' ? `$${v.toFixed(4)}` : '--'),
+  },
+  {
+    key: 'latencyMs',
+    label: 'Latency',
+    render: (v) => (typeof v === 'number' ? `${v} ms` : '--'),
+  },
+  { key: 'result', label: 'Result' },
+  { key: 'detail', label: 'Detail' },
+];
 
 const ACTION_FILTER_OPTIONS = [
   { value: '', label: 'All actions' },
@@ -90,6 +144,10 @@ export function AuditLog() {
   });
 
   async function handleExport() {
+    // The backend GET /audit/export only reads `days` (handler.ts:1217); it does
+    // not accept the action/search filters, so the export respects the active
+    // time window but not the in-page action/search filters. Surfacing those in
+    // the export needs a backend change (see deferred), so we don't fake it here.
     try {
       const resp = await fetch(`/api/audit/export?days=${days}&format=csv`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('cce_token') ?? ''}` },
@@ -182,9 +240,16 @@ export function AuditLog() {
                           <td class="px-4 py-2.5 text-body-sm text-secondary font-mono whitespace-nowrap">{ts.slice(0, 19)}</td>
                           <td class="px-4 py-2.5 text-body-sm text-secondary" title={formatActorTooltip(r)}>{formatActor(r)}</td>
                           <td class="px-4 py-2.5">
-                            <Badge variant={r.action?.includes('error') || r.result === 'error' ? 'danger' : r.action?.includes('kill') || r.action?.includes('blocked') ? 'warning' : 'default'}>
-                              {r.action ?? '--'}
-                            </Badge>
+                            <span class="inline-flex items-center gap-1.5">
+                              <Badge variant={r.action?.includes('error') || r.result === 'error' ? 'danger' : r.action?.includes('kill') || r.action?.includes('blocked') ? 'warning' : 'default'}>
+                                {r.action ?? '--'}
+                              </Badge>
+                              {r.action && hasDefinition(r.action) && (
+                                <span onClick={(e) => e.stopPropagation()}>
+                                  <InfoTooltip term={r.action} />
+                                </span>
+                              )}
+                            </span>
                           </td>
                           <td class="px-4 py-2.5 text-body-sm text-secondary font-mono">{r.agentId ?? '--'}</td>
                           <td class="px-4 py-2.5 text-body-sm text-secondary">{r.surface ?? '--'}</td>
@@ -195,9 +260,7 @@ export function AuditLog() {
                         {expanded && (
                           <tr key={`${idx}-detail`}>
                             <td colspan={6} class="px-4 py-4 bg-bg-sunken">
-                              <pre class="text-caption text-secondary font-mono whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-                                {JSON.stringify(r, null, 2)}
-                              </pre>
+                              <RawJsonBlock title="Event" data={r} fields={DETAIL_FIELDS} />
                             </td>
                           </tr>
                         )}
