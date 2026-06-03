@@ -9,7 +9,7 @@ import {
 import { Skeleton } from '../components/Skeleton';
 import { BarChart } from '../components/BarChart';
 import { TldrBar } from '../components/TldrBar';
-import { hasRole } from '../lib/auth';
+import { hasCapability } from '../lib/auth';
 import { toast } from '../components/Toast';
 
 const usd = (n: number) =>
@@ -29,7 +29,13 @@ export function Cost() {
   const [cap, setCap] = useState<CostCap | null>(null);
   const [loading, setLoading] = useState(true);
   const [risksLoading, setRisksLoading] = useState(true);
-  const isAdmin = hasRole('admin');
+  // Capability gates (Wave 4c): the old admin-only UI is replaced by the
+  // taxonomy capabilities the backend authorizes against. cost:write covers
+  // cost-cap edits + AWS budget sync; config:write covers runtime-config writes
+  // (the daily cost-watch flag). owner holds both. The backend re-checks every
+  // write, so this only decides which controls the UI renders.
+  const canEditCap = hasCapability('cost:write');
+  const canManageWatch = hasCapability('config:write');
   const [watchEnabled, setWatchEnabled] = useState<boolean | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [capInput, setCapInput] = useState('');
@@ -42,8 +48,9 @@ export function Cost() {
     // Risks runs a multi-region scan; load it independently so a slow scan
     // never blocks the headline spend numbers.
     api.cost.risks(ac.signal).then(setRisks).catch(() => setRisks(null)).finally(() => setRisksLoading(false));
-    // Admin-only: current state of the daily cost-watch flag.
-    if (isAdmin) {
+    // Only principals who can manage the watch flag (config:write) read its
+    // current state — the toggle is hidden for everyone else anyway.
+    if (canManageWatch) {
       api.config.get('cost', 'watch_enabled', ac.signal)
         .then((r) => setWatchEnabled(r.value === 'true'))
         .catch(() => {});
@@ -253,8 +260,8 @@ export function Cost() {
         </div>
       )}
 
-      {/* Spending cap (admin) */}
-      {isAdmin && (
+      {/* Spending cap — requires cost:write (cost-cap edits + AWS budget sync). */}
+      {canEditCap && (
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">
           <div class="flex items-start justify-between gap-4 flex-wrap">
             <div class="min-w-0">
@@ -291,8 +298,9 @@ export function Cost() {
         </div>
       )}
 
-      {/* Proactive alerts (admin) */}
-      {isAdmin && (
+      {/* Proactive alerts — the daily cost-watch flag is a runtime-config write,
+          so it requires config:write. */}
+      {canManageWatch && (
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">
           <div class="flex items-start justify-between gap-4 flex-wrap">
             <div class="min-w-0">

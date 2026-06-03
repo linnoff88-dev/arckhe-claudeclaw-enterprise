@@ -2,8 +2,13 @@
  * Magic-link email sender (Wave 4a, passwordless auth).
  *
  * Sends the two transactional emails the magic-link flow needs:
- *   - invite:  <DASHBOARD_URL>/accept?token=<raw>   (admin invited a new member)
- *   - login:   <DASHBOARD_URL>/verify?token=<raw>   (returning member sign-in)
+ *   - invite:  <DASHBOARD_URL>/dashboard/accept?token=<raw>   (admin invited a new member)
+ *   - login:   <DASHBOARD_URL>/dashboard/verify?token=<raw>   (returning member sign-in)
+ *
+ * The /dashboard segment is the SPA base (wouter base="/dashboard"); the accept
+ * and verify routes live UNDER it, so links that omit the base 404. The base is
+ * baked into buildMagicLink, not into DASHBOARD_URL, so the env stays the bare
+ * origin.
  *
  * Everything routes through ONE guarded send path (sendMagicLinkEmail) so the
  * security must-fixes hold for both purposes:
@@ -107,7 +112,11 @@ export function dashboardBaseUrl(): string {
 function buildMagicLink(purpose: MagicLinkPurpose, rawToken: string): string | null {
   const base = dashboardBaseUrl();
   if (!base) return null;
-  const path = purpose === 'invite' ? '/accept' : '/verify';
+  // The SPA is served under the /dashboard base (wouter base="/dashboard"), and
+  // the accept/verify routes live UNDER that base. A link that omits /dashboard
+  // 404s. dashboardBaseUrl() already stripped any trailing slash on the origin,
+  // so we prepend the fixed /dashboard segment here.
+  const path = purpose === 'invite' ? '/dashboard/accept' : '/dashboard/verify';
   return `${base}${path}?token=${encodeURIComponent(rawToken)}`;
 }
 

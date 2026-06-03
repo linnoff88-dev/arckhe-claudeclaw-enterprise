@@ -4,7 +4,7 @@ import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
 import { IamCopilot } from '../components/IamCopilot';
-import { hasRole } from '../lib/auth';
+import { hasCapability } from '../lib/auth';
 
 // The four read-only posture tabs. Each maps to a GET /api/posture/* endpoint
 // that returns { cards: PostureCard[] } with an identical shape, so they all
@@ -165,7 +165,11 @@ export function SecurityPosture() {
 
       <section role="tabpanel" aria-label={activeTab.label}>
         <TabPanel tab={activeTab} />
-        {active === 'iam' && hasRole('admin') && <IamCopilot />}
+        {/* The IAM copilot drafts AND can apply IAM policies + arms the
+            iam/apply_enabled config — a security mutation. Old gate was admin;
+            security:write is admin/owner-only, so the same principals pass
+            (equivalent, never wider). The backend re-checks every apply. */}
+        {active === 'iam' && hasCapability('security:write') && <IamCopilot />}
       </section>
     </div>
   );

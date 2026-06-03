@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { api } from '../lib/api';
-import { currentLabel } from '../lib/auth';
+import { currentLabel, hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
@@ -35,6 +35,12 @@ function fmt(ts?: string): string {
 }
 
 export function Panic() {
+  // The /panic route already requires security:write to render this page; this
+  // is defense-in-depth on the destructive controls themselves so they fail
+  // closed (read-only state view) even if the page is ever reached another way.
+  // Old gate was admin-tier; security:write is admin/owner-only — equivalent,
+  // never wider. The backend re-checks every engage/restore/force POST.
+  const canControl = hasCapability('security:write');
   const [state, setState] = useState<PanicState | null>(null);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<Action | null>(null);
@@ -184,12 +190,14 @@ export function Panic() {
             </dt>
             <dd class="text-primary">{snapshotCount}</dd>
           </dl>
-          <div class="flex gap-3 items-center">
-            <Button variant="primary" onClick={() => setAction('restore')}>Restore from snapshot</Button>
-            <InfoTooltip term="restore" />
-            <Button variant="danger" onClick={() => setAction('force')}>Force release</Button>
-            <InfoTooltip term="force release" />
-          </div>
+          {canControl && (
+            <div class="flex gap-3 items-center">
+              <Button variant="primary" onClick={() => setAction('restore')}>Restore from snapshot</Button>
+              <InfoTooltip term="restore" />
+              <Button variant="danger" onClick={() => setAction('force')}>Force release</Button>
+              <InfoTooltip term="force release" />
+            </div>
+          )}
         </div>
       ) : (
         <div class="bg-surface border border-border rounded-xl p-6">
@@ -218,16 +226,20 @@ export function Panic() {
               <dt class="text-muted">Released at</dt><dd class="text-primary">{fmt(state?.releasedAt)}</dd>
             </dl>
           )}
-          <div class="max-w-lg mb-4">
-            <label class="block text-caption text-secondary font-medium mb-1">Reason (optional)</label>
-            <input
-              value={reason}
-              onInput={(e) => setReason((e.target as HTMLInputElement).value)}
-              placeholder="Incident description"
-              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-            />
-          </div>
-          <Button variant="danger" onClick={() => setAction('engage')}>Engage panic</Button>
+          {canControl && (
+            <>
+              <div class="max-w-lg mb-4">
+                <label class="block text-caption text-secondary font-medium mb-1">Reason (optional)</label>
+                <input
+                  value={reason}
+                  onInput={(e) => setReason((e.target as HTMLInputElement).value)}
+                  placeholder="Incident description"
+                  class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+                />
+              </div>
+              <Button variant="danger" onClick={() => setAction('engage')}>Engage panic</Button>
+            </>
+          )}
         </div>
       )}
 

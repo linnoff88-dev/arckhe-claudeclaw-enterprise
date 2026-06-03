@@ -143,9 +143,23 @@ describe('route-drift guard', () => {
     // wrapper (legacy role rank) or, for finer-grained surfaces, a
     // <RequireCapability need="…"> wrapper. Map the capability to the templated
     // profile tier that holds it so the table's minRole stays honest:
-    // members:write lives only in admin/owner, so /members is admin-tier.
+    // Each capability maps to the LOWEST templated-profile tier in the Jarvis
+    // role space (viewer < operator < admin) that holds it (src/lib/auth/
+    // permissions.ts TEMPLATED_PROFILES), which is the navigable minRole for any
+    // route gated on that capability. NOTE: the analyst tier (cost:read) collapses
+    // to the Jarvis `viewer` rung, but no route gates on cost:read — /cost gates
+    // on the operator-tier cost:write to preserve the operator baseline.
+    //   cost:write, members:read           -> operator tier (operator/admin/owner)
+    //   posture:read, integrations:read    -> operator tier (operator/admin/owner)
+    //   security:read, security:write, members:write -> admin tier (admin/owner)
     const CAPABILITY_MIN_ROLE: Record<string, JarvisRole> = {
+      'cost:write': 'operator',
+      'members:read': 'operator',
+      'posture:read': 'operator',
+      'integrations:read': 'operator',
       'members:write': 'admin',
+      'security:read': 'admin',
+      'security:write': 'admin',
     };
     for (const r of ROUTE_TABLE) {
       const roleWrap = app.match(

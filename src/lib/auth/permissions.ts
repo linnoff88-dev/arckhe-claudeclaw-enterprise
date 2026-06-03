@@ -25,7 +25,12 @@
  *   agents:write      routine mutations — agents, missions, vectors, GDPR export.
  *   cost:read         cost dashboard + usage reads.
  *   cost:write        cost-cap edits, AWS budget sync.
- *   security:read     security-posture + DLP + kill-switch reads.
+ *   posture:read      security-posture card reads (encryption/secrets/backup
+ *                     status). Operator-tier READ — NO IAM, NO mutations.
+ *   integrations:read connected-surface inventory + secrets-metadata posture
+ *                     reads (never secret VALUES). Operator-tier READ.
+ *   security:read     IAM-adjacent security reads (DLP, kill-switch, IAM
+ *                     surface). Admin/owner-only — stricter than posture:read.
  *   security:write    flip kill switches, panic, DLP rules, drift, IAM apply.
  *   tokens:write      mint / revoke per-operator bearer tokens.
  *   members:read      list members (users) + view their profiles.
@@ -46,6 +51,8 @@ export const CAPABILITIES = [
   'agents:write',
   'cost:read',
   'cost:write',
+  'posture:read',
+  'integrations:read',
   'security:read',
   'security:write',
   'tokens:write',
@@ -86,10 +93,17 @@ export const ALL_CAPABILITIES: readonly Capability[] = [...CAPABILITIES];
  *
  *  viewer   — read-only across the dashboard.
  *  analyst  — viewer + cost reads (FinOps / reporting; no mutations).
- *  operator — analyst + day-to-day mutations (agents, cost-cap, config).
+ *  operator — analyst + day-to-day mutations (agents, cost-cap, config) +
+ *             security-posture / integrations READS (posture:read,
+ *             integrations:read). No IAM-adjacent security:read, no mutations.
  *  admin    — operator + security controls + token + member management. Holds
  *             every capability EXCEPT owner:admin, so admin < owner strictly.
  *  owner    — everything (== ALL_CAPABILITIES, the only profile with owner:admin).
+ *
+ * posture:read / integrations:read are operator-tier READS, so they layer in at
+ * OPERATOR_CAPS and flow up to admin (additive) and owner (ALL_CAPABILITIES).
+ * They never reach viewer/analyst. security:read/security:write stay admin/owner
+ * (IAM + mutations), strictly above the posture/integrations reads.
  */
 const VIEWER_CAPS: readonly Capability[] = ['dashboard:read'];
 
@@ -101,6 +115,11 @@ const OPERATOR_CAPS: readonly Capability[] = [
   'cost:write',
   'config:write',
   'members:read',
+  // Operator-tier READS: security-posture cards + integrations inventory.
+  // Read-only — IAM-adjacent security:read and all security:write stay
+  // admin/owner-only.
+  'posture:read',
+  'integrations:read',
 ];
 
 const ADMIN_CAPS: readonly Capability[] = [

@@ -3,10 +3,8 @@ import { Route, Switch, Router } from 'wouter-preact';
 import { getToken, setToken } from './lib/api';
 import {
   currentRole,
-  ROLE_RANK,
   loadRole,
   hasCapability,
-  type Role,
 } from './lib/auth';
 import './lib/theme';
 import { Sidebar, sidebarCollapsed } from './components/Sidebar';
@@ -62,36 +60,20 @@ function AuthGate({ children }: { children: preact.ComponentChildren }) {
 }
 
 /**
- * Legacy role gate (preserved). Tokens minted before Wave 4a carry only a
- * role; this keeps the original viewer/operator/admin rank check working so we
- * never regress the existing gating. New, finer-grained surfaces gate on a
- * capability via RequireCapability instead. The backend re-authorizes every
- * route regardless — this only decides what the UI renders.
- */
-function RequireRole({ need, children }: { need: Role; children: preact.ComponentChildren }) {
-  const role = currentRole.value;
-  if (role === null) {
-    return <div class="text-body-sm text-muted py-16 text-center">Checking permissions...</div>;
-  }
-  if (ROLE_RANK[role] < ROLE_RANK[need]) {
-    return (
-      <EmptyState
-        title={`${need.charAt(0).toUpperCase() + need.slice(1)} access required`}
-        description={`This page needs the ${need} role. Your token is scoped to ${role}. Ask an administrator to issue a token with the right role.`}
-      />
-    );
-  }
-  return <>{children}</>;
-}
-
-/**
- * Capability gate for the Wave 4a/4b permission profiles. Mirrors RequireRole
- * but funnels through hasCapability() (the same gate the backend uses) instead
- * of the legacy role rank. currentRole resolves to null only before whoami has
- * been attempted; while it is null we show the neutral "checking" state (the
- * capability set hydrates from cache alongside the role, so this matches the
- * RequireRole timing) rather than flashing a denial. The backend is the real
- * authority; this only hides a surface the principal can't use.
+ * Capability gate for the Wave 4a/4b permission profiles, now the AUTHORITATIVE
+ * client gate for every privileged route (Wave 4c). It replaces the legacy
+ * viewer/operator/admin role-rank gate (RequireRole) so templated profiles
+ * (viewer/analyst/operator/admin/owner) AND fully custom profiles both work off
+ * one mechanism: hasCapability(), the same flat capability check the backend
+ * uses (src/lib/auth/permissions.ts). The env root/owner token resolves to
+ * ALL_CAPABILITIES so it passes every gate.
+ *
+ * currentRole resolves to null only before /whoami has been attempted; while it
+ * is null we show the neutral "checking" state. The capability set hydrates from
+ * the same localStorage cache as the role and is set by the same loadRole()
+ * call, so "role resolved" is a sound proxy for "capabilities resolved" — until
+ * then we fail closed (no flash of a privileged surface). The backend is the
+ * real authority; this only hides a surface the principal can't use.
  */
 function RequireCapability({
   need,
@@ -140,29 +122,56 @@ function AppShell() {
             <Route path="/chat/:agentId" component={Chat} />
             <Route path="/sessions" component={Sessions} />
             <Route path="/usage" component={Usage} />
-            <Route path="/cost"><RequireRole need="operator"><Cost /></RequireRole></Route>
+            {/* Cost dashboard ROUTE → cost:write (operator-tier). This PRESERVES
+                the pre-Wave-4 baseline gate (RequireRole need="operator"): the
+                /cost surface stays operator-or-stricter and is NOT widened to the
+                analyst-tier cost:read. cost:write lives in operator/admin/owner,
+                exactly the principals the operator role gated. The in-page cost-cap
+                edit controls also gate on cost:write (see Cost.tsx). Gating the
+                route on cost:read would let an analyst-tier principal reach a
+                surface that previously required operator — a permissiveness
+                regression — so we keep the operator-tier capability here. */}
+            <Route path="/cost"><RequireCapability need="cost:write" label="Cost"><Cost /></RequireCapability></Route>
             <Route path="/audit" component={AuditLog} />
-            <Route path="/kill-switches"><RequireRole need="admin"><KillSwitches /></RequireRole></Route>
-            <Route path="/dlp"><RequireRole need="admin"><DLP /></RequireRole></Route>
-            <Route path="/panic"><RequireRole need="admin"><Panic /></RequireRole></Route>
-            <Route path="/rate-limits"><RequireRole need="admin"><RateLimits /></RequireRole></Route>
-            <Route path="/security-posture"><RequireRole need="operator"><SecurityPosture /></RequireRole></Route>
-            <Route path="/alerting"><RequireRole need="admin"><Alerting /></RequireRole></Route>
-            <Route path="/integrations"><RequireRole need="operator"><Integrations /></RequireRole></Route>
+            {/* Security CONTROL surfaces (mutations) → security:write. Old gate was
+                admin; security:write is admin/owner-only, so the same principals
+                pass — equivalent, never wider. */}
+            <Route path="/kill-switches"><RequireCapability need="security:write" label="Kill Switches"><KillSwitches /></RequireCapability></Route>
+            <Route path="/dlp"><RequireCapability need="security:write" label="DLP &amp; Exfil"><DLP /></RequireCapability></Route>
+            <Route path="/panic"><RequireCapability need="security:write" label="Panic"><Panic /></RequireCapability></Route>
+            <Route path="/rate-limits"><RequireCapability need="security:write" label="Rate Limits"><RateLimits /></RequireCapability></Route>
+            {/* Security/posture READ surfaces → operator-tier read capabilities.
+                The corrected taxonomy separates READ from the admin-only
+                security:read (IAM) and security:write (mutations): posture-read
+                is posture:read and integrations-read is integrations:read, both
+                granted to operator + admin + owner. This RESTORES operator read
+                access to the two surfaces (the pre-Wave-4 baseline was the
+                operator role), without widening to viewer/analyst. The backend
+                posture/integrations GET routes must accept the SAME capability
+                (operator-or-stricter); see contractNotes for the cross-file
+                follow-up that defines these caps in the templated profiles. */}
+            <Route path="/security-posture"><RequireCapability need="posture:read" label="Security Posture"><SecurityPosture /></RequireCapability></Route>
+            <Route path="/alerting"><RequireCapability need="security:write" label="Alerting"><Alerting /></RequireCapability></Route>
+            <Route path="/integrations"><RequireCapability need="integrations:read" label="Integrations"><Integrations /></RequireCapability></Route>
             <Route path="/vectors" component={Vectors} />
             <Route path="/missions" component={Missions} />
             <Route path="/memories" component={Memories} />
             <Route path="/hive" component={HiveMind} />
             <Route path="/scheduled" component={ScheduledTasks} />
             <Route path="/warroom" component={WarRoom} />
-            {/* Member management is admin-tier: gate on the members:write capability. */}
+            {/* The Members page is READABLE by members:read (operator + admin +
+                owner) — the backend GET /members and GET /profiles accept
+                members:read OR members:write. Mutations inside the page gate on
+                members:write (see Members.tsx). Gating the route on members:read
+                matches the backend's read authorization; the page itself stays
+                read-only for a members:read principal. */}
             <Route path="/members">
-              <RequireCapability need="members:write" label="Member management">
+              <RequireCapability need="members:read" label="Team">
                 <Members />
               </RequireCapability>
             </Route>
             <Route path="/settings" component={Settings} />
-            {/* Jarvis gates itself via the fail-closed manifest; no RequireRole. */}
+            {/* Jarvis gates itself via the fail-closed manifest; no capability gate. */}
             <Route path="/jarvis" component={Jarvis} />
             <Route component={NotFound} />
           </Switch>

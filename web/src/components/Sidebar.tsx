@@ -3,9 +3,7 @@ import { Link, useLocation } from 'wouter-preact';
 import { ComponentChildren } from 'preact';
 import {
   currentRole,
-  ROLE_RANK,
   hasCapability,
-  type Role,
 } from '../lib/auth';
 
 const STORAGE_KEY = 'cce_sidebar_collapsed';
@@ -34,15 +32,15 @@ interface NavItem {
   label: string;
   icon: ComponentChildren;
   section: string;
-  // Minimum role required to see this item (legacy rank gate). Omitted =
-  // visible to everyone. Preserved so tokens minted before Wave 4a (role only,
-  // no profile/capabilities) keep showing the right tabs.
-  minRole?: Role;
   // Capability required to see this item (Wave 4a permission profiles). When
-  // set, the item is shown only if the principal holds this capability. Value is
-  // one of the backend capability strings (see src/lib/auth/permissions.ts).
-  // This is the same gate the backend uses; the backend still enforces access,
-  // this only hides what the principal can't use.
+  // set, the item is shown only if the principal holds this capability, and the
+  // value MUST equal the capability its route gates on in App.tsx so nav
+  // visibility and route access never diverge. Value is one of the backend
+  // capability strings (see src/lib/auth/permissions.ts). This is the same gate
+  // the backend uses; the backend still enforces access, this only hides what
+  // the principal can't use. Omitted = visible to everyone (the route is also
+  // ungated). The legacy per-item minRole gate was removed in Wave 4d: every
+  // privileged tab now keys off a capability that matches its route exactly.
   minCapability?: string;
 }
 
@@ -72,7 +70,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: <Icon><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></Icon>,
   },
   {
-    href: '/cost', label: 'Cost', section: 'Operations', minRole: 'operator', minCapability: 'cost:read',
+    href: '/cost', label: 'Cost', section: 'Operations', minCapability: 'cost:write',
     icon: <Icon><line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></Icon>,
   },
   {
@@ -80,36 +78,38 @@ export const NAV_ITEMS: NavItem[] = [
     icon: <Icon><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" /></Icon>,
   },
   {
-    href: '/kill-switches', label: 'Kill Switches', section: 'Security', minRole: 'admin', minCapability: 'security:write',
+    href: '/kill-switches', label: 'Kill Switches', section: 'Security', minCapability: 'security:write',
     icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><line x1="8" y1="11" x2="16" y2="11" /></Icon>,
   },
   {
-    href: '/dlp', label: 'DLP & Exfil', section: 'Security', minRole: 'admin', minCapability: 'security:write',
+    href: '/dlp', label: 'DLP & Exfil', section: 'Security', minCapability: 'security:write',
     icon: <Icon><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z" /><circle cx="12" cy="12" r="3" /></Icon>,
   },
   {
-    href: '/panic', label: 'Panic', section: 'Security', minRole: 'admin', minCapability: 'security:write',
+    href: '/panic', label: 'Panic', section: 'Security', minCapability: 'security:write',
     icon: <Icon><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></Icon>,
   },
   {
-    href: '/rate-limits', label: 'Rate Limits', section: 'Security', minRole: 'admin', minCapability: 'security:write',
+    href: '/rate-limits', label: 'Rate Limits', section: 'Security', minCapability: 'security:write',
     icon: <Icon><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /><line x1="2" y1="12" x2="6" y2="12" /></Icon>,
   },
   {
-    // NOTE: operator-tier surface (RequireRole operator in App.tsx). Under the
-    // templated profiles security:read is admin-only, so we keep this on the
-    // legacy role gate to avoid tightening an existing operator surface.
-    href: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator',
+    // Operator-tier READ surface. Matches the /security-posture route gate
+    // (posture:read) exactly so nav visibility and route access never diverge.
+    // posture:read is held by operator + admin + owner (read-only); it is
+    // distinct from the admin-only security:read (IAM) / security:write.
+    href: '/security-posture', label: 'Security Posture', section: 'Security', minCapability: 'posture:read',
     icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 12l2 2 4-4" /></Icon>,
   },
   {
-    href: '/alerting', label: 'Alerting', section: 'Security', minRole: 'admin', minCapability: 'security:write',
+    href: '/alerting', label: 'Alerting', section: 'Security', minCapability: 'security:write',
     icon: <Icon><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></Icon>,
   },
   {
-    // NOTE: operator-tier surface (RequireRole operator in App.tsx). Kept on the
-    // legacy role gate for the same reason as Security Posture above.
-    href: '/integrations', label: 'Integrations', section: 'Security', minRole: 'operator',
+    // Operator-tier READ surface. Matches the /integrations route gate
+    // (integrations:read) exactly so nav visibility and route access never
+    // diverge. integrations:read is held by operator + admin + owner (read-only).
+    href: '/integrations', label: 'Integrations', section: 'Security', minCapability: 'integrations:read',
     icon: <Icon><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></Icon>,
   },
   {
@@ -137,10 +137,12 @@ export const NAV_ITEMS: NavItem[] = [
     icon: <Icon><path d="M15 10l4.553-2.276A1 1 0 0 1 21 8.618v6.764a1 1 0 0 1-1.447.894L15 14v-4z" /><rect x="3" y="6" width="12" height="12" rx="2" /></Icon>,
   },
   {
-    // Member management (invite / change-role / disable + custom profiles).
-    // Admin-tier: gate on the members:write capability so only principals who
-    // can actually mutate members see the tab. Backend re-checks every route.
-    href: '/members', label: 'Members', section: 'Team', minCapability: 'members:write',
+    // Member management. The TAB and the /members ROUTE both gate on members:read
+    // (operator + admin + owner) so nav visibility and route access never diverge:
+    // a members:read principal sees the tab and opens a read-only Members page.
+    // The in-page mutations (invite / change-role / disable + custom-profile CRUD)
+    // gate on members:write (see Members.tsx); the backend re-checks every route.
+    href: '/members', label: 'Members', section: 'Team', minCapability: 'members:read',
     icon: <Icon><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></Icon>,
   },
   {
@@ -153,28 +155,21 @@ const sections = ['Core', 'Operations', 'Security', 'Advanced', 'Collaboration',
 
 function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavClick?: () => void }) {
   const [location] = useLocation();
-  // Treat an unknown role (whoami not loaded yet) as the lowest privilege so
-  // admin-only items don't flash in before the role resolves.
-  const role = currentRole.value ?? 'viewer';
   // currentRole is null only before /whoami has been attempted. The capability
   // set hydrates from the same localStorage cache as the role and is set by the
   // same loadRole() call, so "role resolved" is a sound proxy for "capabilities
-  // resolved". Until then we fail closed and hide capability-gated items.
+  // resolved". Until then we fail closed and hide capability-gated items so a
+  // privileged tab never flashes in before we know the principal holds it.
   const identityResolved = currentRole.value !== null;
   // Visibility gate. The backend authorizes every route regardless; this only
   // decides what the nav SHOWS, so it fails closed to hide privileged tabs.
-  //  - item.minCapability → use hasCapability (the Wave 4a/4b permission
-  //    profiles, the same gate the backend uses). Hidden until identity
-  //    resolves so an admin-only tab never flashes in before we know.
-  //  - item.minRole (and no capability gate) → preserve the legacy role rank
-  //    so tokens minted before Wave 4a (role only) keep seeing the right tabs.
-  //  - neither → visible to everyone.
+  //  - item.minCapability → use hasCapability (the permission profiles, the same
+  //    gate the backend uses AND the same capability the item's route gates on).
+  //    Hidden until identity resolves so a privileged tab never flashes in.
+  //  - no minCapability → ungated, visible to everyone (its route is ungated too).
   const canSee = (item: NavItem) => {
     if (item.minCapability) {
       return identityResolved && hasCapability(item.minCapability);
-    }
-    if (item.minRole) {
-      return ROLE_RANK[role] >= ROLE_RANK[item.minRole];
     }
     return true;
   };

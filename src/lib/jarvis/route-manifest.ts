@@ -109,11 +109,20 @@ export const ROUTE_TABLE: readonly RouteMeta[] = [
   { route: '/hive', label: 'Hive Mind', section: 'Advanced', minRole: 'viewer' },
   { route: '/scheduled', label: 'Scheduled', section: 'Advanced', minRole: 'viewer' },
   { route: '/warroom', label: 'War Room', section: 'Collaboration', minRole: 'viewer' },
+  // App.tsx gates Integrations on the `integrations:read` capability, an
+  // operator-tier READ (OPERATOR_CAPS — operator/admin/owner), so the navigable
+  // minRole is operator. This matches the pre-Wave-4 baseline (RequireRole
+  // need="operator"); it is NOT the admin-only security:read gate.
   { route: '/integrations', label: 'Integrations', section: 'Collaboration', minRole: 'operator' },
-  // Member management is admin-tier. App.tsx gates it on the `members:write`
-  // capability (RequireCapability, not RequireRole); that capability lives only
-  // in the admin/owner profiles, so the navigable minRole is admin.
-  { route: '/members', label: 'Members', section: 'Team', minRole: 'admin' },
+  // The Members page is READABLE at operator tier. App.tsx gates it on the
+  // `members:read` capability (RequireCapability, not RequireRole); members:read
+  // lives in the operator/admin/owner profiles, so the navigable minRole is
+  // operator. In-page mutations gate separately on members:write (admin/owner).
+  { route: '/members', label: 'Members', section: 'Team', minRole: 'operator' },
+  // App.tsx gates Security Posture on `posture:read`, an operator-tier READ
+  // (OPERATOR_CAPS — operator/admin/owner), so the navigable minRole is operator.
+  // This matches the pre-Wave-4 baseline (RequireRole need="operator"); it is NOT
+  // the admin-only security:read (IAM) gate, which stays on the control surfaces.
   { route: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator' },
   { route: '/kill-switches', label: 'Kill Switches', section: 'Security', minRole: 'admin' },
   { route: '/dlp', label: 'DLP', section: 'Security', minRole: 'admin' },

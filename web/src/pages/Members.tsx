@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'preact/hooks';
 import { api } from '../lib/api';
-import { hasRole } from '../lib/auth';
+import { hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Select } from '../components/Select';
@@ -78,11 +78,12 @@ function formatDate(iso: string | null): string {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Members() {
-  // The page is readable by anyone the backend lets see /members (members:read);
-  // mutations are admin (members:write) and are also re-checked server-side. We
-  // gate the UI on the legacy admin role today; once auth.ts exposes
-  // hasCapability('members:write') (Wave 4a auth-ui owner), swap canWrite to it.
-  const canWrite = hasRole('admin');
+  // The page is readable by anyone the backend lets see /members (members:read,
+  // which the /members route now requires). Mutations (invite, change-profile,
+  // disable, custom-profile CRUD) require members:write and are re-checked
+  // server-side, so canWrite gates on exactly that capability. owner holds it;
+  // a members:read-only principal sees the page but none of the write controls.
+  const canWrite = hasCapability('members:write');
 
   const [members, setMembers] = useState<Member[]>([]);
   const [profiles, setProfiles] = useState<ProfileDef[]>([]);
