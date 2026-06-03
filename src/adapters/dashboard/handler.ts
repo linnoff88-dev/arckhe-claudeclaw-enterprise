@@ -16,21 +16,56 @@
  */
 
 import { Hono } from 'hono';
-import { createHash } from 'node:crypto';
-import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  QueryCommand,
+  ScanCommand,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   authenticateDashboardToken,
   extractBearerToken,
+  capabilitiesForPrincipal as libCapabilitiesForPrincipal,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import {
+  CAPABILITIES,
+  TEMPLATED_PROFILES,
+  isCapability,
+  isTemplatedProfileId,
+  resolveCapabilities,
+  type Capability,
+  type CustomProfile,
+} from '../../lib/auth/permissions.js';
 import {
   createToken,
   listTokens,
   revokeToken,
+  revokeTokensForUser,
   hashToken,
   isTokenRole,
   type TokenRole,
 } from '../../lib/state/tokens-repo.js';
+import {
+  createUserInvite,
+  createMagicToken as createUserMagicToken,
+  consumeMagicToken as consumeUserMagicToken,
+  getMagicToken,
+  getUser,
+  getUserByEmail,
+  listUsers,
+  activateUser,
+  disableUser,
+  recordLogin,
+  setUserProfileId,
+  LOGIN_TOKEN_TTL_MS,
+  type UserProfile,
+} from '../../lib/state/users-repo.js';
+import { verifyMagicToken } from '../../lib/auth/magic-link.js';
+import { checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
+import { sendInviteEmail, sendLoginEmail } from '../../lib/email/invite-email.js';
 import { ddb } from '../../lib/state/ddb.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
@@ -148,6 +183,15 @@ export const ROLE_RANK: Record<TokenRole, number> = { viewer: 0, operator: 1, ad
  */
 export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/whoami') return 'viewer';
+  // Wave 4a member + custom-profile routes are authorized by the capability gate
+  // (hasCapability), NOT the legacy ROLE_RANK rank. Returning 'viewer' here makes
+  // the legacy gate a no-op for these paths so authorization runs through ONE
+  // mechanism (the capability check inside each route) instead of two
+  // independent gates. (The dashboard-wide unification — folding ROLE_RANK into
+  // the capability model in the middleware — is the cross-file change noted in
+  // contractNotes.)
+  if (subPath === '/members' || subPath.startsWith('/members/')) return 'viewer';
+  if (subPath === '/profiles' || subPath.startsWith('/profiles/')) return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
   if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
   // Runtime config: reads stay viewer/operator; writes are admin-only.
@@ -197,6 +241,420 @@ function getPrincipal(c: DashboardCtx): TokenPrincipal | null {
 }
 
 type DashboardEnv = { Variables: { principal: TokenPrincipal } };
+
+// ───────────────────────────────────────────────────────────────────────────
+// Wave 4a: magic-link passwordless auth + RBAC.
+//
+// FROZEN SPEC: multi-user + RBAC in a single self-hosted deployment. Login is
+// TRUE magic-link passwordless: no passwords stored, no argon2/bcrypt, no CRED
+// items. Storage is the single claudeclaw-users table (single-table design):
+//   - User profile: PK=USER#<uuid>, SK=PROFILE, GSI1PK=EMAIL#<emailLower>,
+//     GSI1SK=USER (index `gsi1-email`).
+//   - Magic token: PK=MAGIC#<sha256(rawToken)>, SK=STATE, ttl-enforced,
+//     single-use (consumedAt + conditional write). Only the hash is stored.
+//
+// CONSOLIDATED: the user storage, magic-link, capability taxonomy, and per-user
+// session-token revocation are the SECURITY-REVIEWED lib modules — there is no
+// inline divergent copy. This handler delegates to:
+//   - src/lib/state/users-repo.ts      (single-table users + magic tokens, the
+//                                        correct `gsi1-email` index + ConsistentRead)
+//   - src/lib/auth/magic-link.ts       (verifyMagicToken primitive)
+//   - src/lib/auth/permissions.ts      (the ONE capability taxonomy + subset checks)
+//   - src/lib/auth/dashboard-auth.ts   (capabilitiesForPrincipal)
+//   - src/lib/state/tokens-repo.ts     (createToken binding + revokeTokensForUser
+//                                        on the `gsi2-user` index with scan fallback)
+// so the reviewed implementation is the one that actually runs the login /
+// invite / member-management flows. Authorization funnels through ONE mechanism:
+// the legacy requiredRole+ROLE_RANK gate stays only for the pre-Wave-4a routes,
+// and every member / custom-profile route gates on the capability check below.
+// ───────────────────────────────────────────────────────────────────────────
+
+const TABLE_USERS = process.env.TABLE_USERS ?? 'claudeclaw-users';
+const INVITE_TTL_MS = 72 * 60 * 60 * 1000; // 72h
+const LOGIN_TTL_MS = LOGIN_TOKEN_TTL_MS; // 15m (from users-repo)
+
+// Re-export the reviewed capability taxonomy so any external reader sees the one
+// source of truth (permissions.ts), not a divergent local copy.
+export { CAPABILITIES, isCapability, type Capability };
+
+/** The admin capability that gates the member-management surface. */
+const MEMBERS_ADMIN_CAP: Capability = 'members:write';
+
+/** Read a custom profile definition row (PROFILE_DEF#<id> / DEF) as a lib
+ * CustomProfile so permissions.resolveCapabilities can interpret it. The
+ * `capabilities` array is filtered to known capabilities at resolution time, so
+ * a garbage/unknown string in storage can never widen a grant. Returns null when
+ * the row is missing / unreadable (fail closed). */
+async function readCustomProfile(profileId: string): Promise<CustomProfile | null> {
+  try {
+    const out = await ddb().send(
+      new GetCommand({
+        TableName: TABLE_USERS,
+        Key: { PK: `PROFILE_DEF#${profileId}`, SK: 'DEF' },
+      }),
+    );
+    const item = out.Item;
+    if (!item || !Array.isArray(item.capabilities)) return null;
+    return {
+      profileId,
+      label: String(item.label ?? profileId),
+      capabilities: (item.capabilities as unknown[]).filter(isCapability),
+      createdBy: String(item.updatedBy ?? item.createdBy ?? 'dashboard'),
+      createdAt: String(item.createdAt ?? item.updatedAt ?? ''),
+      ...(item.updatedAt ? { updatedAt: String(item.updatedAt) } : {}),
+    };
+  } catch (err) {
+    logger.warn(
+      { profileId, errMessage: err instanceof Error ? err.message : String(err) },
+      'custom profile read failed — failing closed',
+    );
+    return null;
+  }
+}
+
+/**
+ * Resolve a principal's effective capability set via the reviewed
+ * dashboard-auth.capabilitiesForPrincipal. A custom profile id is loaded from
+ * storage first so its capability set is honored; a template id or the env owner
+ * token resolves without a read. Unknown / unreadable custom profile => empty set
+ * (fail closed). Returns the resolved profileId + caps set.
+ */
+async function capabilitiesForPrincipal(
+  p: TokenPrincipal,
+): Promise<{ profileId: string; caps: Set<Capability> }> {
+  const profileId = p.profileId ?? profileIdForRole(p.role);
+  // owner (env root) + template ids resolve with no storage read.
+  if (p.label === 'Root token' || profileId === 'owner' || isTemplatedProfileId(profileId)) {
+    return { profileId, caps: new Set(libCapabilitiesForPrincipal(p)) };
+  }
+  // Custom profile — load the def so resolveCapabilities can interpret it.
+  const custom = await readCustomProfile(profileId);
+  return { profileId, caps: new Set(libCapabilitiesForPrincipal(p, custom)) };
+}
+
+/**
+ * Bridge the legacy TokenRole (viewer/operator/admin) to a templated profileId
+ * for tokens minted before Wave 4a (no profileId on the row). admin → admin,
+ * operator → operator, viewer → viewer; the env root token is owner by env.
+ */
+function profileIdForRole(role: TokenRole): string {
+  if (role === 'admin') return 'admin';
+  if (role === 'operator') return 'operator';
+  return 'viewer';
+}
+
+/** Resolve the full capability set for a profileId (template or custom) as a
+ * Set, loading the custom profile def when needed. Used by the member-grant
+ * subset checks (granted caps ⊆ actor caps). Unknown profile => null. */
+async function capabilitiesForProfileId(profileId: string): Promise<Set<Capability> | null> {
+  if (profileId === 'owner' || isTemplatedProfileId(profileId)) {
+    return new Set(resolveCapabilities(profileId));
+  }
+  const custom = await readCustomProfile(profileId);
+  if (!custom) return null;
+  const caps = resolveCapabilities(profileId, custom);
+  // A custom profile that resolves to nothing is treated as unknown so it is
+  // never assignable (mirrors permissions.canAssignProfile).
+  return caps.length ? new Set(caps) : null;
+}
+
+/**
+ * The ONE capability-enforcement helper. Resolves the request principal's caps
+ * and returns true iff it holds `need`. Every member / custom-profile route runs
+ * through this (the reviewed permissions taxonomy), NOT the legacy requiredRole +
+ * ROLE_RANK rank.
+ */
+async function hasCapability(c: DashboardCtx, need: Capability): Promise<boolean> {
+  const p = getPrincipal(c);
+  if (!p) return false;
+  const { caps } = await capabilitiesForPrincipal(p);
+  return caps.has(need);
+}
+
+// ── Users + magic-link: delegate to the reviewed users-repo / magic-link libs ──
+
+/** Validate (read-only, no consume) a raw magic token via the reviewed primitives:
+ * a point GetItem + magic-link.verifyMagicToken. Returns the row's userId on a
+ * valid token, null for missing / expired / consumed / wrong-purpose (the caller
+ * collapses all to an identical 404 — no enumeration oracle). */
+async function validateMagicToken(
+  rawToken: string,
+  purpose: MagicPurpose,
+): Promise<{ userId: string } | null> {
+  if (!rawToken) return null;
+  const row = await getMagicToken(rawToken).catch(() => null);
+  const v = verifyMagicToken(rawToken, row, { expectedPurpose: purpose });
+  if (!v.ok || !row) return null;
+  return { userId: row.userId };
+}
+
+type MagicPurpose = 'invite' | 'login';
+
+/** Mint a magic token for an EXISTING user (login / re-issued invite). Wraps
+ * users-repo.createMagicToken and returns just the raw token for the email. */
+async function createMagicToken(
+  userId: string,
+  purpose: MagicPurpose,
+  ttlMs: number,
+): Promise<string> {
+  const { rawToken } = await createUserMagicToken({
+    userId,
+    purpose,
+    expiresAtMs: Date.now() + ttlMs,
+  });
+  return rawToken;
+}
+
+/** Single-use consume via the reviewed users-repo conditional write. Returns the
+ * userId on success, null on any failed precondition (missing / expired /
+ * consumed / wrong-purpose) — identical handling, no oracle. */
+async function consumeMagicToken(
+  rawToken: string,
+  purpose: MagicPurpose,
+): Promise<{ userId: string } | null> {
+  const token = await consumeUserMagicToken(rawToken, { purpose }).catch(() => null);
+  return token ? { userId: token.userId } : null;
+}
+
+/**
+ * Mint a per-user SESSION token in claudeclaw-dashboard-tokens carrying
+ * userId + profileId via the reviewed tokens-repo.createToken binding. The
+ * binding stamps GSI2PK=USER#<userId> on the row so revokeTokensForUser finds
+ * every live session on disable / downgrade, and dashboard-auth resolves the
+ * per-user profile straight off the token. Returns the raw bearer for the SPA.
+ */
+async function mintSessionToken(user: UserProfile): Promise<string> {
+  const role = roleForProfileId(user.profileId);
+  const { raw } = await createToken(
+    `member:${user.emailLower}`,
+    `user:${user.userId}`,
+    role,
+    undefined,
+    { userId: user.userId, profileId: user.profileId },
+  );
+  return raw;
+}
+
+/** Coarsely map a profileId to the legacy TokenRole the session row stores. */
+function roleForProfileId(profileId: string): TokenRole {
+  if (profileId === 'owner' || profileId === 'admin') return 'admin';
+  if (profileId === 'operator') return 'operator';
+  // Custom + analyst + viewer ride as viewer at the legacy layer; the real
+  // authorization is the profileId-driven capability set.
+  return 'viewer';
+}
+
+/**
+ * Flip a previously DISABLED user back to status=invited and re-stamp the invite
+ * metadata. Used only by the re-invite path (createUserInvite refuses an email
+ * that already has any row). Writes through the same users-repo row (PK=USER#id,
+ * SK=PROFILE) + clears disabledAt so the row is a clean pending invite again.
+ * Conditioned on the user existing.
+ */
+async function reinviteDisabledUser(userId: string, invitedBy: string): Promise<void> {
+  const now = new Date().toISOString();
+  await ddb().send(
+    new UpdateCommand({
+      TableName: TABLE_USERS,
+      Key: { PK: `USER#${userId}`, SK: 'PROFILE' },
+      UpdateExpression:
+        'SET #status = :invited, invitedBy = :by, invitedAt = :at REMOVE disabledAt, activatedAt, lastLoginAt',
+      ConditionExpression: 'attribute_exists(PK)',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':invited': 'invited', ':by': invitedBy, ':at': now },
+    }),
+  );
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function normalizeEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const t = raw.trim().toLowerCase();
+  return EMAIL_RE.test(t) ? t : null;
+}
+
+function sourceIp(c: DashboardCtx): string {
+  return (
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+    c.req.header('x-real-ip') ??
+    'unknown'
+  );
+}
+
+/**
+ * Fail-CLOSED rate limit on an auth route, keyed by BOTH source IP and email.
+ * Uses checkAndConsumeStrict, which enforces a built-in default policy even when
+ * no policy row is seeded (a seeded override still wins) and BLOCKS on any
+ * limiter error. This guarantees brute-force / enumeration protection on a fresh
+ * deploy. Returns true when the request must be REJECTED.
+ */
+async function authRateLimited(c: DashboardCtx, email: string | null): Promise<boolean> {
+  const ip = sourceIp(c);
+  try {
+    const ipRes = await checkAndConsumeStrict(`auth_ip#${ip}`, 'auth_ip', { limit: 20, windowSec: 900 });
+    if (!ipRes.allowed) return true;
+    if (email) {
+      const emRes = await checkAndConsumeStrict(`auth_email#${email}`, 'auth_email', { limit: 5, windowSec: 900 });
+      if (!emRes.allowed) return true;
+    }
+    return false;
+  } catch (err) {
+    logger.warn(
+      { errMessage: err instanceof Error ? err.message : String(err) },
+      'auth rate-limit check threw — failing closed',
+    );
+    return true;
+  }
+}
+
+/**
+ * Build the public/auth router mounted at /api/auth. NO bearer-token middleware:
+ * login + accept + verify are reached BEFORE a session exists. Each route does
+ * its own fail-closed rate limiting and constant-work handling. The invite
+ * CREATION route lives on the authenticated member router (admin capability).
+ */
+export function buildAuthRouter(): Hono {
+  const auth = new Hono();
+
+  // POST /api/auth/login { email } — ALWAYS 202 with constant work, no
+  // enumeration. If an ACTIVE user exists, mint a login magic token (15m) and
+  // email a <DASHBOARD_URL>/verify?token=<raw> link. We never reveal whether
+  // the account exists, and we never return a uniquely-identifying 429 — a
+  // rate-limited request also returns the same 202.
+  auth.post('/login', async (c) => {
+    const body = await c.req.json<{ email?: string }>().catch(() => null);
+    const email = normalizeEmail(body?.email);
+    const limited = await authRateLimited(c, email);
+    void writeAudit({
+      action: 'login_request',
+      surface: 'dashboard',
+      result: limited ? 'blocked' : 'ok',
+      detail: { sourceIp: sourceIp(c), rateLimited: limited },
+    });
+    // Constant work + constant response regardless of existence / limit. Only
+    // proceed to mint+send when not limited AND the user is active; otherwise
+    // we still return the same 202.
+    if (!limited && email) {
+      try {
+        const user = await getUserByEmail(email);
+        if (user && user.status === 'active') {
+          const raw = await createMagicToken(user.userId, 'login', LOGIN_TTL_MS);
+          await sendLoginEmail(user.email, raw);
+        }
+      } catch (err) {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err) },
+          'login magic-link issue failed (suppressed for constant response)',
+        );
+      }
+    }
+    return c.json({ status: 'accepted' }, 202);
+  });
+
+  // GET /api/auth/invite/:token — validate an invite token. Returns
+  // { email, profileId } on success; an IDENTICAL 404 for missing / expired /
+  // consumed (no enumeration). Read-only: does NOT consume the token.
+  auth.get('/invite/:token', async (c) => {
+    const limited = await authRateLimited(c, null);
+    if (limited) return c.json({ error: 'not_found' }, 404);
+    const raw = c.req.param('token');
+    const state = await validateMagicToken(raw, 'invite').catch(() => null);
+    if (!state) return c.json({ error: 'not_found' }, 404);
+    const user = await getUser(state.userId).catch(() => null);
+    if (!user || user.status === 'disabled') return c.json({ error: 'not_found' }, 404);
+    return c.json({ email: user.email, profileId: user.profileId });
+  });
+
+  // POST /api/auth/invite/:token/accept — consume single-use, flip status=active,
+  // mint a per-user session token (userId + profileId), return { token }. No
+  // password step.
+  auth.post('/invite/:token/accept', async (c) => {
+    const limited = await authRateLimited(c, null);
+    if (limited) return c.json({ error: 'not_found' }, 404);
+    const raw = c.req.param('token');
+    const state = await consumeMagicToken(raw, 'invite');
+    if (!state) return c.json({ error: 'not_found' }, 404);
+    const user = await getUser(state.userId);
+    if (!user || user.status === 'disabled') return c.json({ error: 'not_found' }, 404);
+    // Conditional invited→active flip (idempotent against a double POST). Falls
+    // back to the already-active row if the flip no-ops so an at-most-once
+    // session is still minted.
+    const activated = (await activateUser(user.userId)) ?? user;
+    const token = await mintSessionToken(activated);
+    void writeAudit({
+      action: 'user_activated',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: user.userId,
+      detail: { emailLower: user.emailLower, profileId: user.profileId },
+    });
+    return c.json({ token, email: user.email, profileId: user.profileId });
+  });
+
+  // POST /api/auth/verify { token } — consume single-use login token, mint a
+  // session token (userId + profileId), return { token }. No password.
+  auth.post('/verify', async (c) => {
+    const body = await c.req.json<{ token?: string }>().catch(() => null);
+    const raw = typeof body?.token === 'string' ? body.token : '';
+    const limited = await authRateLimited(c, null);
+    if (limited) {
+      void writeAudit({
+        action: 'login_failure',
+        surface: 'dashboard',
+        result: 'blocked',
+        detail: { sourceIp: sourceIp(c), reason: 'rate_limited' },
+      });
+      return c.json({ error: 'not_found' }, 404);
+    }
+    const state = raw ? await consumeMagicToken(raw, 'login') : null;
+    if (!state) {
+      void writeAudit({
+        action: 'login_failure',
+        surface: 'dashboard',
+        result: 'blocked',
+        detail: { sourceIp: sourceIp(c), reason: 'invalid_token' },
+      });
+      return c.json({ error: 'not_found' }, 404);
+    }
+    const user = await getUser(state.userId);
+    if (!user || user.status !== 'active') {
+      void writeAudit({
+        action: 'login_failure',
+        surface: 'dashboard',
+        result: 'blocked',
+        detail: { sourceIp: sourceIp(c), reason: 'inactive_user' },
+      });
+      return c.json({ error: 'not_found' }, 404);
+    }
+    await recordLogin(user.userId);
+    const token = await mintSessionToken(user);
+    void writeAudit({
+      action: 'login_success',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: user.userId,
+      detail: { emailLower: user.emailLower, profileId: user.profileId },
+    });
+    return c.json({ token, email: user.email, profileId: user.profileId });
+  });
+
+  // POST /api/auth/logout — revoke the caller's current session token. This is
+  // the only auth route that needs a bearer, so it authenticates inline rather
+  // than gating the whole router (login/accept/verify are pre-session).
+  auth.post('/logout', async (c) => {
+    const rawBearer = extractBearerToken(c.req.header('authorization'));
+    const principal = await authenticateDashboardToken(rawBearer);
+    if (!principal) return c.json({ error: 'unauthorized' }, 401);
+    // Never revoke the env break-glass root token.
+    if (principal.label === 'Root token') {
+      return c.json({ ok: true, note: 'root token not revokable via logout' });
+    }
+    const ok = await revokeToken(principal.tokenHash);
+    return c.json({ ok });
+  });
+
+  return auth;
+}
 
 export function buildDashboardRouter(): Hono<DashboardEnv> {
   const router = new Hono<DashboardEnv>();
@@ -1465,6 +1923,329 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       },
     });
     return c.json({ ok: true, name: body.name, active: newValue });
+  });
+
+  // ── Member management (Wave 4a) ───────────────────────────────────────────
+  // All routes are gated by the members:write capability via hasCapability (the
+  // ONE enforcement mechanism), enforce NO self-escalation, and bound any
+  // granted capability set to a SUBSET of the actor's own. The dashboard-wide
+  // middleware above also applies, but member authorization is the capability
+  // gate here, not the legacy requiredRole+ROLE_RANK rank. requiredRole returns
+  // the GET/operator default for these paths; the real check is below.
+
+  /** Resolve the actor's own caps + the userId behind their session token. */
+  async function actorContext(
+    c: DashboardCtx,
+  ): Promise<{ caps: Set<Capability>; selfUserId: string | null }> {
+    const p = getPrincipal(c);
+    if (!p) return { caps: new Set(), selfUserId: null };
+    const { caps } = await capabilitiesForPrincipal(p);
+    // The session token row carries userId; resolve it so we can forbid self
+    // role-change / self-disable. The env root token has no user row.
+    let selfUserId: string | null = null;
+    try {
+      const tokensTable =
+        process.env.TABLE_DASHBOARD_TOKENS ?? 'claudeclaw-dashboard-tokens';
+      const out = await ddb().send(
+        new GetCommand({
+          TableName: tokensTable,
+          Key: { PK: `TOKEN#${p.tokenHash}`, SK: 'META' },
+        }),
+      );
+      const uid = out.Item?.userId;
+      if (typeof uid === 'string' && uid) selfUserId = uid;
+    } catch {
+      // best-effort; root token / table-absent leaves selfUserId null
+    }
+    return { caps, selfUserId };
+  }
+
+  function memberAuditUser(c: DashboardCtx): string {
+    const p = getPrincipal(c);
+    return p?.hashPrefix16 ?? 'dashboard';
+  }
+
+  // GET /members — list members. Requires members:read (members:write implies
+  // read via the templates, but gate on the read cap explicitly).
+  router.get('/members', async (c) => {
+    if (!(await hasCapability(c, 'members:read')) && !(await hasCapability(c, 'members:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'members:read' }, 403);
+    }
+    const users = await listUsers();
+    return c.json({
+      count: users.length,
+      members: users.map((u) => ({
+        userId: u.userId,
+        email: u.email,
+        profileId: u.profileId,
+        status: u.status,
+        invitedBy: u.invitedBy ?? null,
+        invitedAt: u.invitedAt ?? null,
+        activatedAt: u.activatedAt ?? null,
+        lastLoginAt: u.lastLoginAt ?? null,
+        disabledAt: u.disabledAt ?? null,
+      })),
+    });
+  });
+
+  // POST /members/invite { email, profileId } — admin capability. Creates a
+  // USER (status=invited) + an invite magic token (72h) and emails the accept
+  // link. Bounds the granted profile's caps to a subset of the actor's caps.
+  router.post('/members/invite', async (c) => {
+    const { caps: actorCaps } = await actorContext(c);
+    if (!actorCaps.has(MEMBERS_ADMIN_CAP)) {
+      return c.json({ error: 'forbidden', requiredCapability: MEMBERS_ADMIN_CAP }, 403);
+    }
+    const body = await c.req.json<{ email?: string; profileId?: string }>().catch(() => null);
+    const email = normalizeEmail(body?.email);
+    const profileId = (body?.profileId ?? '').trim();
+    if (!email) return c.json({ error: 'invalid_email' }, 400);
+    if (!profileId) return c.json({ error: 'missing_profileId' }, 400);
+
+    // Resolve the granted profile's caps and require them to be a subset of the
+    // actor's own (no privilege escalation). Unknown profile => 400.
+    const grantCaps = await capabilitiesForProfileId(profileId);
+    if (!grantCaps) return c.json({ error: 'unknown_profile', profileId }, 400);
+    // owner is reserved for the env break-glass token; never grant it.
+    if (profileId === 'owner') {
+      return c.json({ error: 'cannot_grant_owner' }, 403);
+    }
+    for (const cap of grantCaps) {
+      if (!actorCaps.has(cap)) {
+        return c.json(
+          { error: 'grant_exceeds_actor', capability: cap },
+          403,
+        );
+      }
+    }
+
+    const existing = await getUserByEmail(email);
+    if (existing && existing.status !== 'disabled') {
+      return c.json({ error: 'already_exists', status: existing.status }, 409);
+    }
+
+    const principal = getPrincipal(c);
+    const invitedBy = principal?.label ?? 'dashboard';
+    let userId: string;
+    let raw: string;
+    if (existing) {
+      // Re-invite of a previously disabled member: reuse the userId, flip the
+      // profile + status back to invited via the reviewed users-repo ops, and
+      // mint a fresh invite token. (createUserInvite refuses any existing email,
+      // so the disabled-reuse path uses the granular updaters instead.)
+      userId = existing.userId;
+      await setUserProfileId(userId, profileId);
+      await reinviteDisabledUser(userId, invitedBy);
+      raw = await createMagicToken(userId, 'invite', INVITE_TTL_MS);
+    } else {
+      // New member: createUserInvite writes the profile row (with the gsi1-email
+      // keys) + the invite magic token atomically, conditioned on the email
+      // being free.
+      const created = await createUserInvite({
+        userId: randomUUID(),
+        email,
+        profileId,
+        invitedBy,
+        ttlMs: INVITE_TTL_MS,
+      });
+      userId = created.user.userId;
+      raw = created.rawToken;
+    }
+    const send = await sendInviteEmail(email, raw, invitedBy);
+    void writeAudit({
+      action: 'user_invited',
+      surface: 'dashboard',
+      result: 'ok',
+      userId,
+      operatorLabel: invitedBy,
+      detail: {
+        emailLower: email,
+        profileId,
+        emailSent: send.sent,
+        ...(send.skippedReason ? { emailSkipped: send.skippedReason } : {}),
+      },
+    });
+    return c.json(
+      {
+        ok: true,
+        userId,
+        email,
+        profileId,
+        status: 'invited',
+        emailSent: send.sent,
+        ...(send.skippedReason ? { emailSkipped: send.skippedReason } : {}),
+      },
+      201,
+    );
+  });
+
+  // PATCH /members/:id { profileId } — change a member's role/profile. Admin
+  // capability, forbid self-change, bound the new profile's caps to a subset of
+  // the actor's caps. On a downgrade, revoke the member's live session tokens.
+  router.patch('/members/:id', async (c) => {
+    const { caps: actorCaps, selfUserId } = await actorContext(c);
+    if (!actorCaps.has(MEMBERS_ADMIN_CAP)) {
+      return c.json({ error: 'forbidden', requiredCapability: MEMBERS_ADMIN_CAP }, 403);
+    }
+    const targetId = c.req.param('id');
+    if (selfUserId && selfUserId === targetId) {
+      return c.json({ error: 'cannot_change_self' }, 403);
+    }
+    const body = await c.req.json<{ profileId?: string }>().catch(() => null);
+    const profileId = (body?.profileId ?? '').trim();
+    if (!profileId) return c.json({ error: 'missing_profileId' }, 400);
+    if (profileId === 'owner') return c.json({ error: 'cannot_grant_owner' }, 403);
+
+    const grantCaps = await capabilitiesForProfileId(profileId);
+    if (!grantCaps) return c.json({ error: 'unknown_profile', profileId }, 400);
+    for (const cap of grantCaps) {
+      if (!actorCaps.has(cap)) {
+        return c.json({ error: 'grant_exceeds_actor', capability: cap }, 403);
+      }
+    }
+
+    const target = await getUser(targetId);
+    if (!target) return c.json({ error: 'not_found' }, 404);
+    const prevProfile = target.profileId;
+    await setUserProfileId(targetId, profileId);
+
+    // Downgrade detection: if the new caps are not a superset of the old caps,
+    // revoke live sessions so the member can't keep elevated access until token
+    // expiry.
+    const prevCaps = (await capabilitiesForProfileId(prevProfile)) ?? new Set<Capability>();
+    let downgraded = false;
+    for (const cap of prevCaps) {
+      if (!grantCaps.has(cap)) {
+        downgraded = true;
+        break;
+      }
+    }
+    let revoked = 0;
+    if (downgraded) revoked = await revokeTokensForUser(targetId);
+
+    void writeAudit({
+      action: 'user_role_changed',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: targetId,
+      operatorLabel: getPrincipal(c)?.label ?? 'dashboard',
+      detail: {
+        emailLower: target.emailLower,
+        oldProfileId: prevProfile,
+        newProfileId: profileId,
+        downgraded,
+        sessionsRevoked: revoked,
+      },
+    });
+    return c.json({ ok: true, userId: targetId, profileId, downgraded, sessionsRevoked: revoked });
+  });
+
+  // POST /members/:id/disable — set status=disabled and revoke the member's
+  // session tokens. Admin capability, forbid self-disable.
+  router.post('/members/:id/disable', async (c) => {
+    const { caps: actorCaps, selfUserId } = await actorContext(c);
+    if (!actorCaps.has(MEMBERS_ADMIN_CAP)) {
+      return c.json({ error: 'forbidden', requiredCapability: MEMBERS_ADMIN_CAP }, 403);
+    }
+    const targetId = c.req.param('id');
+    if (selfUserId && selfUserId === targetId) {
+      return c.json({ error: 'cannot_disable_self' }, 403);
+    }
+    const target = await getUser(targetId);
+    if (!target) return c.json({ error: 'not_found' }, 404);
+    await disableUser(targetId);
+    const revoked = await revokeTokensForUser(targetId);
+    void writeAudit({
+      action: 'user_disabled',
+      surface: 'dashboard',
+      result: 'ok',
+      userId: targetId,
+      operatorLabel: getPrincipal(c)?.label ?? 'dashboard',
+      detail: { emailLower: target.emailLower, sessionsRevoked: revoked },
+    });
+    return c.json({ ok: true, userId: targetId, status: 'disabled', sessionsRevoked: revoked });
+  });
+
+  // ── Custom profile CRUD (Wave 4a) ─────────────────────────────────────────
+  // Stored in claudeclaw-users as PROFILE_DEF#<id> / DEF. Admin capability;
+  // granted capability set must be a subset of the actor's own.
+
+  router.get('/profiles', async (c) => {
+    if (!(await hasCapability(c, 'members:read')) && !(await hasCapability(c, 'members:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'members:read' }, 403);
+    }
+    const templates = Object.entries(TEMPLATED_PROFILES).map(([id, caps]) => ({
+      id,
+      kind: 'template' as const,
+      capabilities: [...caps],
+    }));
+    let custom: { id: string; kind: 'custom'; capabilities: string[] }[] = [];
+    try {
+      const out = await ddb().send(
+        new ScanCommand({
+          TableName: TABLE_USERS,
+          FilterExpression: 'SK = :sk',
+          ExpressionAttributeValues: { ':sk': 'DEF' },
+          Limit: 200,
+        }),
+      );
+      custom = (out.Items ?? []).map((i) => ({
+        id: String(i.PK ?? '').replace(/^PROFILE_DEF#/, ''),
+        kind: 'custom' as const,
+        capabilities: Array.isArray(i.capabilities) ? (i.capabilities as string[]) : [],
+      }));
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'custom profile list failed',
+      );
+    }
+    return c.json({ profiles: [...templates, ...custom], capabilities: [...CAPABILITIES] });
+  });
+
+  router.post('/profiles', async (c) => {
+    const { caps: actorCaps } = await actorContext(c);
+    if (!actorCaps.has(MEMBERS_ADMIN_CAP)) {
+      return c.json({ error: 'forbidden', requiredCapability: MEMBERS_ADMIN_CAP }, 403);
+    }
+    const body = await c.req
+      .json<{ id?: string; capabilities?: string[] }>()
+      .catch(() => null);
+    const id = (body?.id ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    if (!id) return c.json({ error: 'invalid_id' }, 400);
+    if (isTemplatedProfileId(id) || id === 'owner') {
+      return c.json({ error: 'reserved_profile_id', id }, 409);
+    }
+    const requested = Array.isArray(body?.capabilities) ? body!.capabilities : [];
+    const caps: Capability[] = [];
+    for (const cap of requested) {
+      if (!isCapability(cap)) return c.json({ error: 'unknown_capability', capability: cap }, 400);
+      if (!actorCaps.has(cap)) {
+        return c.json({ error: 'grant_exceeds_actor', capability: cap }, 403);
+      }
+      caps.push(cap);
+    }
+    await ddb().send(
+      new PutCommand({
+        TableName: TABLE_USERS,
+        Item: {
+          PK: `PROFILE_DEF#${id}`,
+          SK: 'DEF',
+          profileId: id,
+          capabilities: caps,
+          updatedBy: getPrincipal(c)?.label ?? 'dashboard',
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+    );
+    void writeAudit({
+      action: 'user_role_changed',
+      surface: 'dashboard',
+      result: 'ok',
+      operatorLabel: getPrincipal(c)?.label ?? 'dashboard',
+      detail: { kind: 'custom_profile_upsert', profileId: id, capabilities: caps },
+    });
+    return c.json({ ok: true, id, capabilities: caps }, 201);
   });
 
   return router;

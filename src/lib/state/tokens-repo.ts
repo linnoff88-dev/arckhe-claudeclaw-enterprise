@@ -38,6 +38,16 @@ export interface TokenRecord {
   role: TokenRole;
   /** ISO timestamp after which the token is rejected. Omitted = never. */
   expiresAt?: string;
+  /**
+   * Wave 4a multi-user: the user this session token was minted for, and the
+   * RBAC profile that was in effect at mint time. Both omitted on legacy
+   * per-operator tokens and on the env root token (which is owner by env, not
+   * by a user row). Carried so revokeTokensForUser() can find every live
+   * session for a user on disable / role downgrade, and so dashboard-auth can
+   * resolve a session straight to user+profile.
+   */
+  userId?: string;
+  profileId?: string;
 }
 
 export interface TokenPrincipal {
@@ -46,6 +56,9 @@ export interface TokenPrincipal {
   hashPrefix16: string;
   role: TokenRole;
   expiresAt?: string;
+  /** Wave 4a: user + RBAC profile when this principal came from a user session. */
+  userId?: string;
+  profileId?: string;
 }
 
 export function hashToken(raw: string): string {
@@ -73,16 +86,7 @@ export async function lookupToken(tokenHash: string): Promise<TokenRecord | null
   );
   const item = out.Items?.[0];
   if (!item) return null;
-  return {
-    tokenHash: item.tokenHash as string,
-    label: item.label as string,
-    createdAt: item.createdAt as string,
-    lastUsedAt: item.lastUsedAt as string,
-    createdBy: item.createdBy as string,
-    active: item.active as boolean,
-    role: coerceRole(item.role),
-    ...(item.expiresAt ? { expiresAt: item.expiresAt as string } : {}),
-  };
+  return mapTokenItem(item);
 }
 
 export async function touchLastUsed(tokenHash: string): Promise<void> {
@@ -96,11 +100,26 @@ export async function touchLastUsed(tokenHash: string): Promise<void> {
   ).catch(() => {});
 }
 
+/**
+ * Wave 4a: bind a session token to a user + RBAC profile. Passed to createToken
+ * by the magic-link accept/verify flows. Omitted by legacy per-operator tokens.
+ *
+ * GSI2 (gsi2-user) is keyed GSI2PK=USER#<userId> so revokeTokensForUser() can
+ * find every live session for a user without a full table scan. We only stamp
+ * the GSI keys when a userId is supplied, so legacy/system tokens stay out of
+ * the per-user index.
+ */
+export interface SessionUserBinding {
+  userId: string;
+  profileId: string;
+}
+
 export async function createToken(
   label: string,
   createdBy: string,
   role: TokenRole = 'operator',
   expiresInDays?: number,
+  binding?: SessionUserBinding,
 ): Promise<{ raw: string; record: TokenRecord }> {
   const raw = randomBytes(32).toString('hex');
   const tokenHash = hashToken(raw);
@@ -114,6 +133,15 @@ export async function createToken(
     // DDB TTL is GC only (can lag ~48h); expiry is enforced in auth code.
     ttlEpoch = Math.floor(ms / 1000);
   }
+  const userFields = binding
+    ? {
+        userId: binding.userId,
+        profileId: binding.profileId,
+        // Per-user revocation index: see revokeTokensForUser.
+        GSI2PK: `USER#${binding.userId}`,
+        GSI2SK: `TOKEN#${tokenHash}`,
+      }
+    : {};
   await ddb().send(
     new PutCommand({
       TableName: TABLE,
@@ -129,6 +157,7 @@ export async function createToken(
         role: safeRole,
         ...(expiresAt ? { expiresAt } : {}),
         ...(ttlEpoch ? { ttl: ttlEpoch } : {}),
+        ...userFields,
       },
     }),
   );
@@ -143,6 +172,7 @@ export async function createToken(
       active: true,
       role: safeRole,
       ...(expiresAt ? { expiresAt } : {}),
+      ...(binding ? { userId: binding.userId, profileId: binding.profileId } : {}),
     },
   };
 }
@@ -216,6 +246,8 @@ function mapTokenItem(i: Record<string, unknown>): TokenRecord {
     active: i.active as boolean,
     role: coerceRole(i.role),
     ...(i.expiresAt ? { expiresAt: i.expiresAt as string } : {}),
+    ...(typeof i.userId === 'string' ? { userId: i.userId } : {}),
+    ...(typeof i.profileId === 'string' ? { profileId: i.profileId } : {}),
   };
 }
 
@@ -238,4 +270,57 @@ export async function revokeToken(tokenHash: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Find every session token bound to a user. Uses the per-user GSI (gsi2-user,
+ * GSI2PK=USER#<userId>); falls back to a filtered scan when the index is not
+ * provisioned yet (mirrors listTokens' GSI→scan fallback). Returns the token
+ * hashes. Never throws — returns [] on any read failure so a caller can still
+ * proceed to disable the user even if the index is unreachable.
+ */
+async function tokenHashesForUser(userId: string): Promise<string[]> {
+  const fromIndex = await ddb()
+    .send(
+      new QueryCommand({
+        TableName: TABLE,
+        IndexName: 'gsi2-user',
+        KeyConditionExpression: 'GSI2PK = :pk',
+        ExpressionAttributeValues: { ':pk': `USER#${userId}` },
+      }),
+    )
+    .catch(() => null);
+  if (fromIndex?.Items?.length) {
+    return fromIndex.Items.map((i) => i.tokenHash as string).filter(Boolean);
+  }
+  // Index absent or empty — fall back to a scan filtered by userId. This is a
+  // rare admin path (disable / role downgrade), so the scan cost is acceptable.
+  const { ScanCommand } = await import('@aws-sdk/lib-dynamodb');
+  const scan = await ddb()
+    .send(
+      new ScanCommand({
+        TableName: TABLE,
+        FilterExpression: 'userId = :uid AND SK = :sk',
+        ExpressionAttributeValues: { ':uid': userId, ':sk': 'META' },
+      }),
+    )
+    .catch(() => ({ Items: [] as Record<string, unknown>[] }));
+  return (scan.Items ?? []).map((i) => i.tokenHash as string).filter(Boolean);
+}
+
+/**
+ * Revoke EVERY live session token for a user. Called on disable and on role
+ * downgrade so a now-less-privileged (or disabled) user cannot keep operating
+ * on a session minted under their old profile. Revokes each token through the
+ * same path as revokeToken so the per-token invalidation + voice-session
+ * teardown fan out for each. Returns the count revoked. Never throws.
+ */
+export async function revokeTokensForUser(userId: string): Promise<number> {
+  if (!userId) return 0;
+  const hashes = await tokenHashesForUser(userId);
+  let revoked = 0;
+  for (const hash of hashes) {
+    if (await revokeToken(hash)) revoked += 1;
+  }
+  return revoked;
 }

@@ -117,7 +117,18 @@ export interface AuditEvent {
     | 'jarvis_session_killed'
     | 'jarvis_canary_add'
     | 'jarvis_canary_remove'
-    | 'iam_apply';
+    | 'iam_apply'
+    // Wave 4a: magic-link passwordless auth + RBAC member lifecycle. Every
+    // privilege-changing action audits; the always-audited subset below makes
+    // sure an attacker tripping audit_log_disabled cannot hide invites, role
+    // changes, disables, or the login-request / login-outcome trail.
+    | 'user_invited'
+    | 'user_activated'
+    | 'login_request'
+    | 'login_success'
+    | 'login_failure'
+    | 'user_role_changed'
+    | 'user_disabled';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */
@@ -154,6 +165,18 @@ const ALWAYS_AUDITED_ACTIONS: ReadonlySet<AuditEvent['action']> = new Set([
   'audit_suppressed',
   'jarvis_session_start',
   'jarvis_session_killed',
+  // Wave 4a: passwordless auth + RBAC member lifecycle. These are the
+  // break-glass-proof identity events. An attacker who trips audit_log_disabled
+  // must not be able to hide that they invited a user, activated an account,
+  // changed a role, disabled a member, or that login attempts were happening
+  // (request / success / failure).
+  'user_invited',
+  'user_activated',
+  'login_request',
+  'login_success',
+  'login_failure',
+  'user_role_changed',
+  'user_disabled',
 ]);
 
 // Dedupe window for the 'audit_suppressed' marker so a flood of dropped

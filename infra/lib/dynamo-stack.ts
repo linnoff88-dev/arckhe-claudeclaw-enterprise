@@ -66,6 +66,8 @@ export class DynamoStack extends Stack implements DynamoOutputs {
   public readonly dashboardTokensTable: Table;
   /** Generic key-value runtime config (daily cost cap, idle timeout, ...). */
   public readonly runtimeConfigTable: Table;
+  /** Wave 4a: multi-user + RBAC. User profiles + magic-link tokens (single-table). */
+  public readonly usersTable: Table;
   // Jarvis voice co-pilot (Phase 1).
   public readonly jarvisTicketsTable: Table;
   public readonly jarvisLeasesTable: Table;
@@ -378,6 +380,18 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       partitionKey: { name: 'PK', type: AttributeType.STRING },
       sortKey: { name: 'SK', type: AttributeType.STRING },
     });
+    // Wave 4a per-user revocation index. Session tokens minted by the magic-link
+    // accept/verify flows stamp GSI2PK=USER#<userId>, so disabling or downgrading
+    // a member can find and revoke every live session for that user without a
+    // full table scan. Index name must match tokens-repo.revokeTokensForUser
+    // (`gsi2-user`); a mismatch silently drops revocation back to the scan
+    // fallback, so keep the two in lockstep.
+    this.dashboardTokensTable.addGlobalSecondaryIndex({
+      indexName: 'gsi2-user',
+      partitionKey: { name: 'GSI2PK', type: AttributeType.STRING },
+      sortKey: { name: 'GSI2SK', type: AttributeType.STRING },
+      projectionType: ProjectionType.ALL,
+    });
 
     // ── runtime_config: generic key-value runtime config ─────────
     // Home for daily cost cap, session idle timeout, and future tunables.
@@ -387,6 +401,40 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       tableName: RESOURCE_NAMES.ddb.runtimeConfig,
       partitionKey: { name: 'PK', type: AttributeType.STRING },
       sortKey: { name: 'SK', type: AttributeType.STRING },
+    });
+
+    // ── users (Wave 4a: multi-user + RBAC) ───────────────────────
+    // Single-table design. Holds two item kinds:
+    //
+    //   User profile:
+    //     PK = USER#<uuid>          SK = PROFILE
+    //     GSI1PK = EMAIL#<emailLower>  GSI1SK = USER   (email→user lookup)
+    //     fields: userId, email, emailLower, profileId (RBAC role/profile),
+    //             status in {invited,active,disabled}, invitedBy, invitedAt,
+    //             activatedAt, lastLoginAt, disabledAt.
+    //
+    //   Magic-link token (TRUE passwordless — only the sha256 hash is stored,
+    //   the raw token lives only in the emailed link):
+    //     PK = MAGIC#<sha256(rawToken)>   SK = STATE
+    //     fields: userId, purpose in {invite,login}, createdAt, expiresAt,
+    //             ttl = floor(expiresAt/1000), consumedAt (single-use).
+    //
+    // There is NO separate invitations table. TTL on `ttl` GCs expired magic
+    // tokens; the consume path is conditioned (consumedAt absence + expiry),
+    // so async TTL deletion is a GC backstop, not the expiry/single-use check.
+    // Mirrors identitiesTable: KMS dataKey, PITR, RETAIN, PAY_PER_REQUEST.
+    this.usersTable = new Table(this, 'UsersTable', {
+      ...baseProps,
+      tableName: RESOURCE_NAMES.ddb.users,
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      sortKey: { name: 'SK', type: AttributeType.STRING },
+      timeToLiveAttribute: 'ttl',
+    });
+    this.usersTable.addGlobalSecondaryIndex({
+      indexName: 'gsi1-email',
+      partitionKey: { name: 'GSI1PK', type: AttributeType.STRING },
+      sortKey: { name: 'GSI1SK', type: AttributeType.STRING },
+      projectionType: ProjectionType.ALL,
     });
 
     // ── Jarvis: WS tickets (H10) ─────────────────────────────────
@@ -462,6 +510,7 @@ export class DynamoStack extends Stack implements DynamoOutputs {
       Agents: this.agentsTable,
       DashboardTokens: this.dashboardTokensTable,
       RuntimeConfig: this.runtimeConfigTable,
+      Users: this.usersTable,
       JarvisTickets: this.jarvisTicketsTable,
       JarvisLeases: this.jarvisLeasesTable,
       JarvisLedger: this.jarvisLedgerTable,
@@ -510,6 +559,56 @@ export class DynamoStack extends Stack implements DynamoOutputs {
     };
     seedSwitch('SeedJarvisCanaryMode', 'jarvis_canary_mode', true);
     seedSwitch('SeedJarvisDisabled', 'jarvis_disabled', false);
+
+    // ── Wave 4a: default auth rate-limit policies (fail-CLOSED on auth) ──
+    // The enforced-policy path (getEnforcedPolicy) returns limit 0 = UNLIMITED
+    // for any scope an operator has not explicitly seeded, so the auth router's
+    // authRateLimited() is inert until a policy row exists. That leaves
+    // POST /api/auth/login and /verify unthrottled to brute-force / enumeration.
+    // Seed conservative defaults for POLICY#auth_ip and POLICY#auth_email
+    // create-only (attribute_not_exists + ignore ConditionalCheckFailed) so a
+    // redeploy never clobbers an operator-tuned limit. An operator can raise or
+    // disable (set limit 0) these later via the rate-limits admin surface.
+    const rlTableName = RESOURCE_NAMES.ddb.rateLimits;
+    const seedAuthPolicy = (
+      logicalId: string,
+      scope: string,
+      limit: number,
+      windowSec: number,
+    ): void => {
+      const call = {
+        service: 'DynamoDB',
+        action: 'putItem',
+        parameters: {
+          TableName: rlTableName,
+          Item: {
+            PK: { S: `POLICY#${scope}` },
+            SK: { S: 'LIMIT' },
+            limit: { N: String(limit) },
+            windowSec: { N: String(windowSec) },
+            updatedBy: { S: 'cdk' },
+            updatedAt: { S: '1970-01-01T00:00:00.000Z' },
+          },
+          ConditionExpression: 'attribute_not_exists(PK)',
+        },
+        physicalResourceId: PhysicalResourceId.of(`seed-rl-${scope}`),
+        ignoreErrorCodesMatching: 'ConditionalCheckFailedException',
+      };
+      new AwsCustomResource(this, logicalId, {
+        onCreate: call,
+        onUpdate: call,
+        installLatestAwsSdk: false,
+        policy: AwsCustomResourcePolicy.fromStatements([
+          new PolicyStatement({ effect: Effect.ALLOW, actions: ['dynamodb:PutItem'], resources: [this.rateLimitsTable.tableArn] }),
+          new PolicyStatement({ effect: Effect.ALLOW, actions: seedKmsActions, resources: [props.dataKey.keyArn] }),
+        ]),
+      });
+    };
+    // 10 auth attempts per IP per 5 min; 5 per email per 15 min. Tight enough to
+    // blunt online guessing, loose enough not to lock out a legitimate operator
+    // requesting a second magic link.
+    seedAuthPolicy('SeedAuthIpPolicy', 'auth_ip', 10, 300);
+    seedAuthPolicy('SeedAuthEmailPolicy', 'auth_email', 5, 900);
 
     // ── Jarvis H5: spend-reservation reaper ──────────────────────
     // Scheduled backstop that returns crashed sessions' unspent estimate to

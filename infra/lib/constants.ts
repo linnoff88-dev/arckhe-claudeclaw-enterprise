@@ -93,6 +93,10 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       agents: `${app}-agents`,
       dashboardTokens: `${app}-dashboard-tokens`,
       runtimeConfig: `${app}-runtime-config`,
+      // Multi-user + RBAC (Wave 4a). Single-table design: user profiles AND
+      // magic-link tokens live here (no separate invitations table). GSI1 is
+      // the email→user lookup for passwordless login.
+      users: `${app}-users`,
       // Jarvis voice co-pilot (Phase 1) — single-use WS tickets, transactional
       // concurrency leases, the strongly-consistent spend ledger, and the
       // canary allowlist (Reference Contracts B / D).

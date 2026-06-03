@@ -16,7 +16,7 @@ import { logger } from './observability/logger.js';
 import { type Env, isReadyForTraffic } from './config/env.js';
 import { buildTelegramRouter } from './adapters/telegram/handler.js';
 import { buildSlackRouter } from './adapters/slack/handler.js';
-import { buildDashboardRouter } from './adapters/dashboard/handler.js';
+import { buildDashboardRouter, buildAuthRouter } from './adapters/dashboard/handler.js';
 import { buildDashboardSpaRouter } from './adapters/dashboard/spa.js';
 import { buildStatusRouter } from './adapters/status/handler.js';
 import { buildPanicRouter } from './adapters/dashboard/panic.js';
@@ -89,6 +89,13 @@ export function buildApp(env: Env): Hono {
   // the router. Mounted before the /api catch-all so the specific war-room
   // paths match first.
   app.route('/api/warroom', buildWarroomRouter());
+  // Wave 4a: magic-link passwordless auth router (login / invite-validate /
+  // invite-accept / verify / logout). PUBLIC — no bearer middleware; each route
+  // does its own fail-closed rate limiting + constant-work handling. Mounted
+  // before the /api catch-all so /api/auth/* matches before the authenticated
+  // dashboard router. Member routes (GET/POST/PATCH /api/members*, /api/profiles*)
+  // live on the dashboard router below and are reachable through that mount.
+  app.route('/api/auth', buildAuthRouter());
   app.route('/api', buildDashboardRouter());
   app.route('/dashboard', buildDashboardSpaRouter());
   // D5: public status page. Mounted before /health so the route order

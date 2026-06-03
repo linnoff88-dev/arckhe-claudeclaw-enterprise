@@ -241,6 +241,48 @@ export async function checkAndConsume(
 }
 
 /**
+ * Strict, fail-CLOSED consume for security-sensitive scopes (auth login /
+ * verify / invite). Unlike checkAndConsume (opt-in, fails open), this enforces a
+ * built-in `fallback` policy whenever the scope has no seeded policy (or one
+ * that resolves to unlimited), and BLOCKS (allowed:false) on any DynamoDB error
+ * rather than letting traffic through. This guarantees brute-force / enumeration
+ * protection even on a fresh deploy where no policy row has been seeded.
+ */
+export async function checkAndConsumeStrict(
+  identity: string,
+  scope: string,
+  fallback: RateLimitPolicy,
+): Promise<RateLimitResult> {
+  const seeded = await getEnforcedPolicy(scope);
+  const policy = seeded.limit > 0 ? seeded : fallback;
+  const now = Date.now();
+  const start = windowStart(now, policy.windowSec);
+  const resetAt = start + policy.windowSec * 1000;
+  const ttl = Math.floor(resetAt / 1000) + policy.windowSec;
+  try {
+    const out = await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: countPk(identity), SK: `WINDOW#${start}` },
+        UpdateExpression: 'ADD #c :one SET #ttl = :ttl',
+        ExpressionAttributeNames: { '#c': 'count', '#ttl': 'ttl' },
+        ExpressionAttributeValues: { ':one': 1, ':ttl': ttl },
+        ReturnValues: 'UPDATED_NEW',
+      }),
+    );
+    const count = Number((out.Attributes as { count?: number } | undefined)?.count ?? 1);
+    const remaining = Math.max(0, policy.limit - count);
+    return { allowed: count <= policy.limit, remaining, resetAt };
+  } catch (err) {
+    logger.warn(
+      { identity, scope, err: err instanceof Error ? err.message : String(err) },
+      'strict rate-limit consume failed — failing CLOSED',
+    );
+    return { allowed: false, remaining: 0, resetAt };
+  }
+}
+
+/**
  * Read the current window usage for an identity without consuming. Returns
  * count 0 on a missing row or DDB error (fail-open / best-effort).
  */

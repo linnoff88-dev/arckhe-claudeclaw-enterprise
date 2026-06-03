@@ -81,6 +81,14 @@ export class IamStack extends Stack implements IamOutputs {
       props.dynamo.rateLimitsTable.tableArn,
       props.dynamo.agentsTable.tableArn,
       props.dynamo.runtimeConfigTable.tableArn,
+      // Wave 4a: multi-user + RBAC table (user profiles + magic-link tokens).
+      // The auth router reads/writes user rows on invite/accept/login/verify
+      // and mints sessions; the members router lists/updates/disables users.
+      // Referenced by deterministic ARN (not the typed DynamoOutputs prop) so
+      // the grant lands without widening the cross-stack interface contract;
+      // the table name is fixed at module-load from RESOURCE_NAMES, identical
+      // to how the budget + scheduler ARNs are built in this same stack.
+      `arn:aws:dynamodb:${this.region}:${this.account}:table/${RESOURCE_NAMES.ddb.users}`,
       // Jarvis (Phase 1). Canary is read-mostly, but the admin-gated
       // POST/DELETE /api/jarvis/canary endpoint runs as this same task role, so
       // it is granted RW like the rest (the admin wall is the app-layer
@@ -587,7 +595,10 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
-    // Amazon SES v2 — email send tool (Phase A3).
+    // Amazon SES v2 — email send tool (Phase A3) AND the Wave 4a passwordless
+    // magic-link auth flow (invite / login links). Both routes go through the
+    // guarded SES send path that honors the email_send_disabled kill switch +
+    // a send cap, so this single grant covers both senders.
     this.taskRole.addToPolicy(
       new PolicyStatement({
         sid: 'SesSendEmail',

@@ -320,6 +320,8 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         TABLE_DASHBOARD_TOKENS: RESOURCE_NAMES.ddb.dashboardTokens,
         TABLE_RUNTIME_CONFIG: RESOURCE_NAMES.ddb.runtimeConfig,
         TABLE_RATE_LIMITS: RESOURCE_NAMES.ddb.rateLimits,
+        // Wave 4a: multi-user + RBAC. User profiles + magic-link tokens.
+        TABLE_USERS: RESOURCE_NAMES.ddb.users,
         TABLE_AGENTS: RESOURCE_NAMES.ddb.agents,
         // Jarvis voice co-pilot (Phase 1).
         TABLE_JARVIS_TICKETS: RESOURCE_NAMES.ddb.jarvisTickets,
