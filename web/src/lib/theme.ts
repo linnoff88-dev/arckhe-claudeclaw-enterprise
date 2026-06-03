@@ -46,13 +46,15 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () 
 });
 
 // ── White-label branding ──────────────────────────────────────────────
-// Branding is stored server-side under runtime-config category "branding"
-// (keys company_name, logo_url, primary_color, accent_color). The server
-// reads require an authenticated session, so the values are mirrored into
-// localStorage and applied synchronously at module load. That avoids a
-// flash of the default brand before /api/config/branding resolves and lets
-// the brand render on screens that exist before login. refreshBrand() pulls
-// the authoritative values once a session is available.
+// Branding is the LIVE render source the Header (and later the Sidebar) reads.
+// It is driven by the active NAMED THEME (see the theme engine below): when a
+// theme becomes active, applyTheme() writes its identity into this `brand`
+// signal, sets the CSS palette, the document.title, and the favicon. The brand
+// values are mirrored into localStorage and applied synchronously at module
+// load so there is no flash of the default brand before the app mounts or
+// before /api/config resolves, and so the brand renders on screens that exist
+// before login. reconcileThemes() pulls the authoritative library once a
+// session is available.
 
 export interface Brand {
   companyName: string | null;
@@ -67,6 +69,16 @@ export interface Brand {
 export const DEFAULT_PRIMARY = '#6366f1';
 export const DEFAULT_ACCENT = '#06b6d4';
 export const DEFAULT_COMPANY_NAME = 'ClaudeClaw';
+// The stock lobster favicon, identical to the runtime-overridable <link
+// rel="icon"> seeded in index.html. Used as the final fallback when neither a
+// theme iconUrl nor logoUrl is set, and to restore the icon when the default
+// theme is active.
+export const DEFAULT_FAVICON =
+  "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦞</text></svg>";
+// The product name shown in the browser tab/title-bar when the default theme is
+// active. Kept distinct from DEFAULT_COMPANY_NAME (the header label) because the
+// stock title carries the "Enterprise" suffix from index.html.
+export const DEFAULT_DOCUMENT_TITLE = 'ClaudeClaw Enterprise';
 
 const BRAND_KEYS = {
   companyName: 'cce_brand_company_name',
@@ -212,8 +224,9 @@ export function applyBrand() {
 apply();
 
 // Persist + apply a partial brand update. Empty string clears a field back to
-// the default. Called by Settings after a successful config write so the live
-// UI reflects the change without a reload.
+// the default. Drives the live `brand` signal (Header consumes it) and the CSS
+// palette via applyBrand(). applyTheme() routes the active theme's colors +
+// identity through here so the header re-skins without a reload.
 export function setBrand(patch: Partial<Brand>) {
   const next: Brand = { ...brand.value, ...patch };
   brand.value = next;
@@ -229,6 +242,9 @@ export function setBrand(patch: Partial<Brand>) {
 }
 
 // Pull the authoritative branding from runtime-config and sync the cache.
+// Retained for back-compat with the legacy "branding" category. The named-theme
+// engine (reconcileThemes) is the primary source going forward; this stays so
+// any deployment still holding values under the old category keeps working.
 // Safe to call on any authenticated screen; returns the resolved Brand.
 export async function refreshBrand(signal?: AbortSignal): Promise<Brand> {
   const res = await api.config.list('branding', signal);
@@ -241,4 +257,340 @@ export async function refreshBrand(signal?: AbortSignal): Promise<Brand> {
     accentColor: norm(v.accent_color),
   });
   return brand.value;
+}
+
+// ── Named-theme engine (white-label) ──────────────────────────────────
+// A NamedTheme is a saved company brand: an identity (name = the display title,
+// logo, favicon) plus the two driving colors. There is a LIBRARY of themes and
+// one ACTIVE theme id. Selecting a theme re-skins the WHOLE UI (palette,
+// document.title, favicon, header identity) live, in both light and dark.
+//
+// Persistence: api.config category "themes", key "library" (JSON array of
+// NamedTheme) + key "active" (the active id). Reconciled from the backend once
+// a session exists. Both are mirrored to localStorage so boot can apply the
+// active theme synchronously, before mount, with no flash.
+
+export interface NamedTheme {
+  id: string;
+  name: string;
+  logoUrl?: string;
+  iconUrl?: string;
+  primaryColor: string;
+  accentColor: string;
+}
+
+export const DEFAULT_THEME_ID = 'claudeclaw';
+
+// The built-in default. Always present, never deletable. Its colors are the
+// stock indigo/cyan and its favicon is the lobster, so selecting it restores
+// today's exact look. name is the company label shown in the header; the
+// document.title for this theme is the longer product title (see titleFor).
+export const DEFAULT_THEME: NamedTheme = {
+  id: DEFAULT_THEME_ID,
+  name: DEFAULT_COMPANY_NAME,
+  iconUrl: DEFAULT_FAVICON,
+  primaryColor: DEFAULT_PRIMARY,
+  accentColor: DEFAULT_ACCENT,
+};
+
+const THEMES_CATEGORY = 'themes';
+const THEMES_LIBRARY_KEY = 'library';
+const THEMES_ACTIVE_KEY = 'active';
+
+const THEME_CACHE = {
+  library: 'cce_themes_library',
+  active: 'cce_themes_active',
+} as const;
+
+function isValidUrl(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const s = v.trim();
+  if (!s) return false;
+  // data: URIs (e.g. the inline lobster favicon) and http(s) URLs only. Anything
+  // else (javascript:, relative paths) is rejected so a saved value can't smuggle
+  // a script into href.
+  return /^https?:\/\//i.test(s) || /^data:image\//i.test(s);
+}
+
+// Parse one untrusted entry into a NamedTheme, dropping it if it lacks the
+// required fields or carries bad colors. Optional URL fields are stripped if
+// invalid rather than failing the whole theme.
+function parseTheme(raw: unknown): NamedTheme | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id.trim() : '';
+  const name = typeof o.name === 'string' ? o.name.trim() : '';
+  const primaryColor = isHexColor(o.primaryColor as string) ? (o.primaryColor as string).trim() : '';
+  const accentColor = isHexColor(o.accentColor as string) ? (o.accentColor as string).trim() : '';
+  if (!id || !name || !primaryColor || !accentColor) return null;
+  const theme: NamedTheme = { id, name, primaryColor, accentColor };
+  if (isValidUrl(o.logoUrl)) theme.logoUrl = (o.logoUrl as string).trim();
+  if (isValidUrl(o.iconUrl)) theme.iconUrl = (o.iconUrl as string).trim();
+  return theme;
+}
+
+// Normalize a library array: parse each entry, drop invalids, and guarantee the
+// non-deletable default is present (pinned first). A user copy of the default id
+// is ignored in favor of the canonical built-in so it can never be redefined or
+// removed.
+function normalizeLibrary(raw: unknown): NamedTheme[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  const parsed: NamedTheme[] = [];
+  for (const entry of arr) {
+    const t = parseTheme(entry);
+    if (t && t.id !== DEFAULT_THEME_ID) parsed.push(t);
+  }
+  return [DEFAULT_THEME, ...parsed];
+}
+
+function loadCachedLibrary(): NamedTheme[] {
+  try {
+    const raw = localStorage.getItem(THEME_CACHE.library);
+    if (!raw) return [DEFAULT_THEME];
+    return normalizeLibrary(JSON.parse(raw));
+  } catch {
+    // Corrupt cache -> fall back to just the default so the UI still skins.
+    return [DEFAULT_THEME];
+  }
+}
+
+function loadCachedActiveId(): string {
+  try {
+    const v = localStorage.getItem(THEME_CACHE.active);
+    return v && v.trim() ? v.trim() : DEFAULT_THEME_ID;
+  } catch {
+    return DEFAULT_THEME_ID;
+  }
+}
+
+// The saved themes and the active id. Hydrated synchronously from localStorage
+// so boot can apply without waiting on the network; reconcileThemes() refreshes
+// them from the backend once authenticated.
+export const themesLibrary = signal<NamedTheme[]>(loadCachedLibrary());
+export const activeThemeId = signal<string>(loadCachedActiveId());
+
+// Resolve the active theme object, falling back to the default if the active id
+// no longer exists in the library (e.g. it was deleted on another device).
+export function getActiveTheme(): NamedTheme {
+  return (
+    themesLibrary.value.find((t) => t.id === activeThemeId.value) ??
+    themesLibrary.value.find((t) => t.id === DEFAULT_THEME_ID) ??
+    DEFAULT_THEME
+  );
+}
+
+// The browser-tab title for a theme. The built-in default keeps the stock
+// product title (with the "Enterprise" suffix from index.html); every named
+// theme uses its company name verbatim.
+function titleFor(theme: NamedTheme): string {
+  return theme.id === DEFAULT_THEME_ID ? DEFAULT_DOCUMENT_TITLE : theme.name;
+}
+
+// The favicon href for a theme: the explicit favicon, else the logo, else the
+// stock lobster. Only validated URLs reach here (parseTheme strips bad ones).
+function faviconFor(theme: NamedTheme): string {
+  return theme.iconUrl || theme.logoUrl || DEFAULT_FAVICON;
+}
+
+// Ensure a runtime-overridable <link rel="icon"> exists and point it at href.
+// index.html seeds one, but we create it defensively so applyTheme works even
+// if the element was removed.
+function setFavicon(href: string) {
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'icon';
+    document.head.appendChild(link);
+  }
+  // The default lobster is an SVG data URI; a custom favicon may be any image
+  // type, so leave the type attribute to be inferred unless it's the SVG.
+  if (/^data:image\/svg/i.test(href)) link.type = 'image/svg+xml';
+  else link.removeAttribute('type');
+  link.href = href;
+}
+
+// Apply a named theme to the WHOLE UI. Idempotent and safe to call at boot and
+// on every selection:
+//  1. CSS palette via setBrand -> applyBrand (light/dark aware, legible in both)
+//  2. document.title
+//  3. favicon (<link rel="icon"> href)
+//  4. the live `brand` signal (company name + logo) the Header reads
+// The default theme passes null colors to setBrand so the stock per-mode
+// index.css palette is restored exactly (see applyBrand), rather than baking the
+// light-mode indigo inline.
+export function applyTheme(theme: NamedTheme) {
+  const isDefault = theme.id === DEFAULT_THEME_ID;
+  setBrand({
+    companyName: isDefault ? null : theme.name,
+    logoUrl: theme.logoUrl ?? null,
+    primaryColor: isDefault ? null : theme.primaryColor,
+    accentColor: isDefault ? null : theme.accentColor,
+  });
+  document.title = titleFor(theme);
+  setFavicon(faviconFor(theme));
+}
+
+// Persist the library + active id to localStorage so boot can re-skin with no
+// flash. Best-effort: a quota/private-mode failure still leaves the in-memory
+// signals authoritative for this session.
+function cacheThemes() {
+  try {
+    localStorage.setItem(THEME_CACHE.library, JSON.stringify(themesLibrary.value));
+    localStorage.setItem(THEME_CACHE.active, activeThemeId.value);
+  } catch {
+    // localStorage unavailable -> caching is best-effort; the next boot just
+    // falls back to the default until reconcileThemes() runs.
+  }
+}
+
+// Persist the library array to the backend (admin-gated). Returns the write
+// promise so callers can surface errors.
+function persistLibrary(signal?: AbortSignal): Promise<unknown> {
+  return api.config.set(
+    THEMES_CATEGORY,
+    THEMES_LIBRARY_KEY,
+    JSON.stringify(themesLibrary.value),
+    signal,
+  );
+}
+
+// Persist the active id to the backend (admin-gated).
+function persistActive(signal?: AbortSignal): Promise<unknown> {
+  return api.config.set(THEMES_CATEGORY, THEMES_ACTIVE_KEY, activeThemeId.value, signal);
+}
+
+function genThemeId(): string {
+  return `theme_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export interface ThemeInput {
+  name: string;
+  primaryColor: string;
+  accentColor: string;
+  logoUrl?: string | null;
+  iconUrl?: string | null;
+}
+
+// Build a NamedTheme from validated input, throwing on bad fields so the Settings
+// UI can show a precise message. Optional URLs are normalized to undefined when
+// blank; a non-empty URL must be http(s) or a data:image URI.
+function buildTheme(id: string, input: ThemeInput): NamedTheme {
+  const name = input.name.trim();
+  const primaryColor = input.primaryColor.trim();
+  const accentColor = input.accentColor.trim();
+  if (!name) throw new Error('Theme name is required');
+  if (!isHexColor(primaryColor)) throw new Error('Primary color must be a hex value like #6366f1');
+  if (!isHexColor(accentColor)) throw new Error('Accent color must be a hex value like #06b6d4');
+  const theme: NamedTheme = { id, name, primaryColor, accentColor };
+  const logo = input.logoUrl?.trim();
+  if (logo) {
+    if (!isValidUrl(logo)) throw new Error('Logo URL must start with http:// or https://');
+    theme.logoUrl = logo;
+  }
+  const icon = input.iconUrl?.trim();
+  if (icon) {
+    if (!isValidUrl(icon)) throw new Error('Icon URL must start with http:// or https://');
+    theme.iconUrl = icon;
+  }
+  return theme;
+}
+
+// Create a new theme, append it to the library, and persist. Does NOT activate
+// it (call selectTheme for that). Returns the created theme.
+export async function createTheme(input: ThemeInput, signal?: AbortSignal): Promise<NamedTheme> {
+  const theme = buildTheme(genThemeId(), input);
+  themesLibrary.value = [...themesLibrary.value, theme];
+  cacheThemes();
+  await persistLibrary(signal);
+  return theme;
+}
+
+// Update an existing theme in place and persist. The built-in default cannot be
+// edited (its colors/identity are the canonical stock look). If the edited theme
+// is currently active, re-apply it live so the UI re-skins immediately.
+export async function updateTheme(
+  id: string,
+  input: ThemeInput,
+  signal?: AbortSignal,
+): Promise<NamedTheme> {
+  if (id === DEFAULT_THEME_ID) throw new Error('The default theme cannot be edited');
+  const idx = themesLibrary.value.findIndex((t) => t.id === id);
+  if (idx === -1) throw new Error('Theme not found');
+  const theme = buildTheme(id, input);
+  const next = themesLibrary.value.slice();
+  next[idx] = theme;
+  themesLibrary.value = next;
+  cacheThemes();
+  await persistLibrary(signal);
+  if (activeThemeId.value === id) applyTheme(theme);
+  return theme;
+}
+
+// Delete a theme and persist. The built-in default is non-deletable. If the
+// deleted theme was active, fall back to the default and re-skin live.
+export async function deleteTheme(id: string, signal?: AbortSignal): Promise<void> {
+  if (id === DEFAULT_THEME_ID) throw new Error('The default theme cannot be deleted');
+  if (!themesLibrary.value.some((t) => t.id === id)) throw new Error('Theme not found');
+  themesLibrary.value = themesLibrary.value.filter((t) => t.id !== id);
+  const wasActive = activeThemeId.value === id;
+  if (wasActive) activeThemeId.value = DEFAULT_THEME_ID;
+  cacheThemes();
+  // Persist the library always; persist the active id only if it changed.
+  await persistLibrary(signal);
+  if (wasActive) {
+    applyTheme(getActiveTheme());
+    await persistActive(signal);
+  }
+}
+
+// Make a theme active: re-skin the UI live and persist the active id. Throws if
+// the id is unknown so the caller never sets an active id that resolves to the
+// fallback silently.
+export async function selectTheme(id: string, signal?: AbortSignal): Promise<NamedTheme> {
+  const theme = themesLibrary.value.find((t) => t.id === id);
+  if (!theme) throw new Error('Theme not found');
+  activeThemeId.value = id;
+  cacheThemes();
+  applyTheme(theme);
+  await persistActive(signal);
+  return theme;
+}
+
+// Apply the active theme synchronously from the localStorage cache. Called at
+// boot (main.tsx) BEFORE mount so the palette, title, favicon, and header
+// identity are correct on first paint — no flash of the default brand. Safe to
+// call before any session exists.
+export function bootTheme() {
+  applyTheme(getActiveTheme());
+}
+
+// Reconcile the in-memory library + active id with the authoritative backend
+// values once a session exists, then re-apply if the active theme changed.
+// Hydrates the cache so the next boot reflects server state. Failures are
+// surfaced to the caller (no empty catch); the cached/boot values stay live.
+export async function reconcileThemes(signal?: AbortSignal): Promise<void> {
+  const res = await api.config.list(THEMES_CATEGORY, signal);
+  const values = res.values ?? {};
+
+  let library = themesLibrary.value;
+  if (typeof values[THEMES_LIBRARY_KEY] === 'string' && values[THEMES_LIBRARY_KEY].trim()) {
+    try {
+      library = normalizeLibrary(JSON.parse(values[THEMES_LIBRARY_KEY]));
+    } catch (err) {
+      // A malformed server value must not blank the UI: keep the cached library
+      // and report it via the rejected promise so the caller can log/toast.
+      throw new Error(
+        `Stored theme library is malformed: ${err instanceof Error ? err.message : 'parse error'}`,
+      );
+    }
+  }
+
+  const serverActive = values[THEMES_ACTIVE_KEY]?.trim();
+  const nextActive =
+    serverActive && library.some((t) => t.id === serverActive) ? serverActive : DEFAULT_THEME_ID;
+
+  themesLibrary.value = library;
+  activeThemeId.value = nextActive;
+  cacheThemes();
+  applyTheme(getActiveTheme());
 }

@@ -9,11 +9,19 @@ import { toast } from '../components/Toast';
 import {
   setTheme,
   themePreference,
-  setBrand,
-  refreshBrand,
   DEFAULT_PRIMARY,
   DEFAULT_ACCENT,
-  DEFAULT_COMPANY_NAME,
+  // Named-theme engine (theme.ts owns state, persistence, and live re-skin).
+  themesLibrary,
+  activeThemeId,
+  createTheme,
+  updateTheme,
+  deleteTheme,
+  selectTheme,
+  reconcileThemes,
+  DEFAULT_THEME_ID,
+  type NamedTheme,
+  type ThemeInput,
 } from '../lib/theme';
 
 type Role = 'viewer' | 'operator' | 'admin';
@@ -79,18 +87,26 @@ export function Settings() {
   const [savingCap, setSavingCap] = useState(false);
   const [idleInput, setIdleInput] = useState('');
   const [savingIdle, setSavingIdle] = useState(false);
-  const [brandName, setBrandName] = useState('');
-  const [brandLogo, setBrandLogo] = useState('');
-  const [brandPrimary, setBrandPrimary] = useState('');
-  const [brandAccent, setBrandAccent] = useState('');
-  const [savingBrand, setSavingBrand] = useState(false);
+
+  // Named-theme library + active id come straight from the engine signals
+  // (theme.ts), which are hydrated from the localStorage cache at module load so
+  // the list renders without a flash. load() reconciles them from runtime-config.
+  const themes = themesLibrary.value;
+  const activeId = activeThemeId.value;
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  // null = creating a new theme; otherwise the id of the theme being edited.
+  const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
+  const [tName, setTName] = useState('');
+  const [tLogo, setTLogo] = useState('');
+  const [tIcon, setTIcon] = useState('');
+  const [tPrimary, setTPrimary] = useState(DEFAULT_PRIMARY);
+  const [tAccent, setTAccent] = useState(DEFAULT_ACCENT);
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [deleteThemeId, setDeleteThemeId] = useState<string | null>(null);
+  const [deletingTheme, setDeletingTheme] = useState(false);
 
   const isAdmin = myRole === 'admin';
-
-  // A blank field means "use the default". Color inputs render a value, so we
-  // show the default hex when nothing is configured but treat that as unset.
-  const primaryValue = brandPrimary || DEFAULT_PRIMARY;
-  const accentValue = brandAccent || DEFAULT_ACCENT;
 
   function load() {
     // Each call is independent so an admin-only 403 on /tokens (for a
@@ -102,10 +118,11 @@ export function Settings() {
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
       api.costCap.get(),
       api.config.get('session', 'idle_minutes'),
-      // refreshBrand syncs the live theme + localStorage cache and returns the
-      // resolved brand, which we mirror into the form fields below.
-      refreshBrand(),
-    ]).then(([t, c, who, tk, cap, idle, br]) => {
+      // Reconcile the theme library + active id with the authoritative backend
+      // config. The engine already applied the cached active theme at boot, so
+      // this only refreshes (and re-skins if the server differs).
+      reconcileThemes(),
+    ]).then(([t, c, who, tk, cap, idle, th]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -117,13 +134,90 @@ export function Settings() {
       if (idle.status === 'fulfilled' && idle.value.value != null) {
         setIdleInput(idle.value.value);
       }
-      if (br.status === 'fulfilled') {
-        setBrandName(br.value.companyName ?? '');
-        setBrandLogo(br.value.logoUrl ?? '');
-        setBrandPrimary(br.value.primaryColor ?? '');
-        setBrandAccent(br.value.accentColor ?? '');
+      if (th.status === 'rejected') {
+        // The cached/boot theme stays live; just surface why the refresh failed.
+        toast(th.reason instanceof Error ? th.reason.message : 'Failed to load themes', 'error');
       }
     }).finally(() => setLoading(false));
+  }
+
+  async function activateTheme(id: string) {
+    if (id === activeId) return;
+    setActivatingId(id);
+    try {
+      const theme = await selectTheme(id);
+      toast(`Activated ${theme.name}`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to activate theme', 'error');
+    }
+    setActivatingId(null);
+  }
+
+  function openCreateTheme() {
+    setEditingThemeId(null);
+    setTName('');
+    setTLogo('');
+    setTIcon('');
+    setTPrimary(DEFAULT_PRIMARY);
+    setTAccent(DEFAULT_ACCENT);
+    setThemeModalOpen(true);
+  }
+
+  function openEditTheme(theme: NamedTheme) {
+    setEditingThemeId(theme.id);
+    setTName(theme.name);
+    setTLogo(theme.logoUrl ?? '');
+    setTIcon(theme.iconUrl ?? '');
+    setTPrimary(theme.primaryColor || DEFAULT_PRIMARY);
+    setTAccent(theme.accentColor || DEFAULT_ACCENT);
+    setThemeModalOpen(true);
+  }
+
+  async function saveTheme() {
+    // The engine validates name/colors/URLs in buildTheme and throws precise
+    // messages; we just collect the input and surface any error as a toast.
+    const input: ThemeInput = {
+      name: tName,
+      primaryColor: tPrimary,
+      accentColor: tAccent,
+      logoUrl: tLogo.trim() || null,
+      iconUrl: tIcon.trim() || null,
+    };
+    setSavingTheme(true);
+    try {
+      if (editingThemeId) {
+        // updateTheme re-applies live if the edited theme is the active one.
+        await updateTheme(editingThemeId, input);
+        toast('Theme updated', 'success');
+      } else {
+        // createTheme saves but does not auto-activate.
+        await createTheme(input);
+        toast('Theme created', 'success');
+      }
+      setThemeModalOpen(false);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to save theme', 'error');
+    }
+    setSavingTheme(false);
+  }
+
+  async function confirmDeleteTheme() {
+    const id = deleteThemeId;
+    if (!id || id === DEFAULT_THEME_ID) {
+      setDeleteThemeId(null);
+      return;
+    }
+    setDeletingTheme(true);
+    try {
+      // deleteTheme falls back to the default (and re-skins) if the deleted
+      // theme was active.
+      await deleteTheme(id);
+      toast('Theme deleted', 'success');
+      setDeleteThemeId(null);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to delete theme', 'error');
+    }
+    setDeletingTheme(false);
   }
 
   async function saveCostCap() {
@@ -158,56 +252,6 @@ export function Settings() {
       toast(err instanceof Error ? err.message : 'Failed', 'error');
     }
     setSavingIdle(false);
-  }
-
-  async function saveBranding() {
-    const name = brandName.trim();
-    const logo = brandLogo.trim();
-    const primary = brandPrimary.trim();
-    const accent = brandAccent.trim();
-
-    const hexRe = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-    if (primary && !hexRe.test(primary)) {
-      toast('Primary color must be a hex value like #6366f1', 'error');
-      return;
-    }
-    if (accent && !hexRe.test(accent)) {
-      toast('Accent color must be a hex value like #06b6d4', 'error');
-      return;
-    }
-    if (logo && !/^https?:\/\//i.test(logo)) {
-      toast('Logo URL must start with http:// or https://', 'error');
-      return;
-    }
-
-    setSavingBrand(true);
-    try {
-      // Persist every key (empty string clears it server-side back to default).
-      await Promise.all([
-        api.config.set('branding', 'company_name', name),
-        api.config.set('branding', 'logo_url', logo),
-        api.config.set('branding', 'primary_color', primary),
-        api.config.set('branding', 'accent_color', accent),
-      ]);
-      // Apply live so the header + theme update without a reload.
-      setBrand({
-        companyName: name || null,
-        logoUrl: logo || null,
-        primaryColor: primary || null,
-        accentColor: accent || null,
-      });
-      toast('Branding updated', 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed', 'error');
-    }
-    setSavingBrand(false);
-  }
-
-  function resetBranding() {
-    setBrandName('');
-    setBrandLogo('');
-    setBrandPrimary('');
-    setBrandAccent('');
   }
 
   useEffect(() => { load(); }, []);
@@ -426,78 +470,80 @@ export function Settings() {
           </div>
 
           <div class="bg-surface border border-border rounded-xl p-6">
-            <h2 class="text-heading-sm font-semibold mb-1">Branding</h2>
+            <div class="flex items-center justify-between mb-1">
+              <h2 class="text-heading-sm font-semibold">Themes</h2>
+              {isAdmin && (
+                <Button variant="primary" size="sm" onClick={openCreateTheme}>Create theme</Button>
+              )}
+            </div>
             <p class="text-body-sm text-secondary mb-4">
-              White-label the dashboard. Company name and logo show in the header; the colors drive the theme. Leave a field blank to use the default.
+              White-label the dashboard. Each theme bundles a company name, logo, favicon, and brand colors. Selecting one re-skins the whole UI live. Light and dark mode stay an independent toggle above.
             </p>
-            {!isAdmin ? (
-              <p class="text-body-sm text-muted">
-                Branding requires an admin token. Your current access is <span class="font-medium text-secondary">{myRole}</span>.
+            <div class="space-y-2">
+              {themes.map((t) => {
+                const active = t.id === activeId;
+                const isDefault = t.id === DEFAULT_THEME_ID;
+                return (
+                  <div
+                    key={t.id}
+                    class={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${active ? 'border-primary bg-primary/5' : 'border-border bg-bg-elevated'}`}
+                  >
+                    {/* Color swatch: primary over accent so a theme is recognizable at a glance. */}
+                    <div class="flex shrink-0 overflow-hidden rounded-md border border-border" aria-hidden="true">
+                      <span class="block h-9 w-5" style={{ backgroundColor: t.primaryColor }} />
+                      <span class="block h-9 w-5" style={{ backgroundColor: t.accentColor }} />
+                    </div>
+                    {t.logoUrl && (
+                      <img
+                        src={t.logoUrl}
+                        alt=""
+                        class="h-6 w-auto max-w-[80px] object-contain rounded-sm shrink-0"
+                      />
+                    )}
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-2">
+                        <span class="text-body-sm font-medium text-primary truncate">{t.name}</span>
+                        {active && <Badge variant="success">Active</Badge>}
+                        {isDefault && <Badge variant="default">Default</Badge>}
+                      </div>
+                      <p class="text-caption text-muted font-mono truncate">{t.primaryColor} · {t.accentColor}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      {!active && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={activatingId === t.id}
+                          onClick={() => activateTheme(t.id)}
+                        >
+                          Activate
+                        </Button>
+                      )}
+                      {isAdmin && !isDefault && (
+                        <>
+                          <button
+                            onClick={() => openEditTheme(t)}
+                            class="text-caption text-secondary hover:text-primary transition-colors"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => setDeleteThemeId(t.id)}
+                            class="text-caption text-danger hover:underline"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {!isAdmin && (
+              <p class="text-caption text-muted mt-3">
+                You can activate an existing theme. Creating, editing, and deleting themes requires an admin token (your access is <span class="font-medium text-secondary">{myRole}</span>).
               </p>
-            ) : (
-              <div class="space-y-4">
-                <div>
-                  <label class="block text-caption text-secondary font-medium mb-1">Company name</label>
-                  <input
-                    value={brandName}
-                    onInput={(e) => setBrandName((e.target as HTMLInputElement).value)}
-                    placeholder={DEFAULT_COMPANY_NAME}
-                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                </div>
-                <div>
-                  <label class="block text-caption text-secondary font-medium mb-1">Logo URL</label>
-                  <input
-                    value={brandLogo}
-                    onInput={(e) => setBrandLogo((e.target as HTMLInputElement).value)}
-                    placeholder="https://example.com/logo.svg"
-                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                </div>
-                <div class="grid grid-cols-2 gap-4">
-                  <div>
-                    <label class="block text-caption text-secondary font-medium mb-1">Primary color</label>
-                    <div class="flex items-center gap-2">
-                      <input
-                        type="color"
-                        value={primaryValue}
-                        onInput={(e) => setBrandPrimary((e.target as HTMLInputElement).value)}
-                        aria-label="Primary color"
-                        class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
-                      />
-                      <input
-                        value={brandPrimary}
-                        onInput={(e) => setBrandPrimary((e.target as HTMLInputElement).value)}
-                        placeholder={DEFAULT_PRIMARY}
-                        class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label class="block text-caption text-secondary font-medium mb-1">Accent color</label>
-                    <div class="flex items-center gap-2">
-                      <input
-                        type="color"
-                        value={accentValue}
-                        onInput={(e) => setBrandAccent((e.target as HTMLInputElement).value)}
-                        aria-label="Accent color"
-                        class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
-                      />
-                      <input
-                        value={brandAccent}
-                        onInput={(e) => setBrandAccent((e.target as HTMLInputElement).value)}
-                        placeholder={DEFAULT_ACCENT}
-                        class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div class="flex gap-3 pt-1">
-                  <Button size="sm" loading={savingBrand} onClick={saveBranding}>Save branding</Button>
-                  <Button variant="ghost" size="sm" onClick={resetBranding}>Reset to defaults</Button>
-                </div>
-                <p class="text-caption text-muted">Reset clears the fields. Click Save branding to persist the change.</p>
-              </div>
             )}
           </div>
 
@@ -572,6 +618,112 @@ export function Settings() {
               </div>
             </>
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={themeModalOpen}
+        onClose={() => setThemeModalOpen(false)}
+        title={editingThemeId ? 'Edit theme' : 'Create theme'}
+        size="md"
+      >
+        <div class="space-y-4">
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Company name</label>
+            <input
+              value={tName}
+              onInput={(e) => setTName((e.target as HTMLInputElement).value)}
+              placeholder="e.g. Acme Enterprise"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+              autoFocus
+            />
+            <p class="text-caption text-muted mt-1">Shows in the header and the browser tab title.</p>
+          </div>
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Logo URL</label>
+            <input
+              value={tLogo}
+              onInput={(e) => setTLogo((e.target as HTMLInputElement).value)}
+              placeholder="https://example.com/logo.svg"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+            />
+          </div>
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Icon / favicon URL</label>
+            <input
+              value={tIcon}
+              onInput={(e) => setTIcon((e.target as HTMLInputElement).value)}
+              placeholder="https://example.com/favicon.png"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+            />
+            <p class="text-caption text-muted mt-1">Falls back to the logo, then the default, when blank.</p>
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="block text-caption text-secondary font-medium mb-1">Primary color</label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(tPrimary) ? tPrimary : DEFAULT_PRIMARY}
+                  onInput={(e) => setTPrimary((e.target as HTMLInputElement).value)}
+                  aria-label="Primary color"
+                  class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
+                />
+                <input
+                  value={tPrimary}
+                  onInput={(e) => setTPrimary((e.target as HTMLInputElement).value)}
+                  placeholder={DEFAULT_PRIMARY}
+                  class="flex-1 min-w-0 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
+                />
+              </div>
+            </div>
+            <div>
+              <label class="block text-caption text-secondary font-medium mb-1">Accent color</label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(tAccent) ? tAccent : DEFAULT_ACCENT}
+                  onInput={(e) => setTAccent((e.target as HTMLInputElement).value)}
+                  aria-label="Accent color"
+                  class="h-9 w-10 rounded-lg border border-border bg-bg-elevated cursor-pointer p-0.5"
+                />
+                <input
+                  value={tAccent}
+                  onInput={(e) => setTAccent((e.target as HTMLInputElement).value)}
+                  placeholder={DEFAULT_ACCENT}
+                  class="flex-1 min-w-0 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50"
+                />
+              </div>
+            </div>
+          </div>
+          <div class="flex gap-3 justify-end pt-1">
+            <Button variant="secondary" onClick={() => setThemeModalOpen(false)}>Cancel</Button>
+            <Button loading={savingTheme} onClick={saveTheme}>
+              {editingThemeId ? 'Save changes' : 'Create theme'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={deleteThemeId !== null}
+        onClose={() => setDeleteThemeId(null)}
+        title="Delete theme"
+        size="sm"
+        danger
+      >
+        <div class="space-y-4">
+          <p class="text-body-sm text-secondary">
+            Delete{' '}
+            <span class="font-medium text-primary">
+              {themes.find((t) => t.id === deleteThemeId)?.name ?? 'this theme'}
+            </span>
+            ? This cannot be undone. If it is the active theme, the dashboard reverts to the default.
+          </p>
+          <div class="flex gap-3 justify-end">
+            <Button variant="secondary" onClick={() => setDeleteThemeId(null)}>Cancel</Button>
+            <Button variant="danger" loading={deletingTheme} onClick={confirmDeleteTheme}>Delete</Button>
+          </div>
         </div>
       </Modal>
     </div>
