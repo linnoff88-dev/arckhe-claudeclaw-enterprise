@@ -92,7 +92,16 @@ export interface RouteMeta {
  * The navigable route table. Mirrors the static routes in App.tsx (the
  * `:param` detail routes and NotFound are excluded — navigate('/agents/main')
  * is validated as "/agents is allowed"). `/jarvis` is always present.
- * minRole mirrors the `RequireRole` wrappers in App.tsx.
+ *
+ * minRole mirrors the per-route gate in App.tsx, collapsed onto the Jarvis
+ * role rung (viewer < operator < admin). App.tsx gates each route with a
+ * <RequireCapability need="…"> wrapper; the CI drift test maps that capability
+ * to the LOWEST templated-profile tier that holds it (see route-manifest.test.ts
+ * CAPABILITY_MIN_ROLE). Wave 5 split the coarse dashboard:read umbrella into the
+ * 12 per-tab viewer reads (overview/agents/chat/sessions/usage/audit/vectors/
+ * missions/memories/hive/scheduled/warroom):read — all viewer-tier, so the data
+ * routes stay minRole 'viewer'. /kill-switches keeps its security:write route
+ * gate (admin), beside the new admin-only kill-switches:read LIST-read cap.
  */
 export const ROUTE_TABLE: readonly RouteMeta[] = [
   { route: '/', label: 'Overview', section: 'Core', minRole: 'viewer' },

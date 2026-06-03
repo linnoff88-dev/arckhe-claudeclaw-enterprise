@@ -21,7 +21,40 @@
 /**
  * Capability taxonomy. Each entry maps to a dashboard tab / route group:
  *
- *   dashboard:read    GET surfaces — agents, sessions, audit, whoami, status.
+ *   dashboard:read    BASE read grant. Kept as a coarse umbrella for back-compat
+ *                     (whoami / status / the legacy GET ladder). The per-tab
+ *                     reads below SPLIT this umbrella so a custom profile can
+ *                     grant a single tab without granting the whole dashboard.
+ *                     Every templated profile that used to hold dashboard:read
+ *                     now ALSO holds the per-tab reads that cover the same tabs,
+ *                     so templated behaviour is identical (see Wave 5 note below).
+ *
+ *   --- Wave 5 per-tab read caps (granular RBAC) ---
+ *   overview:read     Overview tab — agents/sessions/kill-switch/cost/usage
+ *                     summary cards rendered on `/`.
+ *   agents:read       Agents tab — agent roster + health + file views.
+ *   chat:read         Chat tab — test-turn console (its read-only session/memory
+ *                     surfaces; the POST test-turn mutation stays operator-gated).
+ *   sessions:read     Sessions tab — session list + export.
+ *   usage:read        Usage tab — usage reads + daily rollup + export.
+ *   audit:read        Audit Log tab — audit list + export.
+ *   vectors:read      Knowledge tab — vector/document list (ingest/delete stay
+ *                     agents:write).
+ *   missions:read     Missions tab — mission list (create/status/reassign stay
+ *                     agents:write).
+ *   memories:read     Memories tab — memory reads.
+ *   hive:read         Hive Mind tab — hive reads.
+ *   scheduled:read    Scheduled tab — scheduled-task list (delete stays
+ *                     agents:write).
+ *   warroom:read      War Room tab — war-room reads.
+ *   kill-switches:read  Kill-switch LIST read. VIEWER-TIER — the Overview renders a
+ *                     kill-switch SUMMARY card from this list, so every templated
+ *                     profile (viewer up) must hold it or the Overview 403s. The
+ *                     KillSwitches PAGE route's TRIP action stays gated on
+ *                     security:write (admin/owner); only this GET read is viewer-held.
+ *                     (Wave 5 fix: this read previously sat at admin/owner-only,
+ *                     which broke the templated viewer's Overview summary card.)
+ *
  *   agents:write      routine mutations — agents, missions, vectors, GDPR export.
  *   cost:read         cost dashboard + usage reads.
  *   cost:write        cost-cap edits, AWS budget sync.
@@ -48,6 +81,24 @@
  */
 export const CAPABILITIES = [
   'dashboard:read',
+  // Wave 5 per-tab read caps (granular RBAC). The first 13 are viewer-tier and
+  // together cover exactly the tabs the old coarse dashboard:read exposed
+  // (including the Overview kill-switch SUMMARY card).
+  'overview:read',
+  'agents:read',
+  'chat:read',
+  'sessions:read',
+  'usage:read',
+  'audit:read',
+  'vectors:read',
+  'missions:read',
+  'memories:read',
+  'hive:read',
+  'scheduled:read',
+  'warroom:read',
+  // Viewer-tier read: the kill-switch LIST. The Overview summary card reads it,
+  // so viewer holds it. The trip MUTATION stays security:write (admin/owner).
+  'kill-switches:read',
   'agents:write',
   'cost:read',
   'cost:write',
@@ -104,8 +155,38 @@ export const ALL_CAPABILITIES: readonly Capability[] = [...CAPABILITIES];
  * OPERATOR_CAPS and flow up to admin (additive) and owner (ALL_CAPABILITIES).
  * They never reach viewer/analyst. security:read/security:write stay admin/owner
  * (IAM + mutations), strictly above the posture/integrations reads.
+ *
+ * WAVE 5 (granular RBAC): the coarse dashboard:read umbrella is SPLIT into per-tab
+ * read caps. To keep templated behaviour IDENTICAL, viewer now holds the base
+ * dashboard:read AND the 13 per-tab viewer reads (overview/agents/chat/sessions/
+ * usage/audit/vectors/missions/memories/hive/scheduled/warroom/kill-switches) —
+ * exactly the surfaces the old viewer saw. kill-switches:read is VIEWER-TIER:
+ * the Overview renders a kill-switch SUMMARY card from the list, so viewer must
+ * hold the read or the Overview 403s. The kill-switch TRIP mutation stays
+ * security:write (admin/owner) — only the GET read moved to viewer. Custom
+ * profiles may grant any SUBSET of these per-tab reads independently; templated
+ * profiles preserve the original tab coverage.
  */
-const VIEWER_CAPS: readonly Capability[] = ['dashboard:read'];
+const VIEWER_CAPS: readonly Capability[] = [
+  // Base coarse grant, kept for back-compat (whoami / status / legacy GET ladder).
+  'dashboard:read',
+  // Per-tab viewer reads — the 13 surfaces the old coarse dashboard:read exposed.
+  'overview:read',
+  'agents:read',
+  'chat:read',
+  'sessions:read',
+  'usage:read',
+  'audit:read',
+  'vectors:read',
+  'missions:read',
+  'memories:read',
+  'hive:read',
+  'scheduled:read',
+  'warroom:read',
+  // Kill-switch LIST read backs the Overview summary card, so it is viewer-tier.
+  // The kill-switch TRIP mutation stays security:write (admin/owner).
+  'kill-switches:read',
+];
 
 const ANALYST_CAPS: readonly Capability[] = [...VIEWER_CAPS, 'cost:read'];
 
@@ -128,6 +209,9 @@ const ADMIN_CAPS: readonly Capability[] = [
   'security:write',
   'tokens:write',
   'members:write',
+  // NOTE: kill-switches:read is now VIEWER-tier (it backs the Overview summary
+  // card), so it is already inherited here via ...OPERATOR_CAPS → ...VIEWER_CAPS.
+  // The kill-switch TRIP mutation is what admin/owner gates (security:write).
 ];
 
 export const TEMPLATED_PROFILES: Record<

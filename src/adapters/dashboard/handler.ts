@@ -817,6 +817,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/agents', async (c) => {
+    // Wave 5 granular RBAC: the Agents tab reads gate on agents:read (split from
+    // the coarse dashboard:read; viewer holds it, so behaviour is unchanged).
+    if (!(await hasCapability(c, 'agents:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:read' }, 403);
+    }
     const [builtinIds, dbAgents] = await Promise.all([
       listKnownAgentsAsync(),
       listAgents(),
@@ -866,6 +871,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // Reuses computeAgentHealth (the same per-agent read) plus the existing
   // agent loader; stays a read.
   router.get('/agents/health', async (c) => {
+    if (!(await hasCapability(c, 'agents:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:read' }, 403);
+    }
     const [builtinIds, dbAgents] = await Promise.all([
       listKnownAgentsAsync(),
       listAgents(),
@@ -908,12 +916,18 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/agents/:agentId/health', async (c) => {
+    if (!(await hasCapability(c, 'agents:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:read' }, 403);
+    }
     const agentId = c.req.param('agentId');
     const health = await computeAgentHealth(agentId);
     return c.json(health);
   });
 
   router.get('/agents/:agentId/file', async (c) => {
+    if (!(await hasCapability(c, 'agents:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:read' }, 403);
+    }
     const agentId = c.req.param('agentId');
     const filename = (c.req.query('file') ?? 'CLAUDE.md') as AgentFileName;
     const agent = await loadAgent(agentId);
@@ -1183,6 +1197,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // SSE chat — same shape as /test-turn but streams chunks as they
   // arrive from Bedrock. POST keeps the user prompt out of access logs.
   router.post('/test-turn/stream', async (c) => {
+    // Wave 5 (fix): same gate as POST /test-turn. The send still requires operator
+    // (legacy requiredRole returns 'operator' for this POST — unchanged). We ADD an
+    // explicit chat:read check so the streaming send agrees with the SPA's /chat
+    // route guard. operator holds chat:read, so the operator send path is not
+    // narrowed; a profile lacking chat:read just can't reach the stream either.
+    if (!(await hasCapability(c, 'chat:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
+    }
     const body = await c.req
       .json<{ text?: string; agentId?: string; chatId?: string }>()
       .catch(() => null);
@@ -1239,6 +1261,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/sessions', async (c) => {
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
     const out = await ddb().send(
       new ScanCommand({
         TableName: TABLE_SESSIONS,
@@ -1262,6 +1287,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/usage', async (c) => {
+    if (!(await hasCapability(c, 'usage:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'usage:read' }, 403);
+    }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
     const out = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
@@ -1299,6 +1327,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/usage/daily', async (c) => {
+    // Usage tab read (also rendered as a summary on Overview). Gated on the
+    // owning tab's cap, usage:read; viewer holds it so Overview is unaffected.
+    if (!(await hasCapability(c, 'usage:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'usage:read' }, 403);
+    }
     const days = Math.max(1, Math.min(90, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'all';
     const result = await getUsageByDay(agentId, days);
@@ -1306,6 +1339,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/audit', async (c) => {
+    if (!(await hasCapability(c, 'audit:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'audit:read' }, 403);
+    }
     const days = Math.max(1, Math.min(7, Number(c.req.query('days') ?? 1)));
     const rows = await collectAcrossDays(TABLE_AUDIT_LOG, days, (day) => ({
       KeyConditionExpression: 'PK = :pk',
@@ -1315,6 +1351,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/kill-switches', async (c) => {
+    // Wave 5 (fix): reading the kill-switch list is VIEWER-tier (kill-switches:read)
+    // because the Overview renders a kill-switch SUMMARY card from this list — a
+    // viewer must be able to read it or the Overview 403s. This matches the legacy
+    // GET ladder (any viewer could read it). The kill-switch TRIP mutation on POST
+    // stays security:write (admin/owner); only this GET read is viewer-held.
+    if (!(await hasCapability(c, 'kill-switches:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'kill-switches:read' }, 403);
+    }
     const switches = await Promise.all(
       KILL_SWITCH_NAMES.map(async (name) => {
         const state = await isKillSwitchActive(name);
@@ -1330,6 +1374,17 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // memory + tool + audit + usage path as the surface adapters; just
   // with surface='dashboard'.
   router.post('/test-turn', async (c) => {
+    // Wave 5 (fix): the test-turn console is the Chat tab's send action. The send
+    // ITSELF still requires operator (the legacy requiredRole gate returns
+    // 'operator' for this POST — unchanged, not widened). We ADD an explicit
+    // chat:read gate so the API agrees with the SPA's /chat route guard
+    // (web auth.ts gates /chat on chat:read). operator already holds chat:read
+    // (viewer-tier), so this never narrows the existing operator send path; it
+    // only makes a profile that lacks chat:read unable to reach the console via
+    // the API too, mirroring the UI.
+    if (!(await hasCapability(c, 'chat:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
+    }
     const body = await c.req
       .json<{
         agentId?: string;
@@ -1400,6 +1455,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/memories', async (c) => {
+    if (!(await hasCapability(c, 'memories:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'memories:read' }, 403);
+    }
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
     if (!chatId) {
@@ -1516,6 +1574,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/cost-today', async (c) => {
+    // Overview tab summary card — gated on overview:read (the Overview tab's own
+    // cap). viewer holds it, so the Overview cost summary is unchanged.
+    if (!(await hasCapability(c, 'overview:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'overview:read' }, 403);
+    }
     const usd = await getDailyCostUsd();
     return c.json({
       day: new Date().toISOString().slice(0, 10),
@@ -1524,6 +1587,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/vectors', async (c) => {
+    if (!(await hasCapability(c, 'vectors:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'vectors:read' }, 403);
+    }
     const scope = c.req.query('scope') ?? 'default';
     const docs = await listDocuments(scope);
     return c.json({ scope, count: docs.length, docs });
@@ -1572,6 +1638,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/scheduled', async (c) => {
+    if (!(await hasCapability(c, 'scheduled:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'scheduled:read' }, 403);
+    }
     const agentId = c.req.query('agentId') ?? 'main';
     const tasks = await listScheduledTasksForAgent(agentId, 200);
     return c.json({ agentId, count: tasks.length, tasks });
@@ -1620,6 +1689,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/missions', async (c) => {
+    if (!(await hasCapability(c, 'missions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'missions:read' }, 403);
+    }
     const owner = c.req.query('owner') ?? 'main';
     const rows = await listMissionsForAgent(owner, 100);
     return c.json({ owner, count: rows.length, missions: rows });
@@ -1725,6 +1797,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/hive', async (c) => {
+    if (!(await hasCapability(c, 'hive:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'hive:read' }, 403);
+    }
     const limit = Math.max(1, Math.min(100, Number(c.req.query('limit') ?? 25)));
     const notes = await recentHive(limit);
     return c.json({ count: notes.length, notes });
@@ -1890,6 +1965,10 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/audit/export', async (c) => {
+    // Audit tab CSV export — same read surface as GET /audit, gated on audit:read.
+    if (!(await hasCapability(c, 'audit:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'audit:read' }, 403);
+    }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const rows = await collectAllPages(TABLE_AUDIT_LOG, days, (day) => ({
       KeyConditionExpression: 'PK = :pk',
@@ -1915,6 +1994,10 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/usage/export', async (c) => {
+    // Usage tab CSV export — same read surface as GET /usage, gated on usage:read.
+    if (!(await hasCapability(c, 'usage:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'usage:read' }, 403);
+    }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
     const rows = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
@@ -1940,6 +2023,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.get('/sessions/export', async (c) => {
+    // Sessions tab CSV export — same read surface as GET /sessions, gated on
+    // sessions:read.
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
     const allItems: DDBRow[] = [];
     let exclusiveStartKey: Record<string, unknown> | undefined;
     do {

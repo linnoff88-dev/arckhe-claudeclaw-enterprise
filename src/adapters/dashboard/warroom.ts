@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
   createMeeting,
   getMeeting,
@@ -11,10 +12,66 @@ import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
 import { getChannel } from '../../lib/warroom/events.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
-import { authenticateDashboardToken, extractBearerToken } from '../../lib/auth/dashboard-auth.js';
+import {
+  authenticateDashboardToken,
+  extractBearerToken,
+  principalHasCapability,
+  profileIdForPrincipal,
+  type TokenPrincipal,
+} from '../../lib/auth/dashboard-auth.js';
+import { isCapability, isTemplatedProfileId, type CustomProfile } from '../../lib/auth/permissions.js';
+import { ddb } from '../../lib/state/ddb.js';
 
-export function buildWarroomRouter(): Hono {
-  const router = new Hono();
+const TABLE_USERS = process.env.TABLE_USERS ?? 'claudeclaw-users';
+
+/**
+ * Read a custom profile def row (PROFILE_DEF#<id> / DEF) so the capability gate
+ * can resolve a non-templated profile. Mirrors the handler's reader (same
+ * single-table key + defensive capability filter so a garbage stored string can
+ * never widen a grant). Returns null when missing/unreadable (fail closed). */
+async function readCustomProfile(profileId: string): Promise<CustomProfile | null> {
+  try {
+    const out = await ddb().send(
+      new GetCommand({
+        TableName: TABLE_USERS,
+        Key: { PK: `PROFILE_DEF#${profileId}`, SK: 'DEF' },
+      }),
+    );
+    const item = out.Item;
+    if (!item || !Array.isArray(item.capabilities)) return null;
+    return {
+      profileId,
+      label: typeof item.label === 'string' ? item.label : profileId,
+      capabilities: (item.capabilities as unknown[]).filter(isCapability),
+      createdBy: typeof item.createdBy === 'string' ? item.createdBy : '',
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+      ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+    };
+  } catch {
+    // Fail closed: an unreadable def yields no custom caps, so a custom profile
+    // that should grant the cap is denied rather than the request opening up.
+    return null;
+  }
+}
+
+/**
+ * War Room read gate (Wave 5 granular RBAC): the principal must hold
+ * warroom:read. The env break-glass token resolves to owner (all capabilities)
+ * via the lib helper, so recovery is never blocked. Templated viewer+ hold
+ * warroom:read in-memory; a custom profile is resolved through its stored def.
+ */
+async function hasWarroomRead(p: TokenPrincipal): Promise<boolean> {
+  const profileId = profileIdForPrincipal(p);
+  // Env root (owner) + templated ids resolve with no storage read.
+  if (p.label === 'Root token' || profileId === 'owner' || isTemplatedProfileId(profileId)) {
+    return principalHasCapability(p, 'warroom:read');
+  }
+  const custom = await readCustomProfile(profileId);
+  return principalHasCapability(p, 'warroom:read', custom);
+}
+
+export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrincipal } }> {
+  const router = new Hono<{ Variables: { principal: TokenPrincipal } }>();
 
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'), c.req.query('token'));
@@ -22,6 +79,13 @@ export function buildWarroomRouter(): Hono {
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
+    // Wave 5: every War Room READ (GET) requires warroom:read. Mutations keep
+    // their prior behaviour (authenticated principal) — this gate only tightens
+    // reads and never widens beyond the pre-Wave-5 authenticated baseline.
+    if (c.req.method === 'GET' && !(await hasWarroomRead(principal))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'warroom:read' }, 403);
+    }
+    c.set('principal', principal);
     await next();
   });
 

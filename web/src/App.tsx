@@ -115,13 +115,27 @@ function AppShell() {
         <main id="main-content" class="p-4 sm:p-6 lg:p-8 page-enter" role="main">
           <ErrorBoundary>
           <Switch>
-            <Route path="/" component={Overview} />
-            <Route path="/agents" component={Agents} />
+            {/* Wave 5 (granular RBAC): the 12 data tabs the old coarse
+                dashboard:read umbrella exposed are now each gated on their own
+                per-tab read capability. Every templated profile that held
+                dashboard:read (viewer and up) ALSO holds all 12 per-tab viewer
+                reads (src/lib/auth/permissions.ts VIEWER_CAPS), so templated
+                behaviour is IDENTICAL — no principal loses a tab. The split only
+                lets a CUSTOM profile grant a single tab. Each need= here MUST
+                equal the route's cap in the Jarvis route-manifest (ROUTE_TABLE)
+                and the matching Sidebar minCapability so nav and route never
+                diverge. The env root/owner resolves to ALL_CAPABILITIES and
+                passes every gate. The :param detail routes (/agents/:id,
+                /chat/:agentId) inherit access from their parent tab and are
+                intentionally left ungated here (a child of an already-granted
+                tab). */}
+            <Route path="/"><RequireCapability need="overview:read" label="Overview"><Overview /></RequireCapability></Route>
+            <Route path="/agents"><RequireCapability need="agents:read" label="Agents"><Agents /></RequireCapability></Route>
             <Route path="/agents/:id" component={AgentDetail} />
-            <Route path="/chat" component={Chat} />
+            <Route path="/chat"><RequireCapability need="chat:read" label="Chat"><Chat /></RequireCapability></Route>
             <Route path="/chat/:agentId" component={Chat} />
-            <Route path="/sessions" component={Sessions} />
-            <Route path="/usage" component={Usage} />
+            <Route path="/sessions"><RequireCapability need="sessions:read" label="Sessions"><Sessions /></RequireCapability></Route>
+            <Route path="/usage"><RequireCapability need="usage:read" label="Usage"><Usage /></RequireCapability></Route>
             {/* Cost dashboard ROUTE → cost:write (operator-tier). This PRESERVES
                 the pre-Wave-4 baseline gate (RequireRole need="operator"): the
                 /cost surface stays operator-or-stricter and is NOT widened to the
@@ -132,7 +146,7 @@ function AppShell() {
                 surface that previously required operator — a permissiveness
                 regression — so we keep the operator-tier capability here. */}
             <Route path="/cost"><RequireCapability need="cost:write" label="Cost"><Cost /></RequireCapability></Route>
-            <Route path="/audit" component={AuditLog} />
+            <Route path="/audit"><RequireCapability need="audit:read" label="Audit Log"><AuditLog /></RequireCapability></Route>
             {/* Security CONTROL surfaces (mutations) → security:write. Old gate was
                 admin; security:write is admin/owner-only, so the same principals
                 pass — equivalent, never wider. */}
@@ -153,12 +167,12 @@ function AppShell() {
             <Route path="/security-posture"><RequireCapability need="posture:read" label="Security Posture"><SecurityPosture /></RequireCapability></Route>
             <Route path="/alerting"><RequireCapability need="security:write" label="Alerting"><Alerting /></RequireCapability></Route>
             <Route path="/integrations"><RequireCapability need="integrations:read" label="Integrations"><Integrations /></RequireCapability></Route>
-            <Route path="/vectors" component={Vectors} />
-            <Route path="/missions" component={Missions} />
-            <Route path="/memories" component={Memories} />
-            <Route path="/hive" component={HiveMind} />
-            <Route path="/scheduled" component={ScheduledTasks} />
-            <Route path="/warroom" component={WarRoom} />
+            <Route path="/vectors"><RequireCapability need="vectors:read" label="Knowledge"><Vectors /></RequireCapability></Route>
+            <Route path="/missions"><RequireCapability need="missions:read" label="Missions"><Missions /></RequireCapability></Route>
+            <Route path="/memories"><RequireCapability need="memories:read" label="Memories"><Memories /></RequireCapability></Route>
+            <Route path="/hive"><RequireCapability need="hive:read" label="Hive Mind"><HiveMind /></RequireCapability></Route>
+            <Route path="/scheduled"><RequireCapability need="scheduled:read" label="Scheduled"><ScheduledTasks /></RequireCapability></Route>
+            <Route path="/warroom"><RequireCapability need="warroom:read" label="War Room"><WarRoom /></RequireCapability></Route>
             {/* The Members page is READABLE by members:read (operator + admin +
                 owner) — the backend GET /members and GET /profiles accept
                 members:read OR members:write. Mutations inside the page gate on

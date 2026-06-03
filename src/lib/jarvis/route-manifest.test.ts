@@ -149,10 +149,30 @@ describe('route-drift guard', () => {
     // route gated on that capability. NOTE: the analyst tier (cost:read) collapses
     // to the Jarvis `viewer` rung, but no route gates on cost:read — /cost gates
     // on the operator-tier cost:write to preserve the operator baseline.
+    //   Wave 5 per-tab viewer reads (overview/agents/chat/sessions/usage/audit/
+    //     vectors/missions/memories/hive/scheduled/warroom):read -> viewer tier
+    //     (held by VIEWER_CAPS and up; they replace the coarse dashboard:read).
     //   cost:write, members:read           -> operator tier (operator/admin/owner)
     //   posture:read, integrations:read    -> operator tier (operator/admin/owner)
-    //   security:read, security:write, members:write -> admin tier (admin/owner)
+    //   kill-switches:read, members:write, security:read, security:write
+    //                                      -> admin tier (admin/owner). NOTE the
+    //     /kill-switches ROUTE itself gates on security:write (the mutation gate,
+    //     unchanged); the admin-only kill-switches:read is the backend LIST-read
+    //     cap, listed here so an explicit (not defaulted) entry stays honest.
     const CAPABILITY_MIN_ROLE: Record<string, JarvisRole> = {
+      'overview:read': 'viewer',
+      'agents:read': 'viewer',
+      'chat:read': 'viewer',
+      'sessions:read': 'viewer',
+      'usage:read': 'viewer',
+      'audit:read': 'viewer',
+      'vectors:read': 'viewer',
+      'missions:read': 'viewer',
+      'memories:read': 'viewer',
+      'hive:read': 'viewer',
+      'scheduled:read': 'viewer',
+      'warroom:read': 'viewer',
+      'kill-switches:read': 'admin',
       'cost:write': 'operator',
       'members:read': 'operator',
       'posture:read': 'operator',

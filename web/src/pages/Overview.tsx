@@ -71,25 +71,60 @@ export function Overview() {
 
   useEffect(() => {
     const ac = new AbortController();
-    Promise.all([
-      api.get<{ agents: AgentSummary[] }>('/agents', ac.signal),
-      api.get<{ sessions: Session[] }>('/sessions', ac.signal),
-      api.get<{ switches: KillSwitch[] }>('/kill-switches', ac.signal),
-      api.get<{ costUsd: number }>('/cost-today', ac.signal),
-      api.get<{ days: DailyData[] }>('/usage/daily?agentId=all&days=7', ac.signal),
-    ]).then(([a, s, k, c, d]) => {
-      setAgents(a.agents);
-      setSessions(s.sessions);
-      setKillSwitches(k.switches);
-      setCostToday(c.costUsd);
-      setDailyData(d.days ?? []);
-    }).catch(() => {}).finally(() => setLoading(false));
+
+    // Wave 5 RBAC: each summary card fetches INDEPENDENTLY and fails SOFT. A
+    // profile that lacks one card's capability (a 403 on that endpoint) sees the
+    // Overview with that single card hidden/empty instead of a broken page; the
+    // templated viewer/operator/admin hold every cap these endpoints need, so
+    // they get the full Overview. We use Promise.allSettled over the per-card
+    // loads (instead of Promise.all, which would reject the whole page if any one
+    // endpoint 403s) and only flip `loading` off once they all settle.
+    //
+    // failSoft swallows a 403 (the backend's capability denial — `{ error:
+    // 'forbidden' }`, so err.message === 'forbidden') so the card is hidden on
+    // purpose. ANY OTHER failure (network, 5xx) is logged, not hidden silently,
+    // so a real backend problem is still visible in the console. An aborted
+    // request (unmount) is ignored — it is not a real error.
+    const failSoft = (card: string, err: unknown) => {
+      if (ac.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'forbidden' || msg === 'unauthorized') return; // 403 → hide card
+      console.error(`Overview card "${card}" failed to load:`, err);
+    };
+
+    const loads = [
+      api
+        .get<{ agents: AgentSummary[] }>('/agents', ac.signal)
+        .then((a) => setAgents(a.agents))
+        .catch((e) => failSoft('agents', e)),
+      api
+        .get<{ sessions: Session[] }>('/sessions', ac.signal)
+        .then((s) => setSessions(s.sessions))
+        .catch((e) => failSoft('sessions', e)),
+      api
+        .get<{ switches: KillSwitch[] }>('/kill-switches', ac.signal)
+        .then((k) => setKillSwitches(k.switches))
+        .catch((e) => failSoft('kill-switches', e)),
+      api
+        .get<{ costUsd: number }>('/cost-today', ac.signal)
+        .then((c) => setCostToday(c.costUsd))
+        .catch((e) => failSoft('cost-today', e)),
+      api
+        .get<{ days: DailyData[] }>('/usage/daily?agentId=all&days=7', ac.signal)
+        .then((d) => setDailyData(d.days ?? []))
+        .catch((e) => failSoft('usage-daily', e)),
+    ];
+
+    Promise.allSettled(loads).finally(() => {
+      if (!ac.signal.aborted) setLoading(false);
+    });
 
     // Health rollup loads independently so it never blocks the core stats and
-    // fails soft if the operator lacks access or the backend degrades.
-    api.agentsHealth(ac.signal)
+    // fails soft if the profile lacks access or the backend degrades.
+    api
+      .agentsHealth(ac.signal)
       .then((h) => setHealth(h))
-      .catch(() => {});
+      .catch((e) => failSoft('agent-health', e));
 
     return () => ac.abort();
   }, []);
