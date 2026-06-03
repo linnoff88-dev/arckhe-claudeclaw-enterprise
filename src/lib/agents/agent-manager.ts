@@ -76,7 +76,12 @@ export async function validateAgentId(
 /*  Agent CRUD                                                        */
 /* ------------------------------------------------------------------ */
 
-export async function createAgentFull(opts: CreateAgentOpts): Promise<AgentMetadata> {
+export async function createAgentFull(
+  // knowledgeScope is widened in here (rather than on the shared CreateAgentOpts
+  // type) so creation can stamp an explicit scope into agent.yaml; defaults to
+  // "default" so the vector-search tool always has a scope to read.
+  opts: CreateAgentOpts & { knowledgeScope?: string },
+): Promise<AgentMetadata> {
   const validation = await validateAgentId(opts.id);
   if (!validation.ok) {
     throw new Error(validation.error);
@@ -88,6 +93,8 @@ export async function createAgentFull(opts: CreateAgentOpts): Promise<AgentMetad
     throw new Error(`Unknown template: "${templateId}"`);
   }
 
+  const knowledgeScope = opts.knowledgeScope ?? 'default';
+
   const now = new Date().toISOString();
   const metadata: AgentMetadata = {
     agentId: opts.id,
@@ -96,6 +103,7 @@ export async function createAgentFull(opts: CreateAgentOpts): Promise<AgentMetad
     model: opts.model ?? 'us.anthropic.claude-sonnet-4-6',
     template: templateId,
     status: 'creating',
+    knowledgeScope,
     createdAt: now,
     updatedAt: now,
     createdBy: opts.createdBy ?? 'system',
@@ -120,6 +128,9 @@ export async function createAgentFull(opts: CreateAgentOpts): Promise<AgentMetad
     `name: ${opts.name}`,
     `description: ${opts.description}`,
     `model: ${metadata.model}`,
+    // Explicit scope so the vector-search tool (which reads agent.yaml, not the
+    // DDB row) always resolves a corpus for newly created agents.
+    `knowledgeScope: ${knowledgeScope}`,
   ].join('\n');
 
   await s3().send(

@@ -492,6 +492,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           description: '',
           model: config.model ?? '',
           status: 'active',
+          // Surface the effective scope so the UI shows the real corpus for
+          // built-in agents too, consistent with created agents' agent.yaml.
+          knowledgeScope: config.knowledgeScope ?? 'default',
           telegramConnected: false,
           slackConnected: false,
           createdAt: '',

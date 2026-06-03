@@ -648,10 +648,16 @@ async function dispatchTool(
       }
 
       case 'read_view': {
-        // The text path is one-way SSE, but the client now ships a snapshot of
-        // what is on screen with each turn (already DLP-redacted upstream as
-        // `safeView`), so read_view returns the REAL current content instead of a
-        // placeholder. We still tell the browser to surface the view visually.
+        // The text path is one-way SSE, but the client ships a snapshot of what is
+        // on screen with each turn (already DLP-redacted upstream as `safeView`),
+        // so read_view returns the REAL current content instead of a placeholder.
+        // One-way constraint: this snapshot is captured at THIS turn's start, so a
+        // navigate issued earlier in THIS SAME turn is not yet reflected here (the
+        // page has not mounted, and we cannot fetch the new view mid-turn). The
+        // client auto-reads the navigated page into its shared view on mount and
+        // carries it on the NEXT turn's snapshot (freshestViewForRoute in
+        // textClient), so read_view reflects a navigated view on the next turn. We
+        // still emit the tool_call so the browser surfaces the view visually now.
         await stream.writeSSE({
           event: 'tool_call',
           data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'read_view', input: {} }),

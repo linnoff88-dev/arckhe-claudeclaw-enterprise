@@ -17,7 +17,7 @@ import {
   pushTurn,
   streamJarvisTurn,
   resetJarvisStream,
-  readView,
+  freshestViewForRoute,
   currentRoute,
 } from './tools';
 
@@ -33,9 +33,18 @@ interface HistoryTurn {
 }
 const MAX_HISTORY_TURNS = 16;
 let history: HistoryTurn[] = [];
-/** Clear the carried conversation (e.g. when the user opens a fresh session). */
+// The route the carried history belongs to. The text path's history is module
+// state that would otherwise outlive a page/session context: if the user walks to
+// an unrelated page (not a Jarvis-driven navigate) and starts a new question, the
+// old thread is stale. We scope history to a page context and reset it when that
+// context changes, so it stays bounded AND doesn't bleed across unrelated views.
+let historyRoute: string | null = null;
+
+/** Clear the carried conversation (e.g. when the user opens a fresh session or
+ *  the page/session context resets). Bounds and scopes the text-path history. */
 export function resetJarvisHistory(): void {
   history = [];
+  historyRoute = null;
 }
 
 export async function runJarvisTextTurn(text: string): Promise<void> {
@@ -49,8 +58,20 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
 
   // Snapshot what is on screen NOW so the model is screen-aware on the text path
   // too: read_view can return real content and the system prompt knows the route.
+  // freshestViewForRoute prefers the view a PRIOR turn's navigate auto-read into
+  // the shared signal once that page mounted (the SSE turn that navigated was
+  // one-way, so the new page surfaces here, on the next turn).
   const { route, query } = currentRoute();
-  const view = { route, query, summary: readView() };
+  const view = { route, query, summary: freshestViewForRoute(route) };
+
+  // Page-context reset: if the user moved to an unrelated page between turns (not
+  // a Jarvis-driven navigate, which keeps the thread coherent), drop the carried
+  // thread so history stays bounded and scoped to the current view. This is the
+  // real caller for resetJarvisHistory — it fires whenever the context resets.
+  const here = route.split('?')[0].replace(/\/+$/, '') || '/';
+  if (historyRoute !== null && historyRoute !== here) resetJarvisHistory();
+  historyRoute = here;
+
   // The history to SEND is everything before this user turn.
   const priorHistory = history.slice(-MAX_HISTORY_TURNS);
   let assistantReply = '';
@@ -117,9 +138,16 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
     ];
     history = [...history, ...turnPair].slice(-MAX_HISTORY_TURNS);
   }
+  // Re-anchor the history scope to where we ENDED this turn. A Jarvis-driven
+  // navigate during this turn (the model calling navigate) lands us on a new
+  // route, but that thread is coherent ("take me to Cost" → "what's the spend?"),
+  // so we keep history and just move the anchor. Only a user manually walking to
+  // an unrelated page between turns trips the start-of-turn reset above.
+  historyRoute = (currentRoute().route.split('?')[0].replace(/\/+$/, '') || '/');
   // If this turn navigated, the new page auto-reads into the shared view on mount;
-  // the NEXT runJarvisTextTurn snapshots currentRoute()/readView() and so naturally
-  // carries the page Jarvis just opened — no extra bookkeeping needed here.
+  // because the SSE turn is one-way, the NEXT runJarvisTextTurn snapshots that via
+  // freshestViewForRoute and so carries the page Jarvis just opened — same-turn is
+  // not possible here, so the navigated view is reflected on the next turn.
 }
 
 function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean }): void {

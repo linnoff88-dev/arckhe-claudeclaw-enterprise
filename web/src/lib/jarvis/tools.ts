@@ -62,8 +62,11 @@ export const jarvisNavChip = signal<JarvisNavEvent | null>(null);
 export const jarvisNavHistory = signal<JarvisNavEvent[]>([]);
 export const jarvisHighlight = signal<string | null>(null);
 // The last on-screen summary read (by read_view or auto-read after a navigate),
-// tagged with the route it was taken on. The text path reads this when building
-// the next turn so the model carries what is currently visible (H2).
+// tagged with the route it was taken on. The text path reads this (via
+// freshestViewForRoute) when building the next turn so the model carries what was
+// most recently captured for the current page — in particular the page a prior
+// turn's navigate auto-read into this signal AFTER that turn's synchronous
+// readView() had already run (H2).
 export const jarvisLastView = signal<{ route: string; summary: string; ts: number } | null>(null);
 export const jarvisManifest = signal<JarvisManifest | null>(null);
 export const jarvisEnabled = signal<boolean>(true);
@@ -177,6 +180,29 @@ export function readView(): string {
 }
 
 /**
+ * The freshest summary the client has for `route`, reconciling two sources:
+ *  - a synchronous readView() of the DOM right now, and
+ *  - jarvisLastView, which a prior turn's navigate auto-read AFTER that turn's own
+ *    synchronous readView() had already run (the new page mounts a tick later).
+ * Prefer jarvisLastView ONLY when it is for this same route AND carries content a
+ * bare readView() doesn't have yet (e.g. the page reports its summary via a hook
+ * that has since mounted). This is what lets the text path carry a navigated view
+ * on the NEXT turn even though the SSE turn that navigated was one-way.
+ */
+export function freshestViewForRoute(route: string): string {
+  const now = readView();
+  const last = jarvisLastView.value;
+  const here = (route || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  if (last) {
+    const there = (last.route || '/').split('?')[0].replace(/\/+$/, '') || '/';
+    // Same page, and the captured summary has content the live read is still
+    // missing → use the captured one (the post-navigate auto-read beat us here).
+    if (there === here && last.summary && !now) return last.summary;
+  }
+  return now;
+}
+
+/**
  * Read the on-screen summary AFTER the just-navigated page has had a chance to
  * mount and register its getJarvisSummary hook. wouter's setLocation re-renders
  * on the next tick and each page sets its hook in a post-render effect, so an
@@ -225,7 +251,8 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
       // Auto-read the new view: once the page mounts, capture its summary into the
       // shared signal so the model can see what it just opened. The voice path's
       // server-side navigate follows up with its own read_view round-trip; the text
-      // path reads jarvisLastView when assembling the next turn (see textClient).
+      // path is one-way for the turn that navigated, so it carries this captured
+      // view on the NEXT turn via freshestViewForRoute (see textClient).
       void readViewAfterNavigate(route).then((summary) => {
         if (summary) jarvisLastView.value = { route, summary, ts: Date.now() };
       });
@@ -236,8 +263,11 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
       return { ok: true };
     }
     case 'read_view': {
-      const summary = readView();
       const { route } = currentRoute();
+      // Prefer the freshest client-tracked view for this route: if a prior
+      // navigate auto-read the (now-mounted) page into jarvisLastView, surface
+      // that rather than a bare DOM read that may still be empty.
+      const summary = freshestViewForRoute(route);
       jarvisLastView.value = { route, summary, ts: Date.now() };
       return { ok: true, result: { route, summary } };
     }
