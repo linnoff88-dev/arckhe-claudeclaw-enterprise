@@ -79,6 +79,7 @@ import {
 } from '../../lib/state/kill-switches-repo.js';
 import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
+import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import {
   appendTurns,
   getSession,
@@ -1203,6 +1204,26 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ manifest });
   });
 
+  // Model catalog for the Chat model picker. Lists every Bedrock model the
+  // platform is configured for (env-driven via listAvailableModels) so an
+  // operator can choose which one answers a given turn. chat:read-gated to
+  // mirror the Chat tab itself; the payload is model labels + context windows,
+  // never secrets. defaultModelId is what a turn falls back to with no override.
+  router.get('/models', async (c) => {
+    if (!(await hasCapability(c, 'chat:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
+    }
+    const defaultModelId = pickDefaultModel(process.env);
+    const models = listAvailableModels(process.env).map((m) => ({
+      label: m.label,
+      id: m.id,
+      contextWindow: m.contextWindow,
+      family: resolveModel(m.id).family,
+      isDefault: m.id === defaultModelId,
+    }));
+    return c.json({ models, defaultModelId });
+  });
+
   // SSE chat — same shape as /test-turn but streams chunks as they
   // arrive from Bedrock. POST keeps the user prompt out of access logs.
   router.post('/test-turn/stream', async (c) => {
@@ -1215,7 +1236,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
     }
     const body = await c.req
-      .json<{ text?: string; agentId?: string; chatId?: string }>()
+      .json<{ text?: string; agentId?: string; chatId?: string; modelOverride?: string }>()
       .catch(() => null);
     const text = body?.text ?? '';
     const agentId = body?.agentId ?? 'main';
@@ -1233,12 +1254,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       }
       const session = await getSession(agentId, chatId);
       const history = session?.turns ?? [];
+      // Per-turn model: an explicit picker choice wins, else the chat's sticky
+      // /model override, else the agent's configured model (resolved in the
+      // loop). The non-stream /test-turn already does this; the stream path used
+      // to drop the override entirely, so a /model switch (or the new Chat model
+      // picker) silently had no effect on the streamed Chat tab.
+      const modelOverride = body?.modelOverride ?? session?.modelOverride;
       try {
         const result = await runAgentTurn({
           agentId,
           chatId,
           userText: text,
           history,
+          modelOverride,
           surface: 'dashboard',
           userId: dashboardIdentity(c),
           onChunk: (cumulative) => {

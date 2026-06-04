@@ -12,6 +12,27 @@ import { InfoTooltip } from '../components/InfoTooltip';
 
 interface Agent { id: string; displayName: string; status: string }
 interface Message { role: 'user' | 'assistant'; text: string; ts: number }
+interface Model { label: string; id: string; contextWindow: number; family: string; isDefault: boolean }
+
+// Friendly names for the env-driven model labels the backend returns.
+const MODEL_NAMES: Record<string, string> = {
+  opus: 'Opus',
+  'opus-1m': 'Opus 1M',
+  sonnet: 'Sonnet',
+  'sonnet-1m': 'Sonnet 1M',
+  haiku: 'Haiku',
+  default: 'Default',
+};
+
+// "Sonnet 1M · 1M ctx" — name plus a compact context-window hint so the picker
+// conveys why you'd reach for one model over another.
+function modelOptionLabel(m: Model): string {
+  const name = MODEL_NAMES[m.label] ?? m.label;
+  const ctx = m.contextWindow >= 1_000_000
+    ? '1M ctx'
+    : `${Math.round(m.contextWindow / 1000)}K ctx`;
+  return `${name} · ${ctx}`;
+}
 
 // Each conversation gets its own chatId. Reusing a single id across agent
 // switches let one agent's accumulated context leak into the next turn, which
@@ -35,6 +56,11 @@ export function Chat() {
   const [, params] = useRoute('/chat/:agentId');
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState(params?.agentId ?? '');
+  const [models, setModels] = useState<Model[]>([]);
+  // '' = let the agent use its own configured model. A non-empty value is a
+  // per-turn modelOverride sent with each send (the agent gains access to
+  // every model the platform is configured for).
+  const [modelId, setModelId] = useState('');
   const [chatId, setChatId] = useState(freshChatId);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -48,6 +74,9 @@ export function Chat() {
       setAgents(d.agents.filter((a) => a.status === 'active'));
       if (!agentId && d.agents.length > 0) setAgentId(d.agents[0].id);
     }).catch(() => {});
+    api.get<{ models: Model[] }>('/models')
+      .then((d) => setModels(d.models ?? []))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -83,7 +112,7 @@ export function Chat() {
       const res = await fetch('/api/test-turn/stream', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, agentId, chatId }),
+        body: JSON.stringify({ text, agentId, chatId, ...(modelId ? { modelOverride: modelId } : {}) }),
       });
       if (!res.ok || !res.body) throw new Error('Stream failed');
 
@@ -152,13 +181,23 @@ export function Chat() {
 
   return (
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
-      <div class="flex items-center gap-4 mb-4">
+      <div class="flex items-center gap-3 mb-4 flex-wrap">
         <h1 class="text-display-sm text-primary font-bold">Chat</h1>
         <Select
           value={agentId}
           onChange={selectAgent}
           options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
         />
+        {models.length > 0 && (
+          <Select
+            value={modelId}
+            onChange={setModelId}
+            options={[
+              { value: '', label: 'Agent default' },
+              ...models.map((m) => ({ value: m.id, label: modelOptionLabel(m) })),
+            ]}
+          />
+        )}
         <div class="ml-auto flex items-center gap-2">
           <span class="hidden sm:inline-flex items-center gap-1 text-caption text-muted font-mono">
             {chatId}
