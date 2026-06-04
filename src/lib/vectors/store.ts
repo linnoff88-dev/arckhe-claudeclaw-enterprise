@@ -19,6 +19,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from '../../observability/logger.js';
 import { cosineSimilarity } from './embedder.js';
 import { captureAwsClient } from '../observability/xray.js';
@@ -30,6 +31,41 @@ let _s3: S3Client | null = null;
 function s3(): S3Client {
   if (!_s3) _s3 = captureAwsClient(new S3Client({ region }));
   return _s3;
+}
+
+// ── Direct-to-S3 upload staging (bypasses the CloudFront WAF 8KB body cap) ──
+// The dashboard PUTs a file straight to S3 via this presigned URL, then asks
+// the backend to ingest from the key — so PDFs/large files never hit the WAF.
+const UPLOAD_PREFIX = 'uploads/';
+
+export async function presignUploadUrl(key: string): Promise<string> {
+  if (!BUCKET) throw new Error('VECTORS_BUCKET env var not set');
+  // No ContentType in the signature so the browser's auto Content-Type header
+  // can't cause a signature mismatch; we only read the bytes back.
+  return getSignedUrl(s3(), new PutObjectCommand({ Bucket: BUCKET, Key: key }), { expiresIn: 300 });
+}
+
+/** Make a sanitized, namespaced staging key for a browser upload. */
+export function uploadKeyFor(filename: string, id: string): string {
+  const safe = (filename || 'upload').replace(/[^A-Za-z0-9._-]/g, '_').slice(-120);
+  return `${UPLOAD_PREFIX}${id}/${safe}`;
+}
+
+/** Guard: only allow ingest-from-S3 of keys under the upload-staging prefix. */
+export function isUploadKey(key: string): boolean {
+  return typeof key === 'string' && key.startsWith(UPLOAD_PREFIX) && !key.includes('..');
+}
+
+export async function getObjectBuffer(key: string): Promise<Buffer> {
+  if (!BUCKET) throw new Error('VECTORS_BUCKET env var not set');
+  const out = await s3().send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+  const bytes = await (out.Body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
+  return Buffer.from(bytes);
+}
+
+export async function deleteObject(key: string): Promise<void> {
+  if (!BUCKET) return;
+  try { await s3().send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key })); } catch { /* best effort */ }
 }
 
 export interface VectorRow {

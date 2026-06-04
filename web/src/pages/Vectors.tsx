@@ -21,19 +21,6 @@ function formatForFile(name: string): 'pdf' | 'docx' | 'markdown' | 'text' {
   return 'text';
 }
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
-}
-
 // ── The transparent ingest pipeline ─────────────────────────────────
 type Stage = 'read' | 'upload' | 'extract' | 'chunk' | 'embed' | 'index' | 'done' | 'error';
 interface Job {
@@ -48,7 +35,7 @@ interface Job {
 
 // Visible steps in the stepper (upload folds into "Read").
 const STEPS: { label: string; icon: string }[] = [
-  { label: 'Read', icon: '📄' },
+  { label: 'Upload', icon: '📤' },
   { label: 'Extract', icon: '🔍' },
   { label: 'Chunk', icon: '✂️' },
   { label: 'Embed', icon: '🧠' },
@@ -192,21 +179,22 @@ export function Vectors() {
 
   async function uploadOne(file: File) {
     const id = `${file.name}-${Date.now()}-${Math.round(performance.now())}`;
-    setJobs((prev) => [...prev, { id, name: file.name, stage: 'read' }]);
+    setJobs((prev) => [...prev, { id, name: file.name, stage: 'upload' }]);
     try {
       const format = formatForFile(file.name);
-      const payload =
-        format === 'pdf' || format === 'docx'
-          ? { contentBase64: await fileToBase64(file) }
-          : { content: await file.text() };
-      patchJob(id, { stage: 'upload' });
+      // 1) Get a presigned URL and PUT the file straight to S3, bypassing the
+      //    CloudFront WAF's 8KB request-body cap (which blocks PDFs as base64).
+      const { url, key } = await api.post<{ url: string; key: string }>('/vectors/upload-url', { filename: file.name });
+      const put = await fetch(url, { method: 'PUT', body: file });
+      if (!put.ok) throw new Error(`S3 upload failed (${put.status})`);
 
+      // 2) Ask the backend to ingest from the uploaded key; stream the pipeline.
       const res = await fetch('/api/ingest/stream', {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, docTitle: file.name, source: 'dashboard-upload', scope, format }),
+        body: JSON.stringify({ s3Key: key, docTitle: file.name, source: 'dashboard-upload', scope, format }),
       });
-      if (!res.ok || !res.body) throw new Error(`Upload failed (${res.status})`);
+      if (!res.ok || !res.body) throw new Error(`Ingest failed (${res.status})`);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();

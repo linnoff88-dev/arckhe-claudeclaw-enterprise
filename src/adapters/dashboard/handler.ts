@@ -86,7 +86,15 @@ import {
 } from '../../lib/state/sessions-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
 import { ingestDocument, removeDocument } from '../../lib/vectors/ingest.js';
-import { listDocuments, search as vectorSearch } from '../../lib/vectors/store.js';
+import {
+  listDocuments,
+  search as vectorSearch,
+  presignUploadUrl,
+  uploadKeyFor,
+  isUploadKey,
+  getObjectBuffer,
+  deleteObject,
+} from '../../lib/vectors/store.js';
 import { embedOne } from '../../lib/vectors/embedder.js';
 import {
   listScheduledTasksForAgent,
@@ -1631,14 +1639,33 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
   });
 
-  // Streaming ingest: same body as /ingest, but emits the pipeline stages over
-  // SSE (extract -> chunk -> embed{done,total} -> index -> done) so the UI can
-  // show the processing transparently. Mirrors the war-room SSE pattern.
+  // Presigned upload URL: the dashboard PUTs a file straight to S3 with this,
+  // bypassing the CloudFront WAF's 8KB request-body cap (which blocks PDFs sent
+  // as base64 JSON). It then calls /ingest/stream with the returned key.
+  router.post('/vectors/upload-url', async (c) => {
+    if (!(await hasCapability(c, 'vectors:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'vectors:read' }, 403);
+    }
+    const body = await c.req.json<{ filename?: string }>().catch(() => null);
+    const key = uploadKeyFor(body?.filename ?? 'upload', randomUUID());
+    try {
+      const url = await presignUploadUrl(key);
+      return c.json({ url, key });
+    } catch (err) {
+      return c.json({ error: 'presign_failed', detail: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  // Streaming ingest: emits the pipeline stages over SSE (extract ->
+  // chunk -> embed{done,total} -> index -> done) so the UI can show processing
+  // transparently. Accepts inline content/contentBase64 (small files) OR an
+  // s3Key from a presigned upload (large files / PDFs). Mirrors the war-room SSE.
   router.post('/ingest/stream', async (c) => {
     const body = await c.req
       .json<{
         content?: string;
         contentBase64?: string;
+        s3Key?: string;
         docId?: string;
         docTitle?: string;
         source?: string;
@@ -1647,8 +1674,8 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         tags?: string[];
       }>()
       .catch(() => null);
-    if (!body || (!body.content && !body.contentBase64)) {
-      return c.json({ error: 'missing_content_or_contentBase64' }, 400);
+    if (!body || (!body.content && !body.contentBase64 && !body.s3Key)) {
+      return c.json({ error: 'missing_content_contentBase64_or_s3Key' }, 400);
     }
     const enc = new TextEncoder();
     const stream = new ReadableStream({
@@ -1657,10 +1684,23 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* closed */ }
         };
         try {
+          let content = body.content;
+          let contentBase64 = body.contentBase64;
+          // Pull the bytes from the staging upload when an s3Key is given.
+          if (body.s3Key) {
+            if (!isUploadKey(body.s3Key)) {
+              send({ stage: 'error', detail: 'invalid upload key' });
+              return;
+            }
+            const buf = await getObjectBuffer(body.s3Key);
+            const fmt = body.format ?? 'text';
+            if (fmt === 'pdf' || fmt === 'docx') contentBase64 = buf.toString('base64');
+            else content = buf.toString('utf8');
+          }
           const result = await ingestDocument(
             {
-              ...(body.content ? { content: body.content } : {}),
-              ...(body.contentBase64 ? { contentBase64: body.contentBase64 } : {}),
+              ...(content ? { content } : {}),
+              ...(contentBase64 ? { contentBase64 } : {}),
               ...(body.docId ? { docId: body.docId } : {}),
               ...(body.docTitle ? { docTitle: body.docTitle } : {}),
               ...(body.source ? { source: body.source } : {}),
@@ -1671,6 +1711,8 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             (ev) => send(ev),
           );
           send({ stage: 'done', docId: result.docId, chunks: result.chunks });
+          // Clean up the staging object once it's safely indexed.
+          if (body.s3Key) void deleteObject(body.s3Key);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           logger.warn({ errMessage: msg }, 'ingest stream failed');
