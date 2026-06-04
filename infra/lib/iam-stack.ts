@@ -156,6 +156,15 @@ export class IamStack extends Stack implements IamOutputs {
           `arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-*`,
           `arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-*`,
           `arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-*`,
+          // Model Playground (us-east-1, on-demand): OpenAI gpt-oss + DeepSeek.
+          // Scoped to the two providers explicitly enabled for cross-model
+          // comparison. Other providers in the catalog stay AccessDenied by
+          // design (broaden here to enable more). Applied live as the attached
+          // customer-managed policy CCE-Playground-NonAnthropicInvoke (the
+          // role's inline budget was full); this cdk entry keeps source in sync
+          // so a future deploy reflects the same grant.
+          `arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-*`,
+          `arn:aws:bedrock:us-east-1::foundation-model/deepseek.*`,
           // Inference profile + guardrail in our account
           `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/*`,
           `arn:aws:bedrock:${this.region}:${this.account}:guardrail/*`,
