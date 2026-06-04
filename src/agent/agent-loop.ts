@@ -21,6 +21,7 @@ import {
 import {
   bedrockClient,
   converseStreamTurn,
+  modelRejectsTemperature,
   type ConverseStreamCallbacks,
 } from '../lib/bedrock/client.js';
 import { pickDefaultModel, turnCost } from '../lib/bedrock/models.js';
@@ -494,7 +495,12 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         modelId,
         system: cachedSystem,
         messages,
-        inferenceConfig: { maxTokens: 1024, temperature: 0.7 },
+        // Drop temperature for models that deprecated it (the initial
+        // converseStreamTurn already learned this and recorded the model), so
+        // the tool-dispatch turns don't re-trip the ValidationException.
+        inferenceConfig: modelRejectsTemperature(modelId)
+          ? { maxTokens: 1024 }
+          : { maxTokens: 1024, temperature: 0.7 },
         ...cachedTools,
         ...(effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
           ? {

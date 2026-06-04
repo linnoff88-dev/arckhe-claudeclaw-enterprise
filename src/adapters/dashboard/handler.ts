@@ -1285,6 +1285,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         systemPrompt: (body?.system ?? '').trim() || 'You are a helpful AI assistant. Answer clearly and concisely.',
         userText: prompt,
         disableCache: true, // cross-provider: no Anthropic cachePoint blocks
+        omitTemperature: true, // some models (opus-4.7) reject it; compare on each model's default
         maxTokens: 1024,
       });
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);

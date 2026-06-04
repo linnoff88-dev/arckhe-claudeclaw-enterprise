@@ -61,6 +61,13 @@ export interface ConverseTurnInput {
    * Caching is pointless for one-shot Playground turns anyway.
    */
   disableCache?: boolean;
+  /**
+   * Skip the `temperature` inference param. Some newer models (e.g. Claude
+   * Opus 4.7) deprecated it and reject the request when it's present. The
+   * Playground sets this so every model answers on its own default. The agent
+   * path doesn't set it — instead it self-heals (see modelRejectsTemperature).
+   */
+  omitTemperature?: boolean;
 }
 
 export interface ConverseTurnOutput {
@@ -80,6 +87,25 @@ export interface ConverseTurnOutput {
 export interface ConverseStreamCallbacks {
   /** Called with cumulative text after each chunk. */
   onChunk?: (cumulativeText: string) => void;
+}
+
+// ── Temperature self-heal ──────────────────────────────────────────
+// Some models (e.g. us.anthropic.claude-opus-4-7) deprecated the `temperature`
+// inference param and reject any request that sets it
+// (ValidationException: "`temperature` is deprecated for this model"). We can't
+// know which models do this up front, so the converse calls below learn it at
+// runtime: on that specific error they record the model here, drop temperature,
+// and retry. buildParams and the agent loop's own dispatch both consult this so
+// the model never gets temperature again this process. Models that DO accept
+// temperature keep the deliberate 0.7 (agent determinism).
+const temperatureRejectingModels = new Set<string>();
+export function modelRejectsTemperature(modelId: string): boolean {
+  return temperatureRejectingModels.has(modelId);
+}
+function isTemperatureRejection(err: unknown): boolean {
+  const name = (err as { name?: string }).name ?? '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return name === 'ValidationException' && /temperature/i.test(msg);
 }
 
 // Prompt caching is enabled by default. Set CCE_PROMPT_CACHE=0 to disable.
@@ -163,13 +189,17 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
         }
       : {};
 
+  // Include temperature unless the caller opted out or this model has rejected
+  // it before. Omitting it lets the model use its own default (the only safe
+  // choice for models that deprecated the param).
+  const includeTemperature = !input.omitTemperature && !temperatureRejectingModels.has(input.modelId);
   const params: ConverseCommandInput = {
     modelId: input.modelId,
     system,
     messages,
     inferenceConfig: {
       maxTokens: input.maxTokens ?? 1024,
-      temperature: input.temperature ?? 0.7,
+      ...(includeTemperature ? { temperature: input.temperature ?? 0.7 } : {}),
     },
     ...toolConfigParam,
   };
@@ -225,15 +255,31 @@ async function withRetry<T>(
 }
 
 export async function converseTurn(input: ConverseTurnInput): Promise<ConverseTurnOutput> {
-  const params = buildParams(input);
   const maxRetries = input.maxRetries ?? 3;
   const t0 = Date.now();
 
-  const out = await withRetry<ConverseCommandOutput>(
-    input.modelId,
-    maxRetries,
-    () => bedrockClient().send(new ConverseCommand(params)),
-  );
+  let out: ConverseCommandOutput;
+  try {
+    out = await withRetry<ConverseCommandOutput>(
+      input.modelId,
+      maxRetries,
+      () => bedrockClient().send(new ConverseCommand(buildParams(input))),
+    );
+  } catch (err) {
+    // First time a model rejects `temperature`, remember it and retry without —
+    // buildParams now omits it for this model for the rest of the process.
+    if (isTemperatureRejection(err) && !temperatureRejectingModels.has(input.modelId)) {
+      temperatureRejectingModels.add(input.modelId);
+      logger.warn({ modelId: input.modelId }, 'model rejected temperature; retrying without it');
+      out = await withRetry<ConverseCommandOutput>(
+        input.modelId,
+        maxRetries,
+        () => bedrockClient().send(new ConverseCommand(buildParams(input))),
+      );
+    } else {
+      throw err;
+    }
+  }
   const blocks = out.output?.message?.content ?? [];
   const text = blocks
     .map((b) => ('text' in b ? b.text ?? '' : ''))
@@ -266,13 +312,25 @@ export async function converseStreamTurn(
   input: ConverseTurnInput,
   callbacks: ConverseStreamCallbacks = {},
 ): Promise<ConverseTurnOutput> {
-  const params = buildParams(input);
   const maxRetries = input.maxRetries ?? 3;
   const t0 = Date.now();
 
-  const stream = await withRetry(input.modelId, maxRetries, () =>
-    bedrockClient().send(new ConverseStreamCommand(params)),
-  );
+  let stream;
+  try {
+    stream = await withRetry(input.modelId, maxRetries, () =>
+      bedrockClient().send(new ConverseStreamCommand(buildParams(input))),
+    );
+  } catch (err) {
+    if (isTemperatureRejection(err) && !temperatureRejectingModels.has(input.modelId)) {
+      temperatureRejectingModels.add(input.modelId);
+      logger.warn({ modelId: input.modelId }, 'model rejected temperature; retrying without it');
+      stream = await withRetry(input.modelId, maxRetries, () =>
+        bedrockClient().send(new ConverseStreamCommand(buildParams(input))),
+      );
+    } else {
+      throw err;
+    }
+  }
 
   let text = '';
   let inputTokens = 0;
