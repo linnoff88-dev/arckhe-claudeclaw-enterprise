@@ -86,7 +86,8 @@ import {
 } from '../../lib/state/sessions-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
 import { ingestDocument, removeDocument } from '../../lib/vectors/ingest.js';
-import { listDocuments } from '../../lib/vectors/store.js';
+import { listDocuments, search as vectorSearch } from '../../lib/vectors/store.js';
+import { embedOne } from '../../lib/vectors/embedder.js';
 import {
   listScheduledTasksForAgent,
   cancelScheduledTask,
@@ -1627,6 +1628,92 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn({ errMessage: msg }, 'ingest failed');
       return c.json({ error: 'ingest_failed', detail: msg }, 400);
+    }
+  });
+
+  // Streaming ingest: same body as /ingest, but emits the pipeline stages over
+  // SSE (extract -> chunk -> embed{done,total} -> index -> done) so the UI can
+  // show the processing transparently. Mirrors the war-room SSE pattern.
+  router.post('/ingest/stream', async (c) => {
+    const body = await c.req
+      .json<{
+        content?: string;
+        contentBase64?: string;
+        docId?: string;
+        docTitle?: string;
+        source?: string;
+        scope?: string;
+        format?: 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
+        tags?: string[];
+      }>()
+      .catch(() => null);
+    if (!body || (!body.content && !body.contentBase64)) {
+      return c.json({ error: 'missing_content_or_contentBase64' }, 400);
+    }
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (obj: unknown) => {
+          try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* closed */ }
+        };
+        try {
+          const result = await ingestDocument(
+            {
+              ...(body.content ? { content: body.content } : {}),
+              ...(body.contentBase64 ? { contentBase64: body.contentBase64 } : {}),
+              ...(body.docId ? { docId: body.docId } : {}),
+              ...(body.docTitle ? { docTitle: body.docTitle } : {}),
+              ...(body.source ? { source: body.source } : {}),
+              ...(body.scope ? { scope: body.scope } : {}),
+              ...(body.format ? { format: body.format } : {}),
+              ...(body.tags ? { tags: body.tags } : {}),
+            },
+            (ev) => send(ev),
+          );
+          send({ stage: 'done', docId: result.docId, chunks: result.chunks });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.warn({ errMessage: msg }, 'ingest stream failed');
+          send({ stage: 'error', detail: msg });
+        } finally {
+          try { controller.close(); } catch { /* already closed */ }
+        }
+      },
+    });
+    return new Response(stream, {
+      headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
+    });
+  });
+
+  // Retrieval test: embed the query and run the same cosine search the agents
+  // use, so an operator can confirm an uploaded doc is actually findable.
+  router.post('/vectors/search', async (c) => {
+    if (!(await hasCapability(c, 'vectors:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'vectors:read' }, 403);
+    }
+    const body = await c.req.json<{ query?: string; scope?: string; topK?: number }>().catch(() => null);
+    const query = body?.query?.trim();
+    if (!query) return c.json({ error: 'missing_query' }, 400);
+    const scope = body?.scope ?? 'default';
+    try {
+      const queryEmbedding = await embedOne(query);
+      const hits = await vectorSearch({ scope, queryEmbedding, topK: Math.min(body?.topK ?? 5, 20) });
+      return c.json({
+        scope,
+        query,
+        hits: hits.map((h) => ({
+          score: h.score,
+          text: h.row.text,
+          docId: h.row.metadata.docId,
+          docTitle: h.row.metadata.docTitle ?? null,
+          source: h.row.metadata.source ?? null,
+          chunkIndex: h.row.metadata.chunkIndex,
+        })),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'vector search failed');
+      return c.json({ error: 'search_failed', detail: msg }, 400);
     }
   });
 

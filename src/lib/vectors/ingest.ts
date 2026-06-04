@@ -52,10 +52,27 @@ export interface IngestResult {
   uploadedAt: string;
 }
 
-export async function ingestDocument(req: IngestRequest): Promise<IngestResult> {
+/**
+ * Pipeline progress event, surfaced over SSE so the UI can show the ingest
+ * stages transparently: extract -> chunk -> embed (with done/total) -> index.
+ * The terminal `done`/`error` events are emitted by the HTTP layer from the
+ * result, not here.
+ */
+export interface IngestProgress {
+  stage: 'extract' | 'chunk' | 'embed' | 'index';
+  chunks?: number;
+  done?: number;
+  total?: number;
+}
+
+export async function ingestDocument(
+  req: IngestRequest,
+  onProgress?: (ev: IngestProgress) => void,
+): Promise<IngestResult> {
   const docId = (req.docId ?? randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
   const scope = (req.scope ?? 'default').replace(/[^A-Za-z0-9_-]/g, '_');
   const format = req.format ?? detectFormat(req.source);
+  onProgress?.({ stage: 'extract' });
   let text: string;
   if (format === 'pdf') {
     if (!req.contentBase64) {
@@ -77,6 +94,7 @@ export async function ingestDocument(req: IngestRequest): Promise<IngestResult> 
     text = req.content ?? '';
   }
   const chunks = chunkText(text);
+  onProgress?.({ stage: 'chunk', chunks: chunks.length });
   if (chunks.length === 0) {
     return {
       docId,
@@ -85,7 +103,11 @@ export async function ingestDocument(req: IngestRequest): Promise<IngestResult> 
       uploadedAt: new Date().toISOString(),
     };
   }
-  const embeddings = await embedMany(chunks.map((c) => c.text));
+  const embeddings = await embedMany(
+    chunks.map((c) => c.text),
+    (done, total) => onProgress?.({ stage: 'embed', done, total }),
+  );
+  onProgress?.({ stage: 'index', chunks: chunks.length });
   const uploadedAt = new Date().toISOString();
   const rows: VectorRow[] = chunks.map((c, i) => {
     const metadata: VectorMetadata = {

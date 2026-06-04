@@ -51,12 +51,18 @@ export async function embedOne(text: string): Promise<number[]> {
   return body.embedding;
 }
 
-export async function embedMany(texts: string[]): Promise<number[][]> {
+export async function embedMany(
+  texts: string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<number[][]> {
   if (texts.length === 0) return [];
   // Titan doesn't expose a true batch endpoint; we parallelize calls
   // up to CONCURRENCY to avoid throttling. Chunks of MAX_BATCH let us
-  // surface progress and bound memory.
+  // surface progress and bound memory. onProgress fires after each chunk
+  // resolves (JS is single-threaded so the counter is race-free), which is
+  // what drives the live "Embedding i/N" pipeline UI.
   const results: number[][] = new Array(texts.length);
+  let done = 0;
   for (let offset = 0; offset < texts.length; offset += MAX_BATCH) {
     const slice = texts.slice(offset, offset + MAX_BATCH);
     let index = 0;
@@ -76,6 +82,8 @@ export async function embedMany(texts: string[]): Promise<number[][]> {
           );
           results[offset + i] = new Array(EMBED_DIM).fill(0);
         }
+        done++;
+        onProgress?.(done, texts.length);
       }
     }
     await Promise.all(
