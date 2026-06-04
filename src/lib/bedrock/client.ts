@@ -54,6 +54,13 @@ export interface ConverseTurnInput {
   maxRetries?: number;
   /** Optional tool config. When set, Bedrock may emit toolUse blocks. */
   tools?: BedrockTool[];
+  /**
+   * Skip the Anthropic-only `cachePoint` blocks. Non-Anthropic models
+   * (gpt-oss, deepseek, qwen, …) reject cachePoint with a ValidationException,
+   * so the Model Playground sets this to keep the Converse call cross-provider.
+   * Caching is pointless for one-shot Playground turns anyway.
+   */
+  disableCache?: boolean;
 }
 
 export interface ConverseTurnOutput {
@@ -128,12 +135,17 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
     { role: 'user', content: userContent },
   ];
 
+  // Caching is on by default, but a caller can force it off per-turn
+  // (input.disableCache) — non-Anthropic Converse models reject cachePoint
+  // blocks outright, so the cross-provider Playground path opts out.
+  const cacheOn = CACHE_ENABLED && !input.disableCache;
+
   // System content: text first, cachePoint last so Bedrock caches the
   // whole system prompt. The cache point is a no-op block — it just
   // marks the boundary. The runtime SDK accepts it via the same
   // SystemContentBlock union.
   const system: SystemContentBlock[] = input.systemPrompt
-    ? CACHE_ENABLED
+    ? cacheOn
       ? [{ text: input.systemPrompt }, { cachePoint: { type: 'default' } }]
       : [{ text: input.systemPrompt }]
     : [];
@@ -144,7 +156,7 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
     input.tools && input.tools.length > 0
       ? {
           toolConfig: {
-            tools: CACHE_ENABLED
+            tools: cacheOn
               ? [...input.tools, { cachePoint: { type: 'default' as const } }]
               : input.tools,
           },

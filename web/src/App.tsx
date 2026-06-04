@@ -19,6 +19,7 @@ import { Overview } from './pages/Overview';
 import { Agents } from './pages/Agents';
 import { AgentDetail } from './pages/AgentDetail';
 import { Chat } from './pages/Chat';
+import { Playground } from './pages/Playground';
 import { Sessions } from './pages/Sessions';
 import { Usage } from './pages/Usage';
 import { Cost } from './pages/Cost';
@@ -134,6 +135,7 @@ function AppShell() {
             <Route path="/agents/:id" component={AgentDetail} />
             <Route path="/chat"><RequireCapability need="chat:read" label="Chat"><Chat /></RequireCapability></Route>
             <Route path="/chat/:agentId" component={Chat} />
+            <Route path="/playground"><RequireCapability need="chat:read" label="Playground"><Playground /></RequireCapability></Route>
             <Route path="/sessions"><RequireCapability need="sessions:read" label="Sessions"><Sessions /></RequireCapability></Route>
             <Route path="/usage"><RequireCapability need="usage:read" label="Usage"><Usage /></RequireCapability></Route>
             {/* Cost dashboard ROUTE → cost:write (operator-tier). This PRESERVES

@@ -107,6 +107,8 @@ export const ROUTE_TABLE: readonly RouteMeta[] = [
   { route: '/', label: 'Overview', section: 'Core', minRole: 'viewer' },
   { route: '/agents', label: 'Agents', section: 'Core', minRole: 'viewer' },
   { route: '/chat', label: 'Chat', section: 'Core', minRole: 'viewer' },
+  // Model Playground gates on chat:read in App.tsx (viewer tier), same as Chat.
+  { route: '/playground', label: 'Playground', section: 'Core', minRole: 'viewer' },
   { route: '/jarvis', label: 'Jarvis', section: 'Core', minRole: 'viewer' },
   { route: '/sessions', label: 'Sessions', section: 'Operations', minRole: 'viewer' },
   { route: '/usage', label: 'Usage', section: 'Operations', minRole: 'viewer' },

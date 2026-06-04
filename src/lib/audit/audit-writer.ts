@@ -30,6 +30,7 @@ function s3(): S3Client {
 export interface AuditEvent {
   action:
     | 'agent_turn'
+    | 'playground_run'
     | 'tool_invoke'
     | 'memory_add'
     | 'memory_forget'

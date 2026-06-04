@@ -80,6 +80,8 @@ import {
 import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
+import { converseTurn } from '../../lib/bedrock/client.js';
+import { listPlaygroundModels, playgroundCost } from '../../lib/bedrock/playground-catalog.js';
 import {
   appendTurns,
   getSession,
@@ -1222,6 +1224,98 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       isDefault: m.id === defaultModelId,
     }));
     return c.json({ models, defaultModelId });
+  });
+
+  // ── Model Playground ───────────────────────────────────────────────
+  // Raw "one prompt, many models, side by side" comparison surface. Unlike
+  // the Chat tab (which runs the full Claude-tuned agent loop), the Playground
+  // does a bare cross-provider Converse call — no tools, no memory, no
+  // Anthropic-only prompt caching — so you can compare how *the model itself*
+  // answers, including the non-Anthropic families AWS serves on Bedrock.
+
+  // Catalog the picker shows. chat:read-gated like the Chat tab.
+  router.get('/playground/models', async (c) => {
+    if (!(await hasCapability(c, 'chat:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
+    }
+    return c.json({ models: listPlaygroundModels(process.env) });
+  });
+
+  // Run ONE model against a prompt. The SPA fires this once per selected model
+  // in parallel so each column resolves (or fails) independently — a model the
+  // account can't access just reports its own error without sinking the batch.
+  router.post('/playground/run', async (c) => {
+    if (!(await hasCapability(c, 'chat:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
+    }
+    const body = await c.req
+      .json<{ prompt?: string; modelId?: string; system?: string }>()
+      .catch(() => null);
+    const prompt = (body?.prompt ?? '').trim();
+    const modelId = body?.modelId ?? '';
+    if (!prompt) {
+      return c.json({ error: 'missing_prompt' }, 400);
+    }
+    // Allowlist: only models we publish in the catalog are invocable here, so
+    // this endpoint can never be coerced into calling an arbitrary modelId.
+    const model = listPlaygroundModels(process.env).find((m) => m.id === modelId);
+    if (!model) {
+      return c.json({ error: 'unknown_model' }, 400);
+    }
+
+    // Same safety gates the agent loop honors before spending Bedrock money.
+    const killed = await isKillSwitchActive('bedrock_global');
+    if (killed.active) {
+      return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
+    }
+    const costCap = await isKillSwitchActive('cost_cap_per_day');
+    if (costCap.active) {
+      const capUsd = await getEffectiveCostCap();
+      const spendUsd = await getDailyCostUsd();
+      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+        return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
+      }
+    }
+
+    try {
+      const out = await converseTurn({
+        modelId,
+        // Neutral, short system prompt so the comparison is about the model,
+        // not a Claude-specific persona. Caller may override.
+        systemPrompt: (body?.system ?? '').trim() || 'You are a helpful AI assistant. Answer clearly and concisely.',
+        userText: prompt,
+        disableCache: true, // cross-provider: no Anthropic cachePoint blocks
+        maxTokens: 1024,
+      });
+      const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      void writeAudit({
+        action: 'playground_run',
+        surface: 'dashboard',
+        userId: dashboardIdentity(c),
+        detail: { modelId, provider: model.provider, inputTokens: out.inputTokens, outputTokens: out.outputTokens },
+        result: 'ok',
+      });
+      return c.json({
+        ok: true,
+        modelId,
+        provider: model.provider,
+        name: model.name,
+        text: out.text,
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        costUsd, // number | null (null = no verified price for this model)
+        latencyMs: out.latencyMs,
+        stopReason: out.stopReason,
+      });
+    } catch (err) {
+      // Model-level failure (AccessDenied, ValidationException, throttle, …).
+      // 200 with ok:false so the SPA renders it in that model's column rather
+      // than treating it as a transport error for the whole comparison.
+      const msg = err instanceof Error ? err.message : String(err);
+      const errName = (err as { name?: string }).name ?? 'Error';
+      logger.warn({ modelId, errName, errMessage: truncateForLog(msg, 200) }, 'playground run failed');
+      return c.json({ ok: false, modelId, provider: model.provider, name: model.name, error: errName, detail: msg });
+    }
   });
 
   // SSE chat — same shape as /test-turn but streams chunks as they
