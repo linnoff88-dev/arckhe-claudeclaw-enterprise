@@ -56,6 +56,8 @@ export function setToken(token: string, remember = false): void {
 export function clearToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  // Never let one session's cached reads bleed into the next.
+  clearApiCache();
   // Drop the cached role/label so a new session never hydrates a stale (or
   // higher-privilege) nav before /whoami resolves for the new token.
   localStorage.removeItem('cce_role');
@@ -72,33 +74,81 @@ export function isRemembered(): boolean {
   return localStorage.getItem(TOKEN_KEY) !== null;
 }
 
+// ── Read-through cache (stale-while-revalidate) for GET requests ──────
+// Every tab refetches its data on mount, so without this each revisit flashes
+// a skeleton even for a page you just left. We serve the last response
+// instantly while it's fresh (< TTL) and silently revalidate in the
+// background, and we drop the whole cache on ANY mutation so a write is never
+// followed by a stale read. Tunable, deliberately short.
+const CACHE_TTL_MS = 15_000;
+interface CacheEntry {
+  data: unknown;
+  ts: number;
+}
+const getCache = new Map<string, CacheEntry>();
+const inflight = new Map<string, Promise<unknown>>();
+
+/** Drop all cached GETs. Called after every mutation, and exposed for logout. */
+export function clearApiCache(): void {
+  getCache.clear();
+  inflight.clear();
+}
+
 async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSignal): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = {
-    ...(opts.headers as Record<string, string> | undefined),
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
+  const method = (opts.method ?? 'GET').toUpperCase();
+
+  const doFetch = async (sig?: AbortSignal): Promise<T> => {
+    const token = getToken();
+    const headers: Record<string, string> = {
+      ...(opts.headers as Record<string, string> | undefined),
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+    // Tag every request with the logged-in human so the backend audit log can
+    // attribute actions to a person, not just the shared bearer token. Omitted
+    // when unknown (pre-login) so we never send an empty/misleading value.
+    const who = getDashboardUser();
+    if (who) headers['X-Dashboard-User'] = who;
+    const res = await fetch(`/api${path}`, { ...opts, signal: sig, headers });
+    if (res.status === 401) {
+      clearToken();
+      window.location.reload();
+      throw new Error('unauthorized');
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(body.error ?? `HTTP ${res.status}`);
+    }
+    return res.json() as Promise<T>;
   };
-  // Tag every request with the logged-in human so the backend audit log can
-  // attribute actions to a person, not just the shared bearer token. Omitted
-  // when unknown (pre-login) so we never send an empty/misleading value.
-  const who = getDashboardUser();
-  if (who) headers['X-Dashboard-User'] = who;
-  const res = await fetch(`/api${path}`, {
-    ...opts,
-    signal,
-    headers,
-  });
-  if (res.status === 401) {
-    clearToken();
-    window.location.reload();
-    throw new Error('unauthorized');
+
+  // Mutations bypass the cache and invalidate every cached read on success, so
+  // the post-write GET (e.g. a kill-switch toggle's reload) is always fresh.
+  if (method !== 'GET') {
+    const out = await doFetch(signal);
+    clearApiCache();
+    return out;
   }
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(body.error ?? `HTTP ${res.status}`);
+
+  const key = path;
+  const hit = getCache.get(key);
+  if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
+    // Fresh-enough: return instantly and refresh in the background (deduped, no
+    // caller signal so an unmount can't abort the cache warm-up).
+    if (!inflight.has(key)) {
+      const p = doFetch()
+        .then((d) => { getCache.set(key, { data: d, ts: Date.now() }); })
+        .catch(() => {})
+        .finally(() => inflight.delete(key));
+      inflight.set(key, p);
+    }
+    return hit.data as T;
   }
-  return res.json() as Promise<T>;
+
+  // Miss or stale: fetch with the caller's signal and cache the result.
+  const data = await doFetch(signal);
+  getCache.set(key, { data, ts: Date.now() });
+  return data;
 }
 
 // Effective daily cost cap plus where the value comes from (runtime override

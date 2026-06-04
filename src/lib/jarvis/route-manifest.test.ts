@@ -20,9 +20,12 @@ describe('resolveRoute (fuzzy navigate target)', () => {
     expect(resolveRoute('admin', 'memory')).toBe('/memories');
     expect(resolveRoute('admin', 'overview')).toBe('/');
     expect(resolveRoute('admin', 'audit log')).toBe('/audit');
+    // The Vectors route is labelled "Knowledge" in the UI; both names resolve.
+    expect(resolveRoute('admin', 'knowledge')).toBe('/vectors');
+    expect(resolveRoute('admin', 'vectors')).toBe('/vectors');
   });
   it('returns null for a gross mishearing rather than guessing wrong', () => {
-    expect(resolveRoute('admin', 'knowledge')).toBeNull();
+    expect(resolveRoute('admin', 'thermostat')).toBeNull();
     expect(resolveRoute('admin', '')).toBeNull();
   });
   it('does not resolve an above-role route for a viewer', () => {

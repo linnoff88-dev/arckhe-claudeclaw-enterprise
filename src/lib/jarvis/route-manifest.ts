@@ -112,7 +112,7 @@ export const ROUTE_TABLE: readonly RouteMeta[] = [
   { route: '/usage', label: 'Usage', section: 'Operations', minRole: 'viewer' },
   { route: '/cost', label: 'Cost', section: 'Operations', minRole: 'operator' },
   { route: '/audit', label: 'Audit Log', section: 'Operations', minRole: 'viewer' },
-  { route: '/vectors', label: 'Vectors', section: 'Advanced', minRole: 'viewer' },
+  { route: '/vectors', label: 'Knowledge', section: 'Advanced', minRole: 'viewer' },
   { route: '/missions', label: 'Missions', section: 'Advanced', minRole: 'viewer' },
   { route: '/memories', label: 'Memories', section: 'Advanced', minRole: 'viewer' },
   { route: '/hive', label: 'Hive Mind', section: 'Advanced', minRole: 'viewer' },

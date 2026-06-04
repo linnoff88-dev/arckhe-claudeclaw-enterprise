@@ -202,12 +202,18 @@
   }
 
   .page-enter {
-    animation: pageIn var(--duration-normal) var(--ease-out);
+    /* Fast opacity-only fade so tab switches feel instant. The old 200ms
+       fade+slide read as a "load". Respect reduced-motion by skipping it. */
+    animation: pageIn 110ms var(--ease-out);
   }
 
   @keyframes pageIn {
-    from { opacity: 0; transform: translateY(8px); }
-    to { opacity: 1; transform: translateY(0); }
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .page-enter { animation: none; }
   }
 
   @keyframes shake {
