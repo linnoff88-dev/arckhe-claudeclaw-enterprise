@@ -23,7 +23,7 @@ import {
   type Tool as BedrockTool,
 } from '@aws-sdk/client-bedrock-runtime';
 import { logger } from '../../observability/logger.js';
-import { turnCost, resolveModel } from './models.js';
+import { turnCost, resolveModel, resolveModelInvocation } from './models.js';
 import { captureAwsClient } from '../observability/xray.js';
 import { maybeThrowSyntheticBedrock } from '../safety/fault-injector.js';
 
@@ -193,8 +193,11 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
   // it before. Omitting it lets the model use its own default (the only safe
   // choice for models that deprecated the param).
   const includeTemperature = !input.omitTemperature && !temperatureRejectingModels.has(input.modelId);
+  // Resolve a synthetic "-1m" id to the real base model + the context-1m beta.
+  // Non-1M ids pass through unchanged.
+  const invocation = resolveModelInvocation(input.modelId);
   const params: ConverseCommandInput = {
-    modelId: input.modelId,
+    modelId: invocation.modelId,
     system,
     messages,
     inferenceConfig: {
@@ -202,6 +205,9 @@ function buildParams(input: ConverseTurnInput): ConverseCommandInput {
       ...(includeTemperature ? { temperature: input.temperature ?? 0.7 } : {}),
     },
     ...toolConfigParam,
+    ...(invocation.anthropicBeta
+      ? { additionalModelRequestFields: { anthropic_beta: invocation.anthropicBeta } }
+      : {}),
   };
   if (input.guardrail && input.guardrail.id && input.guardrail.id !== 'REPLACE_ME') {
     params.guardrailConfig = {

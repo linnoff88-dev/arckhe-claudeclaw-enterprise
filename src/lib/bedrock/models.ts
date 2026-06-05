@@ -76,6 +76,44 @@ export function resolveModel(modelId: string): ModelSpec {
   return { id: modelId, ...KNOWN_PRICING[key] };
 }
 
+// ── 1M context ─────────────────────────────────────────────────────
+// Bedrock has NO separate "1M" model id. The 1M context window is the base
+// model invoked with the `context-1m` beta flag (verified: Bedrock rejects an
+// unknown beta, accepts this one). Our env exposes 1M as a synthetic selection
+// id = base id + "-1m" suffix (e.g. us.anthropic.claude-sonnet-4-6-1m) with no
+// real model behind it — that's why selecting it used to ValidationException.
+// We keep the synthetic id as the catalog/override key (so 1M is distinguishable
+// from the base) and resolve it to (base id + beta) only at the Bedrock call.
+export const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
+
+// Families verified to accept the context-1m beta on Bedrock. A misconfigured
+// "-1m" env for any other family (e.g. haiku) is unusable and gets hidden.
+const CONTEXT_1M_FAMILIES = new Set<ModelSpec['family']>(['opus', 'sonnet']);
+
+/** A synthetic "-1m" selection id (base model + context-1m beta). */
+export function is1mModelId(modelId: string): boolean {
+  return modelId.endsWith('-1m');
+}
+
+/** Whether a "-1m" id is actually usable: its base family must support 1M. */
+export function is1mSupported(modelId: string): boolean {
+  if (!is1mModelId(modelId)) return false;
+  return CONTEXT_1M_FAMILIES.has(resolveModel(modelId.slice(0, -3)).family);
+}
+
+/**
+ * Resolve a catalog model id to its real Bedrock invocation. A synthetic "-1m"
+ * id becomes the base id plus the context-1m beta; everything else is
+ * unchanged. Call this at the Bedrock boundary (buildParams + the agent loop's
+ * own ConverseCommand) so 1M selections actually engage the larger window.
+ */
+export function resolveModelInvocation(modelId: string): { modelId: string; anthropicBeta?: string[] } {
+  if (is1mModelId(modelId)) {
+    return { modelId: modelId.slice(0, -3), anthropicBeta: [CONTEXT_1M_BETA] };
+  }
+  return { modelId };
+}
+
 /** All model IDs available from env, keyed by a human-friendly label. */
 export function listAvailableModels(env: NodeJS.ProcessEnv): Array<{ label: string; id: string; contextWindow: number }> {
   const models: Array<{ label: string; id: string; contextWindow: number }> = [];
@@ -88,7 +126,10 @@ export function listAvailableModels(env: NodeJS.ProcessEnv): Array<{ label: stri
     const spec = resolveModel(env.BEDROCK_DEFAULT_MODEL);
     models.unshift({ label: 'default', id: env.BEDROCK_DEFAULT_MODEL, contextWindow: spec.contextWindow });
   }
-  return models;
+  // Never surface a "-1m" model whose family can't actually do 1M — it would be
+  // a guaranteed ValidationException. Supported 1M ids (opus/sonnet) stay and
+  // are resolved to base+beta at invoke time.
+  return models.filter((m) => !is1mModelId(m.id) || is1mSupported(m.id));
 }
 
 export function pickDefaultModel(env: NodeJS.ProcessEnv): string {

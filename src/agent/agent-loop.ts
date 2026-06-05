@@ -24,7 +24,7 @@ import {
   modelRejectsTemperature,
   type ConverseStreamCallbacks,
 } from '../lib/bedrock/client.js';
-import { pickDefaultModel, turnCost } from '../lib/bedrock/models.js';
+import { pickDefaultModel, turnCost, resolveModelInvocation } from '../lib/bedrock/models.js';
 import { loadAgent } from '../lib/config/agent-loader.js';
 import { tools } from '../lib/tools/registry.js';
 import { logger, truncateForLog } from '../observability/logger.js';
@@ -489,10 +489,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         }
       : {};
 
+  // Resolve a synthetic "-1m" id to the base model + context-1m beta once for
+  // the whole tool loop (the initial streaming turn resolved it the same way).
+  const invocation = resolveModelInvocation(modelId);
   for (let turn = 0; turn < TOOL_TURN_LIMIT; turn++) {
     const resp = await bedrockClient().send(
       new ConverseCommand({
-        modelId,
+        modelId: invocation.modelId,
         system: cachedSystem,
         messages,
         // Drop temperature for models that deprecated it (the initial
@@ -501,6 +504,9 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         inferenceConfig: modelRejectsTemperature(modelId)
           ? { maxTokens: 1024 }
           : { maxTokens: 1024, temperature: 0.7 },
+        ...(invocation.anthropicBeta
+          ? { additionalModelRequestFields: { anthropic_beta: invocation.anthropicBeta } }
+          : {}),
         ...cachedTools,
         ...(effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
           ? {
