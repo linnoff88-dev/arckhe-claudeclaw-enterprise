@@ -554,10 +554,22 @@ function ConnectionsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () 
 // links and inline <code> spans).
 function SetupStep({ n, children }: { n: number; children: ComponentChildren }) {
   return (
-    <li class="flex gap-2.5">
-      <span class="flex-shrink-0 w-5 h-5 mt-0.5 rounded-full bg-bg-elevated border border-border text-overline font-semibold text-muted flex items-center justify-center">{n}</span>
-      <span class="leading-relaxed">{children}</span>
+    <li class="flex gap-3 items-start">
+      <span class="flex-shrink-0 w-7 h-7 rounded-full bg-primary text-inverse text-body-sm font-bold flex items-center justify-center shadow-sm">{n}</span>
+      <span class="leading-relaxed pt-0.5 text-primary text-body-sm">{children}</span>
     </li>
+  );
+}
+
+// High-visibility container for the numbered setup steps. The accent panel +
+// "Setup steps" label make the actual instructions the loudest thing on the
+// card so nobody misses what to do.
+function SetupSteps({ children }: { children: ComponentChildren }) {
+  return (
+    <div class="rounded-xl border-2 border-primary/30 bg-primary/5 p-4 space-y-3">
+      <p class="text-overline font-bold text-primary tracking-wider uppercase">Setup steps</p>
+      <ol class="space-y-3.5">{children}</ol>
+    </div>
   );
 }
 
@@ -651,11 +663,11 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
       </div>
       <p class="text-body-sm text-secondary">Create a bot with BotFather, paste its token, done. The webhook wires itself on connect, no redeploy.</p>
       <LinkButton href="https://t.me/BotFather" variant="secondary">Open @BotFather in Telegram →</LinkButton>
-      <ol class="space-y-2.5 text-body-sm text-secondary">
+      <SetupSteps>
         <SetupStep n={1}>In BotFather, send <Code>/newbot</Code> and pick a name plus a username ending in <Code>bot</Code>.</SetupStep>
         <SetupStep n={2}>Copy the token it replies with (like <Code>123456:ABC-DEF…</Code>).</SetupStep>
         <SetupStep n={3}>Paste it below and validate.</SetupStep>
-      </ol>
+      </SetupSteps>
       <input value={token} onInput={(e) => { setToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
         placeholder="Bot token from @BotFather"
         class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
@@ -765,12 +777,12 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
       </div>
       <p class="text-body-sm text-secondary">One click copies the manifest and opens Slack. Paste it to create the app, then bring back two values. The manifest already has this agent's event URL filled in.</p>
       <Button variant="primary" class="w-full" onClick={copyAndOpenSlack} disabled={!manifest}>Copy manifest &amp; open Slack →</Button>
-      <ol class="space-y-2.5 text-body-sm text-secondary">
-        <SetupStep n={1}>In Slack, choose <span class="text-primary">From a manifest</span>, pick your workspace, paste, and create.</SetupStep>
-        <SetupStep n={2}>Open <span class="text-primary">Install App</span> → <span class="text-primary">Install to Workspace</span>.</SetupStep>
-        <SetupStep n={3}>Copy the <span class="text-primary">Bot User OAuth Token</span> (<Code>xoxb-…</Code>) and the <span class="text-primary">Signing Secret</span> (Basic Information → App Credentials).</SetupStep>
+      <SetupSteps>
+        <SetupStep n={1}>In Slack, choose <span class="font-semibold">From a manifest</span>, pick your workspace, paste, and create.</SetupStep>
+        <SetupStep n={2}>Open <span class="font-semibold">Install App</span> → <span class="font-semibold">Install to Workspace</span>.</SetupStep>
+        <SetupStep n={3}>Copy the <span class="font-semibold">Bot User OAuth Token</span> (<Code>xoxb-…</Code>) and the <span class="font-semibold">Signing Secret</span> (Basic Information → App Credentials).</SetupStep>
         <SetupStep n={4}>Paste both below and validate.</SetupStep>
-      </ol>
+      </SetupSteps>
       <details class="rounded-lg border border-border bg-bg-elevated group">
         <summary class="flex items-center justify-between px-3 py-2 cursor-pointer select-none text-overline text-muted font-semibold">
           <span>View / re-copy manifest</span>
