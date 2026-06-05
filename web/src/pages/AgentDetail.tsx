@@ -542,9 +542,12 @@ function MemoriesTab({ agentId }: { agentId: string }) {
 
 function ConnectionsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => void }) {
   return (
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <TelegramConnection agentId={agent.agentId} connected={agent.telegramConnected} botUsername={agent.telegramBotUsername} onRefresh={onRefresh} />
-      <SlackConnection agentId={agent.agentId} connected={agent.slackConnected} appId={agent.slackAppId} botUsername={agent.slackBotUsername} onRefresh={onRefresh} />
+    <div class="space-y-4">
+      <p class="text-body-sm text-secondary">Connect this agent to Telegram, Slack, or both. You only need one to start talking to it.</p>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <TelegramConnection agentId={agent.agentId} connected={agent.telegramConnected} botUsername={agent.telegramBotUsername} onRefresh={onRefresh} />
+        <SlackConnection agentId={agent.agentId} connected={agent.slackConnected} appId={agent.slackAppId} botUsername={agent.slackBotUsername} onRefresh={onRefresh} />
+      </div>
     </div>
   );
 }
@@ -596,6 +599,24 @@ function LinkButton({ href, variant = 'secondary', children }: { href: string; v
 async function copyTextToClipboard(text: string, label: string): Promise<void> {
   try { await navigator.clipboard.writeText(text); toast(label, 'success'); }
   catch { toast('Copy failed', 'error'); }
+}
+
+// Providers return terse machine errors ("Not Found", "invalid_auth") that mean
+// nothing to a non-technical user. Translate the common ones into plain language
+// that says what to do; fall back to the raw text for anything unrecognized.
+function friendlyTelegramError(raw?: string): string {
+  const e = (raw ?? '').toLowerCase();
+  if (e.includes('not found') || e.includes('unauthorized') || e.includes('invalid') || e === '')
+    return 'That token did not work. Copy the whole token @BotFather sent you (it looks like 123456789:AAExyz…) and paste all of it.';
+  return raw ?? 'Could not validate the token.';
+}
+function friendlySlackError(raw?: string): string {
+  const e = (raw ?? '').toLowerCase();
+  if (e.includes('account_inactive') || e.includes('not_installed'))
+    return 'That app is not installed yet. Open Install App → Install to Workspace in Slack first, then copy the token.';
+  if (e.includes('invalid_auth') || e.includes('not_auth') || e.includes('invalid') || e === '')
+    return 'Slack rejected that token. Use the Bot User OAuth Token that starts with xoxb-, from the Install App page after you install the app.';
+  return raw ?? 'Could not validate the token.';
 }
 
 // Ready-to-paste instructions for a browser-driving assistant (e.g. Claude in
@@ -651,8 +672,8 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
     try {
       const r = await api.post<{ ok: boolean; username?: string; error?: string }>(`/agents/${agentId}/telegram/validate-token`, { token });
       if (r.ok && r.username) setValidated({ username: r.username });
-      else setError(r.error ?? 'Invalid');
-    } catch (err) { setError(err instanceof Error ? err.message : 'Failed'); }
+      else setError(friendlyTelegramError(r.error));
+    } catch { setError('Could not reach the server to check the token. Try again in a moment.'); }
     setValidating(false);
   }
 
@@ -771,8 +792,8 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
     try {
       const r = await api.post<{ ok: boolean; appId?: string; error?: string }>(`/agents/${agentId}/slack/validate-token`, { botToken });
       if (r.ok && r.appId) setValidated({ appId: r.appId });
-      else setError(r.error ?? 'Invalid');
-    } catch (err) { setError(err instanceof Error ? err.message : 'Failed'); }
+      else setError(friendlySlackError(r.error));
+    } catch { setError('Could not reach the server to check the token. Try again in a moment.'); }
     setValidating(false);
   }
 
@@ -824,7 +845,7 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
       <p class="text-body-sm text-secondary">One click copies the manifest and opens Slack. Paste it to create the app, then bring back two values. The manifest already has this agent's event URL filled in.</p>
       <Button variant="primary" class="w-full" onClick={copyAndOpenSlack} disabled={!manifest}>Copy manifest &amp; open Slack →</Button>
       <SetupSteps>
-        <SetupStep n={1}>In Slack, choose <span class="font-semibold">From a manifest</span>, pick your workspace, paste, and create.</SetupStep>
+        <SetupStep n={1}>In Slack, choose <span class="font-semibold">From a manifest</span>, pick your workspace, paste, and create. If it says the URL "didn't respond", click <span class="font-semibold">Retry</span> once and it verifies.</SetupStep>
         <SetupStep n={2}>Open <span class="font-semibold">Install App</span> → <span class="font-semibold">Install to Workspace</span>.</SetupStep>
         <SetupStep n={3}>Copy the <span class="font-semibold">Bot User OAuth Token</span> (<Code>xoxb-…</Code>) and the <span class="font-semibold">Signing Secret</span> (Basic Information → App Credentials).</SetupStep>
         <SetupStep n={4}>Paste both below and validate.</SetupStep>
@@ -838,6 +859,7 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
         </summary>
         <pre class="text-caption font-mono text-secondary px-3 pb-3 overflow-x-auto max-h-44 overflow-y-auto whitespace-pre">{manifest || 'Loading manifest…'}</pre>
       </details>
+      <p class="text-caption text-muted">Get these from your Slack app after installing it (steps 2 and 3 above):</p>
       <input value={botToken} onInput={(e) => { setBotToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
         placeholder="Bot User OAuth Token (xoxb-…)" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
       <input value={signingSecret} onInput={(e) => setSigningSecret((e.target as HTMLInputElement).value)}
