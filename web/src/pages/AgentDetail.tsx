@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
+import { type ComponentChildren } from 'preact';
 import { useRoute, Link } from 'wouter-preact';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -548,6 +549,38 @@ function ConnectionsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () 
   );
 }
 
+// A numbered setup step. Keeps the Telegram + Slack guides visually identical:
+// a small pill with the step index, then the instruction text (which may carry
+// links and inline <code> spans).
+function SetupStep({ n, children }: { n: number; children: ComponentChildren }) {
+  return (
+    <li class="flex gap-2.5">
+      <span class="flex-shrink-0 w-5 h-5 mt-0.5 rounded-full bg-bg-elevated border border-border text-overline font-semibold text-muted flex items-center justify-center">{n}</span>
+      <span class="leading-relaxed">{children}</span>
+    </li>
+  );
+}
+
+// Inline code chip used inside setup steps (e.g. /newbot, xoxb-…).
+function Code({ children }: { children: ComponentChildren }) {
+  return <code class="px-1 py-0.5 rounded bg-bg-elevated border border-border font-mono text-[0.78em] text-primary">{children}</code>;
+}
+
+// Anchor styled as a full-width button, mirroring Button.tsx's variant classes.
+// Used for the one external link in each flow so the primary action reads as a
+// real call-to-action, not buried inline text.
+function LinkButton({ href, variant = 'secondary', children }: { href: string; variant?: 'primary' | 'secondary'; children: ComponentChildren }) {
+  const v = variant === 'primary'
+    ? 'bg-primary text-inverse hover:bg-primary-hover shadow-sm'
+    : 'bg-surface border border-border text-primary hover:bg-surface-hover';
+  return (
+    <a href={href} target="_blank" rel="noreferrer"
+      class={`inline-flex items-center justify-center w-full font-medium rounded-lg transition-all duration-normal px-4 py-2 text-body-sm gap-2 ${v}`}>
+      {children}
+    </a>
+  );
+}
+
 function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { agentId: string; connected: boolean; botUsername?: string; onRefresh: () => void }) {
   const [token, setToken] = useState('');
   const [validating, setValidating] = useState(false);
@@ -568,7 +601,13 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
 
   async function connect() {
     setConnecting(true);
-    try { await api.post(`/agents/${agentId}/telegram/connect`, { token, webhookDomain: window.location.host }); onRefresh(); } catch {}
+    try {
+      await api.post(`/agents/${agentId}/telegram/connect`, { token, webhookDomain: window.location.host });
+      toast('Telegram bot connected', 'success');
+      onRefresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Connect failed', 'error');
+    }
     setConnecting(false);
   }
 
@@ -577,19 +616,27 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
     setDisconnectOpen(false);
   }
 
+  const TelegramIcon = (
+    <svg class="w-5 h-5 text-blue-500" fill="currentColor" viewBox="0 0 24 24"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+  );
+
   if (connected) {
     return (
       <div class="bg-surface border border-border rounded-xl p-6">
         <div class="flex items-center gap-3 mb-4">
-          <div class="w-10 h-10 bg-blue-500/10 rounded-full flex items-center justify-center">
-            <svg class="w-5 h-5 text-blue-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" /></svg>
-          </div>
+          <div class="w-10 h-10 bg-blue-500/10 rounded-full flex items-center justify-center">{TelegramIcon}</div>
           <div>
             <p class="text-body-sm font-semibold text-success">Telegram Connected</p>
             {botUsername && <p class="text-caption text-muted">@{botUsername}</p>}
           </div>
         </div>
-        <Button variant="danger" size="sm" onClick={() => setDisconnectOpen(true)}>Disconnect</Button>
+        {botUsername && (
+          <a href={`https://t.me/${botUsername}`} target="_blank" rel="noreferrer"
+            class="inline-flex items-center gap-1 text-caption text-primary hover:underline mb-4">
+            Message @{botUsername} in Telegram →
+          </a>
+        )}
+        <div><Button variant="danger" size="sm" onClick={() => setDisconnectOpen(true)}>Disconnect</Button></div>
         <ConfirmDialog open={disconnectOpen} onClose={() => setDisconnectOpen(false)} onConfirm={disconnect}
           title="Disconnect Telegram" message="Disconnect the Telegram bot? Messages will no longer be processed." confirmLabel="Disconnect" danger />
       </div>
@@ -598,7 +645,17 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
 
   return (
     <div class="bg-surface border border-border rounded-xl p-6 space-y-4">
-      <h3 class="text-heading-sm font-semibold">Connect Telegram Bot</h3>
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 bg-blue-500/10 rounded-full flex items-center justify-center flex-shrink-0">{TelegramIcon}</div>
+        <h3 class="text-heading-sm font-semibold">Connect Telegram Bot</h3>
+      </div>
+      <p class="text-body-sm text-secondary">Create a bot with BotFather, paste its token, done. The webhook wires itself on connect, no redeploy.</p>
+      <LinkButton href="https://t.me/BotFather" variant="secondary">Open @BotFather in Telegram →</LinkButton>
+      <ol class="space-y-2.5 text-body-sm text-secondary">
+        <SetupStep n={1}>In BotFather, send <Code>/newbot</Code> and pick a name plus a username ending in <Code>bot</Code>.</SetupStep>
+        <SetupStep n={2}>Copy the token it replies with (like <Code>123456:ABC-DEF…</Code>).</SetupStep>
+        <SetupStep n={3}>Paste it below and validate.</SetupStep>
+      </ol>
       <input value={token} onInput={(e) => { setToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
         placeholder="Bot token from @BotFather"
         class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
@@ -623,6 +680,33 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
   const [error, setError] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
+  // The per-agent app manifest, generated server-side with this agent's event
+  // URL already filled in. Pasting it into Slack's "From a manifest" flow sets
+  // every scope + event subscription correctly, so the operator never hand-wires
+  // the app. Fetched lazily and only while disconnected.
+  const [manifest, setManifest] = useState('');
+
+  useEffect(() => {
+    if (connected) return;
+    let cancelled = false;
+    api.get<{ manifest: object }>(`/agents/${agentId}/slack/manifest?domain=${encodeURIComponent(window.location.host)}`)
+      .then((r) => { if (!cancelled) setManifest(JSON.stringify(r.manifest, null, 2)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [agentId, connected]);
+
+  async function copyManifest() {
+    try { await navigator.clipboard.writeText(manifest); toast('Manifest copied', 'success'); }
+    catch { toast('Copy failed', 'error'); }
+  }
+
+  // One-click primary action: copy the manifest AND open Slack's create-app
+  // dialog in a new tab, so the operator only has to paste once they land there.
+  async function copyAndOpenSlack() {
+    try { await navigator.clipboard.writeText(manifest); toast('Manifest copied, paste it in Slack', 'success'); }
+    catch { toast('Copy failed', 'error'); }
+    window.open('https://api.slack.com/apps?new_app=1', '_blank', 'noopener');
+  }
 
   async function validate() {
     setValidating(true); setError('');
@@ -636,7 +720,13 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
 
   async function connect() {
     setConnecting(true);
-    try { await api.post(`/agents/${agentId}/slack/connect`, { botToken, signingSecret }); onRefresh(); } catch {}
+    try {
+      await api.post(`/agents/${agentId}/slack/connect`, { botToken, signingSecret });
+      toast('Slack app connected', 'success');
+      onRefresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Connect failed', 'error');
+    }
     setConnecting(false);
   }
 
@@ -645,13 +735,15 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
     setDisconnectOpen(false);
   }
 
+  const SlackIcon = (
+    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none"><path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313z" fill="#E01E5A"/><path d="M8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312z" fill="#36C5F0"/><path d="M18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312z" fill="#2EB67D"/><path d="M15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z" fill="#ECB22E"/></svg>
+  );
+
   if (connected) {
     return (
       <div class="bg-surface border border-border rounded-xl p-6">
         <div class="flex items-center gap-3 mb-4">
-          <div class="w-10 h-10 bg-purple-500/10 rounded-full flex items-center justify-center">
-            <svg class="w-5 h-5 text-purple-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>
-          </div>
+          <div class="w-10 h-10 bg-purple-500/10 rounded-full flex items-center justify-center">{SlackIcon}</div>
           <div>
             <p class="text-body-sm font-semibold text-success">Slack Connected</p>
             {botUsername && <p class="text-caption text-muted">{botUsername}</p>}
@@ -667,9 +759,28 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
 
   return (
     <div class="bg-surface border border-border rounded-xl p-6 space-y-4">
-      <h3 class="text-heading-sm font-semibold">Connect Slack App</h3>
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 bg-purple-500/10 rounded-full flex items-center justify-center flex-shrink-0">{SlackIcon}</div>
+        <h3 class="text-heading-sm font-semibold">Connect Slack App</h3>
+      </div>
+      <p class="text-body-sm text-secondary">One click copies the manifest and opens Slack. Paste it to create the app, then bring back two values. The manifest already has this agent's event URL filled in.</p>
+      <Button variant="primary" class="w-full" onClick={copyAndOpenSlack} disabled={!manifest}>Copy manifest &amp; open Slack →</Button>
+      <ol class="space-y-2.5 text-body-sm text-secondary">
+        <SetupStep n={1}>In Slack, choose <span class="text-primary">From a manifest</span>, pick your workspace, paste, and create.</SetupStep>
+        <SetupStep n={2}>Open <span class="text-primary">Install App</span> → <span class="text-primary">Install to Workspace</span>.</SetupStep>
+        <SetupStep n={3}>Copy the <span class="text-primary">Bot User OAuth Token</span> (<Code>xoxb-…</Code>) and the <span class="text-primary">Signing Secret</span> (Basic Information → App Credentials).</SetupStep>
+        <SetupStep n={4}>Paste both below and validate.</SetupStep>
+      </ol>
+      <details class="rounded-lg border border-border bg-bg-elevated group">
+        <summary class="flex items-center justify-between px-3 py-2 cursor-pointer select-none text-overline text-muted font-semibold">
+          <span>View / re-copy manifest</span>
+          <button type="button" onClick={(e) => { e.preventDefault(); copyManifest(); }} disabled={!manifest}
+            class="text-caption text-primary hover:underline disabled:opacity-40 disabled:no-underline">Copy</button>
+        </summary>
+        <pre class="text-caption font-mono text-secondary px-3 pb-3 overflow-x-auto max-h-44 overflow-y-auto whitespace-pre">{manifest || 'Loading manifest…'}</pre>
+      </details>
       <input value={botToken} onInput={(e) => { setBotToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
-        placeholder="xoxb-..." class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+        placeholder="Bot User OAuth Token (xoxb-…)" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
       <input value={signingSecret} onInput={(e) => setSigningSecret((e.target as HTMLInputElement).value)}
         placeholder="Signing secret" type="password" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
       {error && <p class="text-caption text-danger">{error}</p>}

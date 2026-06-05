@@ -234,13 +234,35 @@ export function buildSlackRouter(): Hono {
 
   router.post('/:agentId/events', async (c) => {
     const agentId = c.req.param('agentId');
+    const rawBody = await c.req.text();
+
+    // Parse first so the one-time URL-verification handshake can be answered
+    // BEFORE we require stored credentials or a valid signature. When an
+    // operator creates this agent's Slack app from the generated manifest,
+    // Slack immediately pings the events URL with a `url_verification`
+    // challenge, but the bot token + signing secret don't exist yet (Slack
+    // only hands those out after the app is created and installed). Gating the
+    // challenge behind creds makes app creation fail with "Your URL didn't
+    // respond", the exact chicken-and-egg that makes Slack setup painful. The
+    // handshake just echoes a random challenge nonce and performs no action,
+    // so answering it unauthenticated is safe. Real events below still require
+    // stored creds AND a valid signature.
+    let payload: SlackInbound;
+    try {
+      payload = JSON.parse(rawBody) as SlackInbound;
+    } catch {
+      return c.json({ error: 'invalid_json' }, 400);
+    }
+    if (payload.type === 'url_verification') {
+      return c.json({ challenge: (payload as { challenge: string }).challenge });
+    }
+
     const creds = await getSlackAgentCredsAsync(agentId);
     if (!creds) {
       logger.warn({ agentId }, 'no slack credentials for agent');
       return c.json({ error: 'agent_not_configured' }, 404);
     }
 
-    const rawBody = await c.req.text();
     const signature = c.req.header('x-slack-signature');
     const timestamp = c.req.header('x-slack-request-timestamp');
 
@@ -256,18 +278,6 @@ export function buildSlackRouter(): Hono {
         logger.warn({ agentId, reason: v.reason }, 'per-agent slack signature rejected');
         return c.json({ error: 'unauthorized', reason: v.reason }, 401);
       }
-    }
-
-    let payload: SlackInbound;
-    try {
-      payload = JSON.parse(rawBody) as SlackInbound;
-    } catch {
-      return c.json({ error: 'invalid_json' }, 400);
-    }
-
-    // URL verification handshake
-    if (payload.type === 'url_verification') {
-      return c.json({ challenge: (payload as { challenge: string }).challenge });
     }
 
     // Event callback

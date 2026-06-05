@@ -425,7 +425,8 @@ export function generateSlackManifest(
   return {
     display_information: {
       name: displayName,
-      description: 'ClaudeClaw Agent',
+      description: 'ClaudeClaw agent',
+      background_color: '#0f1419',
     },
     features: {
       bot_user: {
@@ -436,13 +437,12 @@ export function generateSlackManifest(
     oauth_config: {
       scopes: {
         bot: [
-          'chat:write',
-          'chat:write.customize',
-          'commands',
           'app_mentions:read',
           'channels:history',
           'groups:history',
           'im:history',
+          'chat:write',
+          'chat:write.customize',
         ],
       },
     },
@@ -451,10 +451,13 @@ export function generateSlackManifest(
         request_url: `https://${domain}/slack/${agentId}/events`,
         bot_events: ['app_mention', 'message.im'],
       },
-      interactivity: {
-        is_enabled: true,
-        request_url: `https://${domain}/slack/${agentId}/interactive`,
-      },
+      // Interactivity is intentionally omitted. The per-agent Slack adapter
+      // only serves /slack/<agent>/events; enabling interactivity here would
+      // point Slack at a /interactive URL with no handler. Re-add this block
+      // (and the matching route) when per-agent Block Kit callbacks land.
+      org_deploy_enabled: false,
+      socket_mode_enabled: false,
+      token_rotation_enabled: false,
     },
   };
 }
