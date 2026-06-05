@@ -1059,25 +1059,34 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   router.get('/agents/:id/detail', async (c) => {
     const agentId = c.req.param('id');
     const dbAgent = await getAgent(agentId);
-    if (dbAgent) return c.json({ agent: redactAgent(dbAgent) });
-    // Fall back to built-in agents (main, ops, research)
+    const isBuiltin = (await listKnownAgentsAsync()).includes(agentId);
+    // A dashboard-created agent always has a complete DDB row.
+    if (dbAgent && !isBuiltin) return c.json({ agent: redactAgent(dbAgent) });
+    // Built-in agents (main, ops, research) are config-backed and may have NO
+    // DDB row — or a PARTIAL one. Connecting a channel upserts a partial row
+    // (creds + status only) via updateAgent, so reading it raw would blank out
+    // the name/model. Merge: display fields come from the loaded config, channel
+    // state + any saved overrides come from the row. Never returns secret values.
     const config = await loadAgent(agentId);
     if (config.agentId === agentId) {
       return c.json({
         agent: {
           agentId,
-          displayName: config.displayName,
-          description: '',
-          model: config.model ?? '',
-          status: 'active',
+          displayName: dbAgent?.displayName ?? config.displayName,
+          description: dbAgent?.description ?? '',
+          model: dbAgent?.model ?? config.model ?? '',
+          status: dbAgent?.status ?? 'active',
           // Surface the effective scope so the UI shows the real corpus for
           // built-in agents too, consistent with created agents' agent.yaml.
-          knowledgeScope: config.knowledgeScope ?? 'default',
-          telegramConnected: false,
-          slackConnected: false,
-          createdAt: '',
-          updatedAt: '',
-          createdBy: 'builtin',
+          knowledgeScope: dbAgent?.knowledgeScope ?? config.knowledgeScope ?? 'default',
+          telegramConnected: Boolean(dbAgent?.telegramBotToken),
+          telegramBotUsername: dbAgent?.telegramBotUsername,
+          slackConnected: Boolean(dbAgent?.slackBotToken),
+          slackAppId: dbAgent?.slackAppId,
+          slackBotUsername: dbAgent?.slackBotUsername,
+          createdAt: dbAgent?.createdAt ?? '',
+          updatedAt: dbAgent?.updatedAt ?? '',
+          createdBy: dbAgent?.createdBy ?? 'builtin',
         },
       });
     }
