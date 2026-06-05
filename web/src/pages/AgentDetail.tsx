@@ -170,6 +170,19 @@ function OverviewTab({ agent, onRefresh, onGoToConnections }: { agent: AgentInfo
   const [desc, setDesc] = useState(agent.description);
   const [model, setModel] = useState(agent.model);
   const notConnected = !agent.telegramConnected && !agent.slackConnected;
+  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([
+    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+    { value: 'us.anthropic.claude-opus-4-7', label: 'Claude Opus 4.7' },
+    { value: 'us.anthropic.claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+  ]);
+  // Use the same live model catalog the Chat tab + Playground use, so the
+  // per-agent model picker offers every available model, not a stale hardcoded
+  // three. Falls back to the defaults above if the catalog can't be read.
+  useEffect(() => {
+    api.get<{ models: { id: string; label: string }[] }>('/models')
+      .then((r) => { if (r.models?.length) setModelOptions(r.models.map((m) => ({ value: m.id, label: m.label }))); })
+      .catch(() => {});
+  }, []);
 
   async function save() {
     try {
@@ -208,11 +221,7 @@ function OverviewTab({ agent, onRefresh, onGoToConnections }: { agent: AgentInfo
                 <Select
                   value={field.editValue ?? ''}
                   onChange={(v) => field.onEdit!(v)}
-                  options={[
-                    { value: 'us.anthropic.claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
-                    { value: 'us.anthropic.claude-opus-4-7', label: 'Claude Opus 4.7' },
-                    { value: 'us.anthropic.claude-haiku-4-5', label: 'Claude Haiku 4.5' },
-                  ]}
+                  options={modelOptions}
                   size="md"
                   class="w-full"
                 />

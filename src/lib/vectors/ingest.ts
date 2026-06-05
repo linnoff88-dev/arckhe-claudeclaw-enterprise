@@ -14,7 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { embedMany } from './embedder.js';
-import { chunkText, htmlToText, markdownToText } from './chunker.js';
+import { chunkText, htmlToText, markdownToText, type Chunk } from './chunker.js';
 import {
   deleteDocument,
   putDocument,
@@ -74,12 +74,16 @@ export async function ingestDocument(
   const format = req.format ?? detectFormat(req.source);
   onProgress?.({ stage: 'extract' });
   let text: string;
+  // For PDFs we keep the per-page text so chunks can be tagged with a page
+  // number for citations. Other formats have no pages.
+  let pdfPages: { num: number; text: string }[] | undefined;
   if (format === 'pdf') {
     if (!req.contentBase64) {
       throw new Error('contentBase64 required for pdf ingest');
     }
     const out = await extractPdfText(Buffer.from(req.contentBase64, 'base64'));
     text = out.text;
+    pdfPages = out.pageTexts;
   } else if (format === 'docx') {
     if (!req.contentBase64) {
       throw new Error('contentBase64 required for docx ingest');
@@ -93,7 +97,23 @@ export async function ingestDocument(
   } else {
     text = req.content ?? '';
   }
-  const chunks = chunkText(text);
+  // PDFs: chunk each page on its own and tag the page number, so a retrieved
+  // passage cites the exact source page. Everything else is one text body.
+  type PagedChunk = Chunk & { page?: number };
+  let chunks: PagedChunk[];
+  if (pdfPages && pdfPages.length > 0) {
+    chunks = [];
+    let order = 0;
+    let offset = 0;
+    for (const pg of pdfPages) {
+      for (const c of chunkText(pg.text)) {
+        chunks.push({ text: c.text, index: order++, start: offset + c.start, end: offset + c.end, page: pg.num });
+      }
+      offset += pg.text.length;
+    }
+  } else {
+    chunks = chunkText(text);
+  }
   onProgress?.({ stage: 'chunk', chunks: chunks.length });
   if (chunks.length === 0) {
     return {
@@ -117,6 +137,7 @@ export async function ingestDocument(
       start: c.start,
       end: c.end,
       uploadedAt,
+      ...(c.page ? { page: c.page } : {}),
       ...(req.docTitle ? { docTitle: req.docTitle } : {}),
       ...(req.source ? { source: req.source } : {}),
       ...(req.tags && req.tags.length > 0 ? { tags: req.tags } : {}),

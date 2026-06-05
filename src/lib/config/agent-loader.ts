@@ -15,7 +15,7 @@
 import { S3Client, GetObjectCommand, NoSuchKey } from '@aws-sdk/client-s3';
 import { logger } from '../../observability/logger.js';
 import { captureAwsClient } from '../observability/xray.js';
-import { listAgents } from '../state/agents-repo.js';
+import { listAgents, getAgent } from '../state/agents-repo.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const bucket = process.env.CONFIG_BUCKET ?? '';
@@ -233,9 +233,23 @@ export async function loadAgent(agentId: string): Promise<AgentConfig> {
 
   const fromS3 = await fetchFromS3(agentId);
   const base = fromS3 ?? BUILTIN_AGENTS[agentId] ?? BUILTIN_AGENTS.main;
+  // Per-agent model: the dashboard writes the chosen model to the DDB agent row
+  // (for both created and built-in agents), so resolve it here so a UI model
+  // change actually propagates to the runtime. Falls back to the S3/config model,
+  // then undefined (the agent loop then applies the env default). Non-fatal on a
+  // DDB blip — we keep the config model. Result is cached, so this is one read
+  // per agent per TTL window, busted immediately by the PATCH cache invalidation.
+  let model = base.model;
+  try {
+    const row = await getAgent(agentId);
+    if (row?.model) model = row.model;
+  } catch {
+    /* keep the config model on a DDB read failure */
+  }
   // Normalize the knowledge scope so every consumer sees an explicit value.
   const config: AgentConfig = {
     ...base,
+    ...(model ? { model } : {}),
     knowledgeScope: base.knowledgeScope || DEFAULT_KNOWLEDGE_SCOPE,
   };
   cache.set(agentId, { config, expiresAt: Date.now() + TTL_MS });

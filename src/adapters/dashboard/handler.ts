@@ -1128,6 +1128,12 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // the loader cache so the next turn re-reads it.
     if (typeof updates.knowledgeScope === 'string') {
       await persistKnowledgeScopeToS3(agentId, updates.knowledgeScope);
+    }
+    // Bust the loader cache when anything the runtime reads through loadAgent
+    // changes: knowledgeScope (read from S3 agent.yaml) or the per-agent model
+    // (read from the DDB row). Without this the next turn keeps the cached
+    // config for up to the 5-minute TTL.
+    if (typeof updates.knowledgeScope === 'string' || typeof updates.model === 'string') {
       invalidateAgentCache(agentId);
     }
     return c.json({ ok: true });
@@ -1884,6 +1890,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           docTitle: h.row.metadata.docTitle ?? null,
           source: h.row.metadata.source ?? null,
           chunkIndex: h.row.metadata.chunkIndex,
+          page: h.row.metadata.page ?? null,
         })),
       });
     } catch (err) {
@@ -1993,6 +2000,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           docTitle: h.row.metadata.docTitle ?? null,
           source: h.row.metadata.source ?? null,
           chunkIndex: h.row.metadata.chunkIndex,
+          page: h.row.metadata.page ?? null,
         })),
         inputTokens: out.inputTokens,
         outputTokens: out.outputTokens,

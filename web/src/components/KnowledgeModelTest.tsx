@@ -8,7 +8,7 @@ import { Select } from './Select';
 // Mirrors PlaygroundModel from src/lib/bedrock/playground-catalog.ts.
 interface Model { id: string; provider: string; name: string }
 // One retrieved passage, mirrors the /vectors/answer hits shape.
-interface Hit { score: number; text: string; docTitle: string | null; source: string | null; chunkIndex: number }
+interface Hit { score: number; text: string; docTitle: string | null; source: string | null; chunkIndex: number; page?: number | null }
 
 interface CompareResult {
   status: 'loading' | 'done' | 'error';
@@ -92,7 +92,7 @@ function ContextDisclosure({ hits, label }: { hits: Hit[]; label?: string }) {
             <div key={i} class="bg-bg-sunken border border-border rounded-lg p-2.5">
               <div class="flex items-center justify-between gap-2 mb-1.5">
                 <span class="text-caption text-secondary font-medium truncate">
-                  <span class="text-muted">[{i + 1}]</span> {h.docTitle ?? h.source ?? 'passage'} · chunk {h.chunkIndex}
+                  <span class="text-muted">[{i + 1}]</span> {h.docTitle ?? h.source ?? 'passage'} · {h.page ? `p.${h.page} · ` : ''}chunk {h.chunkIndex}
                 </span>
                 <span class="text-caption text-muted font-mono shrink-0">{(h.score * 100).toFixed(0)}%</span>
               </div>

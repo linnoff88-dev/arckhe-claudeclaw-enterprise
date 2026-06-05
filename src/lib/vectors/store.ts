@@ -83,6 +83,8 @@ export interface VectorMetadata {
   chunkIndex: number;
   start: number;
   end: number;
+  /** 1-based source page number, when the format carries pages (PDF). */
+  page?: number;
   uploadedAt: string;
   /** Free-form tags for filtering at retrieval time. */
   tags?: string[];

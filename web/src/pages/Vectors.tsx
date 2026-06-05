@@ -12,7 +12,7 @@ import { KnowledgeModelTest } from '../components/KnowledgeModelTest';
 // Mirrors the GET /vectors `docs[]` shape (Doc in src/lib/vectors/store.ts).
 interface Doc { docId: string; title?: string; source?: string; chunkCount?: number; createdAt?: string }
 interface AgentScope { id: string; displayName: string }
-interface Hit { score: number; text: string; docId: string; docTitle: string | null; source: string | null; chunkIndex: number }
+interface Hit { score: number; text: string; docId: string; docTitle: string | null; source: string | null; chunkIndex: number; page?: number | null }
 
 function formatForFile(name: string): 'pdf' | 'docx' | 'markdown' | 'text' {
   const lower = name.toLowerCase();
@@ -339,7 +339,7 @@ export function Vectors() {
             ) : hits.map((h, i) => (
               <div key={i} class="border border-border rounded-lg p-3 bg-bg-elevated">
                 <div class="flex items-center justify-between gap-2 mb-1.5">
-                  <span class="text-caption font-medium text-primary truncate">{h.docTitle ?? h.docId} · chunk {h.chunkIndex}</span>
+                  <span class="text-caption font-medium text-primary truncate">{h.docTitle ?? h.docId} · {h.page ? `p.${h.page} · ` : ''}chunk {h.chunkIndex}</span>
                   <span class="text-caption font-mono text-secondary shrink-0">{(h.score * 100).toFixed(1)}%</span>
                 </div>
                 <div class="h-1.5 rounded-full bg-border overflow-hidden mb-2">

@@ -145,7 +145,8 @@ tools.register('s3_vectors_search', {
     const lines = hits.map((h, idx) => {
       const m = h.row.metadata;
       const cite = m.docTitle ?? m.source ?? m.docId;
-      return `[${idx + 1}] (${h.score.toFixed(3)}) ${cite} #${m.chunkIndex} <${m.scope}>\n${h.row.text.trim()}`;
+      const loc = m.page ? ` p.${m.page}` : '';
+      return `[${idx + 1}] (${h.score.toFixed(3)}) ${cite}${loc} #${m.chunkIndex} <${m.scope}>\n${h.row.text.trim()}`;
     });
     return {
       text: `${hits.length} passages from '${scopeLabel}':\n\n${lines.join('\n\n')}`,
