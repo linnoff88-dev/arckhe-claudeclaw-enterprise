@@ -593,6 +593,51 @@ function LinkButton({ href, variant = 'secondary', children }: { href: string; v
   );
 }
 
+async function copyTextToClipboard(text: string, label: string): Promise<void> {
+  try { await navigator.clipboard.writeText(text); toast(label, 'success'); }
+  catch { toast('Copy failed', 'error'); }
+}
+
+// Ready-to-paste instructions for a browser-driving assistant (e.g. Claude in
+// Chrome) to create + wire a Slack app for THIS agent. The secret + OAuth steps
+// are explicitly handed back to the human, matching what an assistant is allowed
+// to do, so the prompt is safe to run as-is.
+function buildSlackClaudePrompt(agentId: string, host: string, manifest: string): string {
+  return [
+    `Set up a Slack app and connect it to my ClaudeClaw agent "${agentId}". Work in my browser. Do NOT type my tokens into any field or click Slack's "Allow" yourself, hand those two steps to me.`,
+    ``,
+    `1. Go to https://api.slack.com/apps then Create New App, then From a manifest. Pick my workspace.`,
+    `2. Paste this exact manifest and create the app:`,
+    ``,
+    manifest || '(open this agent’s Connections tab and copy the manifest first)',
+    ``,
+    `3. Open Event Subscriptions. If the Request URL shows "Your URL didn't respond", click Retry until it reads Verified.`,
+    `4. Open Install App, then Install to Workspace. I will click Allow, then copy the Bot User OAuth Token (starts with xoxb-) and the Signing Secret (Basic Information, App Credentials).`,
+    `5. Take me to https://${host}/dashboard/agents/${agentId} , Connections tab , Connect Slack App. I paste both values; you click Validate Token then Connect App.`,
+  ].join('\n');
+}
+
+function buildTelegramClaudePrompt(agentId: string, host: string): string {
+  return [
+    `Connect a Telegram bot to my ClaudeClaw agent "${agentId}". Do NOT type my bot token into any field yourself, hand that step to me.`,
+    ``,
+    `1. Open https://t.me/BotFather. Send /newbot and pick a name plus a username ending in "bot".`,
+    `2. I copy the token BotFather replies with (looks like 123456:ABC-DEF...).`,
+    `3. Take me to https://${host}/dashboard/agents/${agentId} , Connections tab , Connect Telegram Bot. I paste the token; you click Validate Token then Connect Bot. The webhook registers automatically.`,
+  ].join('\n');
+}
+
+// Subtle full-width button offering the "let Claude do it" path under each card's
+// manual steps. Kept low-key so the manual flow stays primary.
+function CopyClaudePromptButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick}
+      class="w-full text-caption text-secondary hover:text-primary border border-border rounded-lg py-2 transition-colors">
+      Or copy a prompt for Claude to do this in your browser
+    </button>
+  );
+}
+
 function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { agentId: string; connected: boolean; botUsername?: string; onRefresh: () => void }) {
   const [token, setToken] = useState('');
   const [validating, setValidating] = useState(false);
@@ -668,6 +713,7 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
         <SetupStep n={2}>Copy the token it replies with (like <Code>123456:ABC-DEF…</Code>).</SetupStep>
         <SetupStep n={3}>Paste it below and validate.</SetupStep>
       </SetupSteps>
+      <CopyClaudePromptButton onClick={() => copyTextToClipboard(buildTelegramClaudePrompt(agentId, window.location.host), 'Claude prompt copied')} />
       <input value={token} onInput={(e) => { setToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
         placeholder="Bot token from @BotFather"
         class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
@@ -783,6 +829,7 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
         <SetupStep n={3}>Copy the <span class="font-semibold">Bot User OAuth Token</span> (<Code>xoxb-…</Code>) and the <span class="font-semibold">Signing Secret</span> (Basic Information → App Credentials).</SetupStep>
         <SetupStep n={4}>Paste both below and validate.</SetupStep>
       </SetupSteps>
+      <CopyClaudePromptButton onClick={() => copyTextToClipboard(buildSlackClaudePrompt(agentId, window.location.host, manifest), 'Claude prompt copied')} />
       <details class="rounded-lg border border-border bg-bg-elevated group">
         <summary class="flex items-center justify-between px-3 py-2 cursor-pointer select-none text-overline text-muted font-semibold">
           <span>View / re-copy manifest</span>
