@@ -91,6 +91,14 @@ export function AgentDetail() {
   }
 
   useEffect(() => { refresh(); }, [agentId]);
+  // Follow URL hash changes (deep links pasted into the bar, back/forward) to
+  // the matching tab. setTab uses replaceState, which does not fire hashchange,
+  // so a normal tab click never re-triggers this.
+  useEffect(() => {
+    const onHash = () => setTabState(tabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   if (loading) {
     return (
