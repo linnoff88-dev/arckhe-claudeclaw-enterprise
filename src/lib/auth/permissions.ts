@@ -62,6 +62,12 @@
  *                     status). Operator-tier READ — NO IAM, NO mutations.
  *   integrations:read connected-surface inventory + secrets-metadata posture
  *                     reads (never secret VALUES). Operator-tier READ.
+ *   compliance:read   SOC 2 / HIPAA compliance gap-analysis reads: the control
+ *                     catalog scored against live posture evidence, plus the
+ *                     read-only AI analyst that explains a control's current
+ *                     requirement + remediation. Operator-tier READ — it only
+ *                     re-reads the SAME posture signals posture:read exposes and
+ *                     invokes a model for a written explanation; NO mutations.
  *   security:read     IAM-adjacent security reads (DLP, kill-switch, IAM
  *                     surface). Admin/owner-only — stricter than posture:read.
  *   security:write    flip kill switches, panic, DLP rules, drift, IAM apply.
@@ -104,6 +110,7 @@ export const CAPABILITIES = [
   'cost:write',
   'posture:read',
   'integrations:read',
+  'compliance:read',
   'security:read',
   'security:write',
   'tokens:write',
@@ -196,11 +203,14 @@ const OPERATOR_CAPS: readonly Capability[] = [
   'cost:write',
   'config:write',
   'members:read',
-  // Operator-tier READS: security-posture cards + integrations inventory.
-  // Read-only — IAM-adjacent security:read and all security:write stay
-  // admin/owner-only.
+  // Operator-tier READS: security-posture cards + integrations inventory +
+  // SOC 2 / HIPAA compliance gap analysis. Read-only — IAM-adjacent
+  // security:read and all security:write stay admin/owner-only. compliance:read
+  // only re-reads the same posture signals posture:read exposes (plus a
+  // read-only model explainer), so it sits in the same operator-tier read band.
   'posture:read',
   'integrations:read',
+  'compliance:read',
 ];
 
 const ADMIN_CAPS: readonly Capability[] = [
