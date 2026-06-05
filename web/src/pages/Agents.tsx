@@ -440,11 +440,11 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
               </p>
               <div class="flex gap-3">
                 <Link
-                  href={`/agents/${createdId}`}
+                  href={`/agents/${createdId}#connections`}
                   class="flex-1"
                   onClick={onClose}
                 >
-                  <Button class="w-full">Configure Agent</Button>
+                  <Button class="w-full">Connect a channel</Button>
                 </Link>
                 <Button variant="secondary" class="flex-1" onClick={onClose}>Done</Button>
               </div>

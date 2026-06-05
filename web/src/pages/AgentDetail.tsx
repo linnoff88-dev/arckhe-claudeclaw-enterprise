@@ -47,6 +47,16 @@ interface AgentInfo {
 
 type TabKey = 'overview' | 'prompt' | 'chat' | 'sessions' | 'usage' | 'memories' | 'connections' | 'settings';
 
+const TAB_KEYS: TabKey[] = ['overview', 'prompt', 'chat', 'sessions', 'usage', 'memories', 'connections', 'settings'];
+
+// Initial tab can be deep-linked via the URL hash (e.g. /agents/x#connections),
+// so the post-create "Connect a channel" button lands a new user straight on
+// the connection steps, and a refresh keeps the tab.
+function tabFromHash(): TabKey {
+  const h = (typeof window !== 'undefined' ? window.location.hash : '').replace(/^#/, '');
+  return (TAB_KEYS as string[]).includes(h) ? (h as TabKey) : 'overview';
+}
+
 // Render assistant markdown to sanitized HTML (see Chat.tsx for the rationale).
 // Synchronous parse keeps the return type a plain string; DOMPurify guards the
 // dangerouslySetInnerHTML sink.
@@ -59,7 +69,13 @@ export function AgentDetail() {
   const [, params] = useRoute('/agents/:id');
   const agentId = params?.id ?? '';
   const [agent, setAgent] = useState<AgentInfo | null>(null);
-  const [tab, setTab] = useState<TabKey>('overview');
+  const [tab, setTabState] = useState<TabKey>(tabFromHash());
+  // Keep the URL hash in sync so the active tab is deep-linkable and survives a
+  // refresh. replaceState (not push) avoids polluting back-button history.
+  const setTab = (t: TabKey) => {
+    setTabState(t);
+    if (window.location.hash.replace(/^#/, '') !== t) history.replaceState(null, '', `#${t}`);
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -135,7 +151,7 @@ export function AgentDetail() {
       </div>
 
       <div class="page-enter" role="tabpanel">
-        {tab === 'overview' && <OverviewTab agent={agent} onRefresh={refresh} />}
+        {tab === 'overview' && <OverviewTab agent={agent} onRefresh={refresh} onGoToConnections={() => setTab('connections')} />}
         {tab === 'prompt' && <SystemPromptTab agentId={agentId} />}
         {tab === 'chat' && <ChatTab agentId={agentId} />}
         {tab === 'sessions' && <SessionsTab agentId={agentId} />}
@@ -148,11 +164,12 @@ export function AgentDetail() {
   );
 }
 
-function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => void }) {
+function OverviewTab({ agent, onRefresh, onGoToConnections }: { agent: AgentInfo; onRefresh: () => void; onGoToConnections: () => void }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.displayName);
   const [desc, setDesc] = useState(agent.description);
   const [model, setModel] = useState(agent.model);
+  const notConnected = !agent.telegramConnected && !agent.slackConnected;
 
   async function save() {
     try {
@@ -166,7 +183,15 @@ function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
   }
 
   return (
-    <div class="bg-surface border border-border rounded-xl p-6 max-w-xl">
+    <div class="max-w-xl space-y-6">
+      {notConnected && (
+        <div class="bg-primary/5 border-2 border-primary/30 rounded-xl p-5">
+          <p class="text-body font-semibold text-primary mb-1">Connect this agent to start chatting</p>
+          <p class="text-body-sm text-secondary mb-3">It is not on Telegram or Slack yet. Connecting takes about a minute, with step-by-step instructions.</p>
+          <Button onClick={onGoToConnections}>Connect a channel →</Button>
+        </div>
+      )}
+      <div class="bg-surface border border-border rounded-xl p-6">
       <div class="space-y-4">
         {[
           { label: 'Display Name', value: agent.displayName, editable: true, editValue: name, onEdit: setName, type: 'input' },
@@ -209,6 +234,7 @@ function OverviewTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
             <Button variant="ghost" onClick={() => setEditing(true)}>Edit</Button>
           )}
         </div>
+      </div>
       </div>
     </div>
   );
@@ -670,7 +696,7 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
   async function validate() {
     setValidating(true); setError('');
     try {
-      const r = await api.post<{ ok: boolean; username?: string; error?: string }>(`/agents/${agentId}/telegram/validate-token`, { token });
+      const r = await api.post<{ ok: boolean; username?: string; error?: string }>(`/agents/${agentId}/telegram/validate-token`, { token: token.trim() });
       if (r.ok && r.username) setValidated({ username: r.username });
       else setError(friendlyTelegramError(r.error));
     } catch { setError('Could not reach the server to check the token. Try again in a moment.'); }
@@ -680,7 +706,7 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
   async function connect() {
     setConnecting(true);
     try {
-      await api.post(`/agents/${agentId}/telegram/connect`, { token, webhookDomain: window.location.host });
+      await api.post(`/agents/${agentId}/telegram/connect`, { token: token.trim(), webhookDomain: window.location.host });
       toast('Telegram bot connected', 'success');
       onRefresh();
     } catch (err) {
@@ -735,9 +761,12 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
         <SetupStep n={3}>Paste it below and validate.</SetupStep>
       </SetupSteps>
       <CopyClaudePromptButton onClick={() => copyTextToClipboard(buildTelegramClaudePrompt(agentId, window.location.host), 'Claude prompt copied')} />
-      <input value={token} onInput={(e) => { setToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
-        placeholder="Bot token from @BotFather"
-        class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+      <div>
+        <label class="block text-caption text-muted font-medium mb-1">Bot token from @BotFather</label>
+        <input value={token} onInput={(e) => { setToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
+          placeholder="123456789:AAExyz…"
+          class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+      </div>
       {error && <p class="text-caption text-danger">{error}</p>}
       {validated ? (
         <div class="space-y-3">
@@ -745,7 +774,7 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
           <Button class="w-full" onClick={connect} loading={connecting}>Connect Bot</Button>
         </div>
       ) : (
-        <Button variant="secondary" class="w-full" onClick={validate} loading={validating} disabled={!token}>Validate Token</Button>
+        <Button variant="secondary" class="w-full" onClick={validate} loading={validating} disabled={!token.trim()}>Validate Token</Button>
       )}
     </div>
   );
@@ -764,14 +793,20 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
   // every scope + event subscription correctly, so the operator never hand-wires
   // the app. Fetched lazily and only while disconnected.
   const [manifest, setManifest] = useState('');
+  const [manifestError, setManifestError] = useState(false);
+
+  function loadManifest() {
+    setManifestError(false);
+    api.get<{ manifest: object }>(`/agents/${agentId}/slack/manifest?domain=${encodeURIComponent(window.location.host)}`)
+      .then((r) => setManifest(JSON.stringify(r.manifest, null, 2)))
+      .catch(() => setManifestError(true));
+  }
 
   useEffect(() => {
     if (connected) return;
-    let cancelled = false;
-    api.get<{ manifest: object }>(`/agents/${agentId}/slack/manifest?domain=${encodeURIComponent(window.location.host)}`)
-      .then((r) => { if (!cancelled) setManifest(JSON.stringify(r.manifest, null, 2)); })
-      .catch(() => {});
-    return () => { cancelled = true; };
+    setManifest('');
+    loadManifest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, connected]);
 
   async function copyManifest() {
@@ -790,7 +825,7 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
   async function validate() {
     setValidating(true); setError('');
     try {
-      const r = await api.post<{ ok: boolean; appId?: string; error?: string }>(`/agents/${agentId}/slack/validate-token`, { botToken });
+      const r = await api.post<{ ok: boolean; appId?: string; error?: string }>(`/agents/${agentId}/slack/validate-token`, { botToken: botToken.trim() });
       if (r.ok && r.appId) setValidated({ appId: r.appId });
       else setError(friendlySlackError(r.error));
     } catch { setError('Could not reach the server to check the token. Try again in a moment.'); }
@@ -800,7 +835,7 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
   async function connect() {
     setConnecting(true);
     try {
-      await api.post(`/agents/${agentId}/slack/connect`, { botToken, signingSecret });
+      await api.post(`/agents/${agentId}/slack/connect`, { botToken: botToken.trim(), signingSecret: signingSecret.trim() });
       toast('Slack app connected', 'success');
       onRefresh();
     } catch (err) {
@@ -844,6 +879,9 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
       </div>
       <p class="text-body-sm text-secondary">One click copies the manifest and opens Slack. Paste it to create the app, then bring back two values. The manifest already has this agent's event URL filled in.</p>
       <Button variant="primary" class="w-full" onClick={copyAndOpenSlack} disabled={!manifest}>Copy manifest &amp; open Slack →</Button>
+      {manifestError && (
+        <p class="text-caption text-danger">Could not load the manifest. <button type="button" onClick={loadManifest} class="text-primary hover:underline">Retry</button></p>
+      )}
       <SetupSteps>
         <SetupStep n={1}>In Slack, choose <span class="font-semibold">From a manifest</span>, pick your workspace, paste, and create. If it says the URL "didn't respond", click <span class="font-semibold">Retry</span> once and it verifies.</SetupStep>
         <SetupStep n={2}>Open <span class="font-semibold">Install App</span> → <span class="font-semibold">Install to Workspace</span>.</SetupStep>
@@ -857,21 +895,28 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
           <button type="button" onClick={(e) => { e.preventDefault(); copyManifest(); }} disabled={!manifest}
             class="text-caption text-primary hover:underline disabled:opacity-40 disabled:no-underline">Copy</button>
         </summary>
-        <pre class="text-caption font-mono text-secondary px-3 pb-3 overflow-x-auto max-h-44 overflow-y-auto whitespace-pre">{manifest || 'Loading manifest…'}</pre>
+        <pre class="text-caption font-mono text-secondary px-3 pb-3 overflow-x-auto max-h-44 overflow-y-auto whitespace-pre">{manifest || (manifestError ? 'Could not load the manifest. Click Retry above.' : 'Loading manifest…')}</pre>
       </details>
       <p class="text-caption text-muted">Get these from your Slack app after installing it (steps 2 and 3 above):</p>
-      <input value={botToken} onInput={(e) => { setBotToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
-        placeholder="Bot User OAuth Token (xoxb-…)" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
-      <input value={signingSecret} onInput={(e) => setSigningSecret((e.target as HTMLInputElement).value)}
-        placeholder="Signing secret" type="password" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+      <div>
+        <label class="block text-caption text-muted font-medium mb-1">Bot User OAuth Token</label>
+        <input value={botToken} onInput={(e) => { setBotToken((e.target as HTMLInputElement).value); setValidated(null); setError(''); }}
+          placeholder="xoxb-…" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+      </div>
+      <div>
+        <label class="block text-caption text-muted font-medium mb-1">Signing secret</label>
+        <input value={signingSecret} onInput={(e) => setSigningSecret((e.target as HTMLInputElement).value)}
+          placeholder="••••••••••••••••" type="password" class="w-full px-3 py-2 bg-bg-elevated border border-border rounded-lg text-body-sm font-mono outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted" />
+      </div>
       {error && <p class="text-caption text-danger">{error}</p>}
       {validated ? (
         <div class="space-y-3">
           <Badge variant="success">Found: {validated.appId}</Badge>
-          <Button class="w-full" onClick={connect} loading={connecting} disabled={!signingSecret}>Connect App</Button>
+          {!signingSecret.trim() && <p class="text-caption text-muted">Also paste the Signing secret above to finish connecting.</p>}
+          <Button class="w-full" onClick={connect} loading={connecting} disabled={!signingSecret.trim()}>Connect App</Button>
         </div>
       ) : (
-        <Button variant="secondary" class="w-full" onClick={validate} loading={validating} disabled={!botToken}>Validate Token</Button>
+        <Button variant="secondary" class="w-full" onClick={validate} loading={validating} disabled={!botToken.trim()}>Validate Token</Button>
       )}
     </div>
   );
