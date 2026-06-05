@@ -31,6 +31,7 @@ export interface AuditEvent {
   action:
     | 'agent_turn'
     | 'playground_run'
+    | 'knowledge_answer'
     | 'tool_invoke'
     | 'memory_add'
     | 'memory_forget'

@@ -1233,9 +1233,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // Anthropic-only prompt caching — so you can compare how *the model itself*
   // answers, including the non-Anthropic families AWS serves on Bedrock.
 
-  // Catalog the picker shows. chat:read-gated like the Chat tab.
+  // Catalog the picker shows. Used by both the Playground (chat:read) and the
+  // Knowledge tab's grounded model test (vectors:read), so either capability
+  // can read it. The payload is model labels only, never secrets.
   router.get('/playground/models', async (c) => {
-    if (!(await hasCapability(c, 'chat:read'))) {
+    if (!(await hasCapability(c, 'chat:read')) && !(await hasCapability(c, 'vectors:read'))) {
       return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
     }
     return c.json({ models: listPlaygroundModels(process.env) });
@@ -1879,6 +1881,120 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn({ errMessage: msg }, 'vector search failed');
       return c.json({ error: 'search_failed', detail: msg }, 400);
+    }
+  });
+
+  // Grounded model test: retrieve from a scope, then have a chosen model answer
+  // USING those passages — so you can compare how different models respond with
+  // the knowledge base (the Knowledge tab's "test with a model"). One model per
+  // call; the SPA fans out for side-by-side compare and reuses it per turn for
+  // the grounded chat (history[]). Mirrors how the agent's s3_vectors_search
+  // tool formats passages so the test reflects real grounded behavior.
+  router.post('/vectors/answer', async (c) => {
+    if (!(await hasCapability(c, 'vectors:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'vectors:read' }, 403);
+    }
+    const body = await c.req
+      .json<{
+        query?: string;
+        scope?: string;
+        modelId?: string;
+        topK?: number;
+        history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      }>()
+      .catch(() => null);
+    const query = body?.query?.trim();
+    const modelId = body?.modelId ?? '';
+    if (!query) return c.json({ error: 'missing_query' }, 400);
+    const model = listPlaygroundModels(process.env).find((m) => m.id === modelId);
+    if (!model) return c.json({ error: 'unknown_model' }, 400);
+    const scope = body?.scope ?? 'default';
+    const topK = Math.min(body?.topK ?? 5, 20);
+
+    // Same safety gates as the Playground — this spends Bedrock money.
+    const killed = await isKillSwitchActive('bedrock_global');
+    if (killed.active) {
+      return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
+    }
+    const costCap = await isKillSwitchActive('cost_cap_per_day');
+    if (costCap.active) {
+      const capUsd = await getEffectiveCostCap();
+      const spendUsd = await getDailyCostUsd();
+      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+        return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
+      }
+    }
+
+    // Retrieve. A retrieval failure is its own (non-model) error.
+    let hits;
+    try {
+      const queryEmbedding = await embedOne(query);
+      hits = await vectorSearch({ scope, queryEmbedding, topK });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return c.json({ ok: false, modelId, error: 'retrieval_failed', detail: msg });
+    }
+
+    // Format passages the same way the agent tool does, so the model sees the
+    // knowledge in the same shape it would during a real run.
+    const passages = hits.map((h, i) => {
+      const m = h.row.metadata;
+      const cite = m.docTitle ?? m.source ?? m.docId;
+      return `[${i + 1}] (${h.score.toFixed(3)}) ${cite} #${m.chunkIndex}\n${h.row.text.trim()}`;
+    });
+    const context = passages.length
+      ? passages.join('\n\n')
+      : '(no relevant passages found in this scope)';
+    const systemPrompt =
+      'You answer questions strictly from the provided knowledge base passages. ' +
+      'Use ONLY the information in the passages and cite the ones you use like [1], [2]. ' +
+      'If the answer is not in the passages, say you do not have that information in the knowledge base.';
+    const userText = `Knowledge base passages (scope: ${scope}):\n\n${context}\n\nQuestion: ${query}`;
+    const history = (body?.history ?? [])
+      .slice(-10)
+      .map((t) => ({ role: t.role, content: [{ text: t.text }] }));
+
+    try {
+      const out = await converseTurn({
+        modelId,
+        systemPrompt,
+        userText,
+        history,
+        disableCache: true,
+        omitTemperature: true,
+        maxTokens: 1024,
+      });
+      const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      void writeAudit({
+        action: 'knowledge_answer',
+        surface: 'dashboard',
+        userId: dashboardIdentity(c),
+        detail: { modelId, provider: model.provider, scope, hits: hits.length },
+        result: 'ok',
+      });
+      return c.json({
+        ok: true,
+        modelId,
+        provider: model.provider,
+        name: model.name,
+        answer: out.text,
+        hits: hits.map((h) => ({
+          score: h.score,
+          text: h.row.text,
+          docTitle: h.row.metadata.docTitle ?? null,
+          source: h.row.metadata.source ?? null,
+          chunkIndex: h.row.metadata.chunkIndex,
+        })),
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        costUsd,
+        latencyMs: out.latencyMs,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errName = (err as { name?: string }).name ?? 'Error';
+      logger.warn({ modelId, scope, errName }, 'grounded answer failed');
+      return c.json({ ok: false, modelId, provider: model.provider, name: model.name, error: errName, detail: msg });
     }
   });
 

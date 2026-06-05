@@ -7,6 +7,7 @@ import { EmptyState } from '../components/EmptyState';
 import { EmptyBook } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
+import { KnowledgeModelTest } from '../components/KnowledgeModelTest';
 
 // Mirrors the GET /vectors `docs[]` shape (Doc in src/lib/vectors/store.ts).
 interface Doc { docId: string; title?: string; source?: string; chunkCount?: number; createdAt?: string }
@@ -349,6 +350,11 @@ export function Vectors() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Grounded model test — chat / compare models using this scope's knowledge */}
+      <div class="mb-6">
+        <KnowledgeModelTest scope={scope} />
       </div>
 
       {/* Document list */}
