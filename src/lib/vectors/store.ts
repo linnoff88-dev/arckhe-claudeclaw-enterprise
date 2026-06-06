@@ -42,7 +42,30 @@ export async function presignUploadUrl(key: string): Promise<string> {
   if (!BUCKET) throw new Error('VECTORS_BUCKET env var not set');
   // No ContentType in the signature so the browser's auto Content-Type header
   // can't cause a signature mismatch; we only read the bytes back.
-  return getSignedUrl(s3(), new PutObjectCommand({ Bucket: BUCKET, Key: key }), { expiresIn: 300 });
+  const cmd = new PutObjectCommand({ Bucket: BUCKET, Key: key });
+  // getSignedUrl resolves credentials from the ECS task role; on a Fargate
+  // task that endpoint can blip mid credential-refresh, which surfaced as an
+  // opaque "presign_failed" with no retry. One short retry turns a transient
+  // credential hiccup into a non-event.
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await getSignedUrl(s3(), cmd, { expiresIn: 300 });
+    } catch (err) {
+      lastErr = err;
+      logger.warn(
+        { attempt, errMessage: err instanceof Error ? err.message : String(err) },
+        'presign upload url failed; retrying',
+      );
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+/** s3:// URI for a staging object, used to hand audio files to Transcribe. */
+export function objectS3Uri(key: string): string {
+  if (!BUCKET) throw new Error('VECTORS_BUCKET env var not set');
+  return `s3://${BUCKET}/${key}`;
 }
 
 /** Make a sanitized, namespaced staging key for a browser upload. */

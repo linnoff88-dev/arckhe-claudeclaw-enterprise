@@ -24,6 +24,13 @@ export class DocxExtractionError extends Error {
   }
 }
 
+export class PptxExtractionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PptxExtractionError';
+  }
+}
+
 interface PdfTextResult {
   text: string;
   pages: number;
@@ -96,4 +103,84 @@ export async function extractDocxText(buffer: Buffer): Promise<DocxTextResult> {
   const text = (out.value ?? '').trim();
   logger.info({ chars: text.length }, 'docx extracted');
   return { text };
+}
+
+interface PptxTextResult {
+  text: string;
+  /** Number of slides that contributed text. */
+  slides: number;
+}
+
+/** Decode the small set of XML entities that appear in DrawingML <a:t> runs. */
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    // Ampersand last so we don't double-decode the entities above.
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Extract slide text from a .pptx. PPTX is an OOXML zip; each slide is
+ * `ppt/slides/slideN.xml` and the visible text lives in DrawingML `<a:t>`
+ * runs. We unzip with jszip (already a dependency via mammoth's peer set),
+ * pull every `<a:t>` per slide in slide order, and join. Speaker notes
+ * (`ppt/notesSlides/*`) are intentionally skipped — they're rarely the
+ * knowledge payload and add noise. No new dependency required.
+ */
+export async function extractPptxText(buffer: Buffer): Promise<PptxTextResult> {
+  if (buffer.length < 4) {
+    throw new PptxExtractionError('empty buffer');
+  }
+  // PPTX (like DOCX) is a zip; first four bytes are PK\x03\x04.
+  if (
+    buffer[0] !== 0x50 ||
+    buffer[1] !== 0x4b ||
+    buffer[2] !== 0x03 ||
+    buffer[3] !== 0x04
+  ) {
+    throw new PptxExtractionError('not a PPTX (missing PK zip magic)');
+  }
+  // jszip is a CommonJS `export =` module; under esModuleInterop the
+  // constructor is the synthesized default. Cast through unknown so tsc
+  // accepts the interop shape (matches how xray.ts handles CJS defaults).
+  const { default: JSZip } = (await import('jszip')) as unknown as {
+    default: typeof import('jszip');
+  };
+  let zip: Awaited<ReturnType<typeof JSZip.loadAsync>>;
+  try {
+    zip = await JSZip.loadAsync(buffer);
+  } catch (err) {
+    throw new PptxExtractionError(
+      `could not open PPTX archive: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  // Collect slide files and sort by their numeric index so slide order is
+  // preserved (slide2 before slide10).
+  const slideFiles = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => {
+      const na = Number(a.match(/slide(\d+)\.xml$/)?.[1] ?? 0);
+      const nb = Number(b.match(/slide(\d+)\.xml$/)?.[1] ?? 0);
+      return na - nb;
+    });
+  if (slideFiles.length === 0) {
+    throw new PptxExtractionError('no slides found in PPTX (ppt/slides/slideN.xml absent)');
+  }
+  const slideTexts: string[] = [];
+  for (const name of slideFiles) {
+    const xml = await zip.files[name].async('string');
+    // Pull the text of every <a:t>…</a:t> run. The regex is namespace-tolerant
+    // (matches a:t or any prefix) and dot-all over the run body.
+    const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((m) => decodeXmlEntities(m[1]));
+    const slideText = runs.join(' ').replace(/[ \t]+/g, ' ').trim();
+    if (slideText.length > 0) slideTexts.push(slideText);
+  }
+  const text = slideTexts.join('\n\n').trim();
+  logger.info({ slides: slideTexts.length, chars: text.length }, 'pptx extracted');
+  return { text, slides: slideTexts.length };
 }

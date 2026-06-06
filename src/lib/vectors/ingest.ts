@@ -2,14 +2,19 @@
  * Ingest pipeline: raw text → chunks → embeddings → S3 vector index.
  *
  * Supported input formats (auto-detected by extension or explicit hint):
- *   .txt   plain text
- *   .md    markdown (stripped to text first)
- *   .html  HTML (tags removed)
+ *   .txt              plain text
+ *   .md               markdown (stripped to text first)
+ *   .html             HTML (tags removed)
+ *   .pdf              binary, extracted with pdf-parse (per-page → page-tagged chunks)
+ *   .docx             binary, extracted with mammoth
+ *   .pptx             binary, slide text extracted with jszip
+ *   .mp3/.m4a/.wav/…  audio, transcribed with Amazon Transcribe upstream and
+ *                     handed to this pipeline as the transcript text (format
+ *                     'audio'); the HTTP layer owns the transcription step.
  *
- * PDF / DOCX are deliberately out of scope here; for those, the user
- * uploads via Telegram or Slack and the multimodal Bedrock path handles
- * extraction inline. Wiring a heavyweight PDF parser into the Fargate
- * task wasn't worth the deploy complexity for v1.
+ * Binary formats (pdf/docx/pptx) arrive as base64 in `contentBase64`. Audio is
+ * transcribed to text BEFORE ingest (see the /ingest/stream handler), so by the
+ * time it reaches here it's just text tagged with format 'audio'.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -21,10 +26,17 @@ import {
   type VectorMetadata,
   type VectorRow,
 } from './store.js';
-import { extractDocxText, extractPdfText } from './extractors.js';
+import { extractDocxText, extractPdfText, extractPptxText } from './extractors.js';
 import { logger } from '../../observability/logger.js';
 
-export type IngestFormat = 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
+export type IngestFormat =
+  | 'text'
+  | 'markdown'
+  | 'html'
+  | 'pdf'
+  | 'docx'
+  | 'pptx'
+  | 'audio';
 
 export interface IngestRequest {
   /** Logical corpus partition, e.g. "default", "agent:ops". */
@@ -90,6 +102,16 @@ export async function ingestDocument(
     }
     const out = await extractDocxText(Buffer.from(req.contentBase64, 'base64'));
     text = out.text;
+  } else if (format === 'pptx') {
+    if (!req.contentBase64) {
+      throw new Error('contentBase64 required for pptx ingest');
+    }
+    const out = await extractPptxText(Buffer.from(req.contentBase64, 'base64'));
+    text = out.text;
+  } else if (format === 'audio') {
+    // Audio is transcribed to text by the HTTP layer before it reaches here;
+    // `content` is the transcript. We never receive raw audio bytes in ingest.
+    text = req.content ?? '';
   } else if (format === 'markdown') {
     text = markdownToText(req.content ?? '');
   } else if (format === 'html') {
@@ -169,12 +191,18 @@ export async function removeDocument(
   await deleteDocument(scope, docId);
 }
 
-function detectFormat(source?: string): IngestFormat {
+// Audio extensions Amazon Transcribe can handle (mapped to a MediaFormat in
+// the transcriber). Kept in sync with FORMAT_MAP in transcribe/transcriber.ts.
+const AUDIO_EXTS = ['.mp3', '.m4a', '.wav', '.ogg', '.oga', '.flac', '.webm', '.mp4'];
+
+export function detectFormat(source?: string): IngestFormat {
   if (!source) return 'text';
   const lower = source.toLowerCase();
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
   if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.docx')) return 'docx';
+  if (lower.endsWith('.pptx')) return 'pptx';
+  if (AUDIO_EXTS.some((ext) => lower.endsWith(ext))) return 'audio';
   return 'text';
 }

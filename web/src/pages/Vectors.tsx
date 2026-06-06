@@ -14,16 +14,37 @@ interface Doc { docId: string; title?: string; source?: string; chunkCount?: num
 interface AgentScope { id: string; displayName: string }
 interface Hit { score: number; text: string; docId: string; docTitle: string | null; source: string | null; chunkIndex: number; page?: number | null }
 
-function formatForFile(name: string): 'pdf' | 'docx' | 'markdown' | 'text' {
+type UploadFormat = 'pdf' | 'docx' | 'pptx' | 'audio' | 'markdown' | 'html' | 'text';
+
+// Audio extensions Amazon Transcribe can handle (kept in sync with the
+// backend's detectFormat / transcriber FORMAT_MAP).
+const AUDIO_EXTS = ['.mp3', '.m4a', '.wav', '.ogg', '.oga', '.flac', '.webm', '.mp4'];
+// Everything the pipeline can ingest. Used for both the <input accept> and the
+// client-side guard so an unsupported drop fails loudly instead of silently
+// being treated as plain text (which produced garbage chunks).
+const ACCEPTED_EXTS = ['.pdf', '.docx', '.pptx', '.txt', '.md', '.markdown', '.html', '.htm', ...AUDIO_EXTS];
+// Max upload size. Binary docs are base64'd into the task's memory, so cap well
+// under the Fargate task memory; mirrors MAX_DOC_BYTES in the ingest handler.
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+function formatForFile(name: string): UploadFormat {
   const lower = name.toLowerCase();
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.docx')) return 'docx';
-  if (lower.endsWith('.md')) return 'markdown';
+  if (lower.endsWith('.pptx')) return 'pptx';
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+  if (AUDIO_EXTS.some((ext) => lower.endsWith(ext))) return 'audio';
   return 'text';
 }
 
+function isAcceptedFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return ACCEPTED_EXTS.some((ext) => lower.endsWith(ext));
+}
+
 // ── The transparent ingest pipeline ─────────────────────────────────
-type Stage = 'read' | 'upload' | 'extract' | 'chunk' | 'embed' | 'index' | 'done' | 'error';
+type Stage = 'read' | 'upload' | 'transcribe' | 'extract' | 'chunk' | 'embed' | 'index' | 'done' | 'error';
 interface Job {
   id: string;
   name: string;
@@ -32,6 +53,8 @@ interface Job {
   embedDone?: number;
   embedTotal?: number;
   error?: string;
+  /** Kept so a failed upload can be retried without re-picking the file. */
+  file?: File;
 }
 
 // Visible steps in the stepper (upload folds into "Read").
@@ -46,7 +69,8 @@ const STEPS: { label: string; icon: string }[] = [
 function visibleIndex(stage: Stage): number {
   switch (stage) {
     case 'read': case 'upload': return 0;
-    case 'extract': return 1;
+    // Transcription is the audio equivalent of text extraction — same column.
+    case 'transcribe': case 'extract': return 1;
     case 'chunk': return 2;
     case 'embed': return 3;
     case 'index': return 4;
@@ -58,6 +82,7 @@ function progressPct(j: Job): number {
   switch (j.stage) {
     case 'read': return 6;
     case 'upload': return 14;
+    case 'transcribe': return 20;
     case 'extract': return 26;
     case 'chunk': return 40;
     case 'embed': return j.embedTotal ? 40 + Math.round(52 * (j.embedDone ?? 0) / j.embedTotal) : 46;
@@ -71,6 +96,7 @@ function caption(j: Job): string {
   switch (j.stage) {
     case 'read': return 'Reading file…';
     case 'upload': return 'Uploading…';
+    case 'transcribe': return 'Transcribing audio…';
     case 'extract': return 'Extracting text…';
     case 'chunk': return `Split into ${j.chunks ?? 0} chunks`;
     case 'embed': return `Embedding ${j.embedDone ?? 0}/${j.embedTotal ?? '…'} chunks…`;
@@ -81,7 +107,7 @@ function caption(j: Job): string {
   }
 }
 
-function PipelineCard({ job, onDismiss }: { job: Job; onDismiss: () => void }) {
+function PipelineCard({ job, onDismiss, onRetry }: { job: Job; onDismiss: () => void; onRetry: () => void }) {
   const cvi = visibleIndex(job.stage);
   const isError = job.stage === 'error';
   const isDone = job.stage === 'done';
@@ -92,6 +118,9 @@ function PipelineCard({ job, onDismiss }: { job: Job; onDismiss: () => void }) {
         <span class="text-body-sm font-medium text-primary truncate">{job.name}</span>
         <div class="flex items-center gap-2 shrink-0">
           <span class={`text-caption font-medium ${isError ? 'text-danger' : isDone ? 'text-success' : 'text-secondary'}`}>{caption(job)}</span>
+          {isError && job.file && (
+            <button onClick={onRetry} class="text-caption font-medium text-primary hover:underline" aria-label="Retry upload">Retry</button>
+          )}
           {(isDone || isError) && (
             <button onClick={onDismiss} class="text-muted hover:text-primary text-caption" aria-label="Dismiss">✕</button>
           )}
@@ -177,10 +206,26 @@ export function Vectors() {
   function dismissJob(id: string) {
     setJobs((prev) => prev.filter((j) => j.id !== id));
   }
+  function retryJob(id: string) {
+    const job = jobs.find((j) => j.id === id);
+    if (!job?.file) return;
+    dismissJob(id);
+    void uploadOne(job.file);
+  }
 
   async function uploadOne(file: File) {
     const id = `${file.name}-${Date.now()}-${Math.round(performance.now())}`;
-    setJobs((prev) => [...prev, { id, name: file.name, stage: 'upload' }]);
+    setJobs((prev) => [...prev, { id, name: file.name, stage: 'upload', file }]);
+    // Guard up front so an unsupported type or oversized file fails with a clear
+    // reason instead of silently becoming garbage chunks or erroring deep in S3.
+    if (!isAcceptedFile(file.name)) {
+      patchJob(id, { stage: 'error', error: `Unsupported file type — accepted: ${ACCEPTED_EXTS.join(', ')}` });
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      patchJob(id, { stage: 'error', error: `File is ${(file.size / 1024 / 1024).toFixed(1)}MB, over the ${(MAX_UPLOAD_BYTES / 1024 / 1024).toFixed(0)}MB limit` });
+      return;
+    }
     try {
       const format = formatForFile(file.name);
       // 1) Get a presigned URL and PUT the file straight to S3, bypassing the
@@ -301,13 +346,13 @@ export function Vectors() {
           <button class="text-primary font-medium hover:underline" onClick={() => fileInputRef.current?.click()}>browse</button>
           {' '}— uploading to <span class="font-medium text-primary">{scopeLabel}</span>
         </p>
-        <p class="text-caption text-muted mt-1">.pdf, .docx, .txt, .md · agents search their own scope plus Shared</p>
+        <p class="text-caption text-muted mt-1">.pdf, .docx, .pptx, .txt, .md, .html, audio (.mp3/.m4a/.wav…) · up to 50MB · agents search their own scope plus Shared</p>
         <input
           ref={fileInputRef}
           type="file"
           multiple
           class="hidden"
-          accept=".pdf,.docx,.txt,.md"
+          accept={ACCEPTED_EXTS.join(',')}
           onChange={(e) => { handleFiles((e.target as HTMLInputElement).files); (e.target as HTMLInputElement).value = ''; }}
         />
       </div>
@@ -315,7 +360,7 @@ export function Vectors() {
       {/* Live pipeline cards */}
       {jobs.length > 0 && (
         <div class="space-y-2 mb-6">
-          {jobs.map((j) => <PipelineCard key={j.id} job={j} onDismiss={() => dismissJob(j.id)} />)}
+          {jobs.map((j) => <PipelineCard key={j.id} job={j} onDismiss={() => dismissJob(j.id)} onRetry={() => retryJob(j.id)} />)}
         </div>
       )}
 
@@ -360,7 +405,7 @@ export function Vectors() {
       {/* Document list */}
       {!loading && docs.length === 0 ? (
         <div class="bg-surface border border-border rounded-xl p-8 border-dashed">
-          <EmptyState icon={<EmptyBook />} title="No documents" description="Drop .pdf, .docx, .txt, or .md files above to build this scope's knowledge base." />
+          <EmptyState icon={<EmptyBook />} title="No documents" description="Drop .pdf, .docx, .pptx, .txt, .md, .html, or audio files above to build this scope's knowledge base." />
         </div>
       ) : (
         <div class="bg-surface border border-border rounded-xl overflow-hidden">

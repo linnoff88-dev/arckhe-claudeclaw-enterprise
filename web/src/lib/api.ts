@@ -116,8 +116,15 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
       throw new Error('unauthorized');
     }
     if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(body.error ?? `HTTP ${res.status}`);
+      const body = (await res.json().catch(() => ({ error: res.statusText }))) as {
+        error?: string;
+        detail?: string;
+      };
+      const base = body.error ?? `HTTP ${res.status}`;
+      // Surface the backend's `detail` when present — e.g. presign/ingest
+      // failures carry the real reason there, and dropping it left the UI
+      // showing only an opaque code like "presign_failed".
+      throw new Error(body.detail && body.detail !== base ? `${base}: ${body.detail}` : base);
     }
     return res.json() as Promise<T>;
   };

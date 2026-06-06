@@ -88,7 +88,7 @@ import {
   type SessionEnrichment,
 } from '../../lib/state/sessions-repo.js';
 import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
-import { ingestDocument, removeDocument } from '../../lib/vectors/ingest.js';
+import { ingestDocument, removeDocument, detectFormat, type IngestFormat } from '../../lib/vectors/ingest.js';
 import {
   listDocuments,
   search as vectorSearch,
@@ -97,8 +97,10 @@ import {
   isUploadKey,
   getObjectBuffer,
   deleteObject,
+  objectS3Uri,
 } from '../../lib/vectors/store.js';
 import { embedOne } from '../../lib/vectors/embedder.js';
+import { transcribeAudio } from '../../lib/transcribe/transcriber.js';
 import {
   listScheduledTasksForAgent,
   cancelScheduledTask,
@@ -1792,7 +1794,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       const url = await presignUploadUrl(key);
       return c.json({ url, key });
     } catch (err) {
-      return c.json({ error: 'presign_failed', detail: err instanceof Error ? err.message : String(err) }, 400);
+      // Log it: this used to fail silently (no log line), so an operator hitting
+      // "presign_failed" in the UI had nothing to debug against.
+      const detail = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: detail, filename: body?.filename ?? null }, 'presign upload url failed');
+      return c.json({ error: 'presign_failed', detail }, 400);
     }
   });
 
@@ -1810,13 +1816,30 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         docTitle?: string;
         source?: string;
         scope?: string;
-        format?: 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
+        format?: IngestFormat;
         tags?: string[];
       }>()
       .catch(() => null);
     if (!body || (!body.content && !body.contentBase64 && !body.s3Key)) {
       return c.json({ error: 'missing_content_contentBase64_or_s3Key' }, 400);
     }
+    // Size ceilings for staged uploads. Binary docs are loaded fully into the
+    // task's memory and base64'd (~1.33x), so we cap them well under the
+    // Fargate task memory. Audio is streamed to Transcribe, not held in
+    // memory, so it gets a higher ceiling — but note the transcriber's own
+    // ~60s wait window bounds how long an audio file can practically be.
+    const MAX_DOC_BYTES = 50 * 1024 * 1024;
+    // Map a filename to an audio MIME the transcriber understands.
+    const audioMimeFor = (name: string): string | undefined => {
+      const l = name.toLowerCase();
+      if (l.endsWith('.mp3')) return 'audio/mp3';
+      if (l.endsWith('.m4a') || l.endsWith('.mp4')) return 'audio/mp4';
+      if (l.endsWith('.wav')) return 'audio/wav';
+      if (l.endsWith('.ogg') || l.endsWith('.oga')) return 'audio/ogg';
+      if (l.endsWith('.flac')) return 'audio/flac';
+      if (l.endsWith('.webm')) return 'audio/webm';
+      return undefined;
+    };
     const enc = new TextEncoder();
     const stream = new ReadableStream({
       async start(controller) {
@@ -1826,16 +1849,42 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         try {
           let content = body.content;
           let contentBase64 = body.contentBase64;
+          const fmt: IngestFormat = body.format ?? detectFormat(body.docTitle ?? body.source);
           // Pull the bytes from the staging upload when an s3Key is given.
           if (body.s3Key) {
             if (!isUploadKey(body.s3Key)) {
               send({ stage: 'error', detail: 'invalid upload key' });
               return;
             }
-            const buf = await getObjectBuffer(body.s3Key);
-            const fmt = body.format ?? 'text';
-            if (fmt === 'pdf' || fmt === 'docx') contentBase64 = buf.toString('base64');
-            else content = buf.toString('utf8');
+            if (fmt === 'audio') {
+              // Audio never enters the task's memory — Transcribe reads it
+              // straight from S3. Emit a 'transcribe' stage so the UI shows
+              // what's happening (it can take a while), then ingest the text.
+              send({ stage: 'transcribe' });
+              const mimeType = audioMimeFor(body.docTitle ?? body.s3Key);
+              const { transcript } = await transcribeAudio({
+                s3Uri: objectS3Uri(body.s3Key),
+                mimeType,
+                jobNameSuffix: 'kb-ingest',
+              });
+              if (!transcript.trim()) {
+                send({ stage: 'error', detail: 'transcription produced no text (silent or unintelligible audio?)' });
+                return;
+              }
+              content = transcript;
+            } else {
+              const buf = await getObjectBuffer(body.s3Key);
+              const limit = MAX_DOC_BYTES;
+              if (buf.length > limit) {
+                send({
+                  stage: 'error',
+                  detail: `file is ${(buf.length / 1024 / 1024).toFixed(1)}MB, over the ${(limit / 1024 / 1024).toFixed(0)}MB limit for ${fmt} ingest`,
+                });
+                return;
+              }
+              if (fmt === 'pdf' || fmt === 'docx' || fmt === 'pptx') contentBase64 = buf.toString('base64');
+              else content = buf.toString('utf8');
+            }
           }
           const result = await ingestDocument(
             {
