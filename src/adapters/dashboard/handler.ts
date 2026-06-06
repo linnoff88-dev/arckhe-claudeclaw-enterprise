@@ -1747,6 +1747,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.post('/ingest', async (c) => {
+    // Ingest mutates the knowledge base — gated on agents:write per the
+    // documented capability model (vectors:read is list-only).
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const body = await c.req
       .json<{
         content?: string;
@@ -1755,7 +1760,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         docTitle?: string;
         source?: string;
         scope?: string;
-        format?: 'text' | 'markdown' | 'html' | 'pdf' | 'docx';
+        format?: IngestFormat;
         tags?: string[];
       }>()
       .catch(() => null);
@@ -1772,6 +1777,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         ...(body.scope ? { scope: body.scope } : {}),
         ...(body.format ? { format: body.format } : {}),
         ...(body.tags ? { tags: body.tags } : {}),
+      });
+      void writeAudit({
+        action: 'knowledge_ingest',
+        surface: 'dashboard',
+        userId: dashboardIdentity(c),
+        detail: {
+          docId: result.docId,
+          scope: result.scope,
+          chunks: result.chunks,
+          ...(body.docTitle ? { docTitle: body.docTitle } : {}),
+          ...(body.source ? { source: body.source } : {}),
+          ...(body.format ? { format: body.format } : {}),
+        },
+        result: 'ok',
       });
       return c.json(result);
     } catch (err) {
@@ -1807,6 +1826,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // transparently. Accepts inline content/contentBase64 (small files) OR an
   // s3Key from a presigned upload (large files / PDFs). Mirrors the war-room SSE.
   router.post('/ingest/stream', async (c) => {
+    // Ingest mutates the knowledge base — gated on agents:write per the
+    // documented capability model (vectors:read is list-only).
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const body = await c.req
       .json<{
         content?: string;
@@ -1900,6 +1924,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             (ev) => send(ev),
           );
           send({ stage: 'done', docId: result.docId, chunks: result.chunks });
+          void writeAudit({
+            action: 'knowledge_ingest',
+            surface: 'dashboard',
+            userId: dashboardIdentity(c),
+            detail: {
+              docId: result.docId,
+              scope: result.scope,
+              chunks: result.chunks,
+              ...(body.docTitle ? { docTitle: body.docTitle } : {}),
+              ...(body.source ? { source: body.source } : {}),
+              format: fmt,
+            },
+            result: 'ok',
+          });
           // Clean up the staging object once it's safely indexed.
           if (body.s3Key) void deleteObject(body.s3Key);
         } catch (err) {
@@ -2065,9 +2103,21 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.delete('/vectors/:scope/:docId', async (c) => {
+    // Deleting a knowledge doc is a mutation — gated on agents:write per the
+    // documented model. This route previously had NO capability check.
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const scope = c.req.param('scope');
     const docId = c.req.param('docId');
     await removeDocument(scope, docId);
+    void writeAudit({
+      action: 'knowledge_delete',
+      surface: 'dashboard',
+      userId: dashboardIdentity(c),
+      detail: { scope, docId },
+      result: 'ok',
+    });
     return c.json({ ok: true, scope, docId });
   });
 
