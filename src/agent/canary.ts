@@ -18,7 +18,11 @@ import { runAgentTurn, KillSwitchActiveError } from './agent-loop.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 
 const CANARY_INTERVAL_MS = 5 * 60 * 1000;
-const CANARY_PROMPT = 'canary: reply with the exact word "alive".';
+// Phrasing matters: the imperative "reply with the exact word X" pattern trips
+// the Bedrock guardrail's PROMPT_ATTACK filter (HIGH input strength) as a
+// low-confidence prompt-injection, blocking every canary and faking an outage.
+// This softer phrasing passes the guardrail while still eliciting "alive".
+const CANARY_PROMPT = 'Reply with alive to confirm you are up.';
 const CANARY_CHAT_ID = 'system:canary';
 
 let timer: NodeJS.Timeout | null = null;
