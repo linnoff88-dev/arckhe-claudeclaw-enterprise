@@ -34,6 +34,7 @@ export interface AuditEvent {
     | 'knowledge_answer'
     | 'knowledge_ingest'
     | 'knowledge_delete'
+    | 'hive_note_logged'
     | 'tool_invoke'
     | 'memory_add'
     | 'memory_forget'

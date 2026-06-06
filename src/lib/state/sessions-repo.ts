@@ -21,10 +21,47 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { ddb } from './ddb.js';
 import { ingestEvictedTurns } from '../../agent/memory-ingest.js';
+import { getConfig } from './runtime-config-repo.js';
 
 const TABLE = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 const MAX_TURNS = 20;
 const TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+// Default ingest cadence: distill the conversation into memory every N turns,
+// runtime-tunable via runtime-config `memory/ingest_every_n_turns`. Clamped to
+// [2, MAX_TURNS] so a turn can never evict off the window before it is ingested.
+const DEFAULT_INGEST_EVERY_N = 8;
+
+/** Parse + clamp the configured ingest cadence. Exported for tests. */
+export function clampIngestEveryN(raw: string | undefined): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_INGEST_EVERY_N;
+  return Math.max(2, Math.min(MAX_TURNS, Math.floor(n)));
+}
+
+async function ingestEveryN(): Promise<number> {
+  const raw = await getConfig('memory', 'ingest_every_n_turns').catch(() => undefined);
+  return clampIngestEveryN(raw);
+}
+
+/**
+ * Decide whether to run a memory-ingest pass and how many trailing turns to
+ * feed it. Pure (no IO) so it is unit-testable. `pendingCount` is the number of
+ * not-yet-ingested turns still present in the live window. We ingest when at
+ * least 2 turns are pending AND either the cadence threshold is hit OR turns
+ * are about to be evicted off the window (the backstop that guarantees no turn
+ * is ever dropped without being summarized first).
+ */
+export function decideIngest(a: {
+  turnsTotal: number;
+  turnsIngested: number;
+  evictedCount: number;
+  everyN: number;
+  windowLen: number;
+}): { ingest: boolean; pendingCount: number } {
+  const pendingCount = Math.max(0, Math.min(a.turnsTotal - a.turnsIngested, a.windowLen));
+  const ingest = pendingCount >= 2 && (a.evictedCount > 0 || pendingCount >= a.everyN);
+  return { ingest, pendingCount };
+}
 
 export interface Turn {
   role: 'user' | 'assistant';
@@ -48,6 +85,10 @@ export interface Session {
   createdAt?: number;
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
   userId?: string;
+  /** Cumulative count of all turns ever appended (survives window trimming). */
+  turnsTotal?: number;
+  /** High-water mark: count of turns already summarized into memory. */
+  turnsIngested?: number;
 }
 
 function pk(agentId: string): string {
@@ -84,6 +125,8 @@ export async function getSession(
     createdAt: out.Item.createdAt as number | undefined,
     surface: out.Item.surface as Session['surface'],
     userId: out.Item.userId as string | undefined,
+    turnsTotal: out.Item.turnsTotal as number | undefined,
+    turnsIngested: out.Item.turnsIngested as number | undefined,
   };
 }
 
@@ -114,8 +157,26 @@ export async function appendTurns(
   const combined = [...(existing?.turns ?? []), ...newTurns];
   const merged = combined.slice(-MAX_TURNS);
   const evicted = combined.slice(0, Math.max(0, combined.length - MAX_TURNS));
-  if (evicted.length >= 2) {
-    void ingestEvictedTurns({ agentId, chatId, evicted });
+
+  // Memory ingest on a high-water mark: summarize the conversation into memory
+  // every N turns (runtime-tunable) and ALWAYS before any turn evicts off the
+  // window. This captures short conversations too, not only >MAX_TURNS ones.
+  // `turnsTotal` is cumulative (survives trimming); for sessions created before
+  // this field existed we seed it from the current window length.
+  const prevTotal = existing?.turnsTotal ?? existing?.turns?.length ?? 0;
+  const turnsTotal = prevTotal + newTurns.length;
+  let turnsIngested = existing?.turnsIngested ?? 0;
+  const decision = decideIngest({
+    turnsTotal,
+    turnsIngested,
+    evictedCount: evicted.length,
+    everyN: await ingestEveryN(),
+    windowLen: combined.length,
+  });
+  if (decision.ingest) {
+    const pending = combined.slice(-decision.pendingCount);
+    void ingestEvictedTurns({ agentId, chatId, evicted: pending });
+    turnsIngested = turnsTotal;
   }
   const now = Math.floor(Date.now() / 1000);
   const existingCount = existing?.messageCount ?? 0;
@@ -144,6 +205,8 @@ export async function appendTurns(
         createdAt: existing?.createdAt ?? now,
         ...(enrichment?.surface ? { surface: enrichment.surface } : existing?.surface ? { surface: existing.surface } : {}),
         ...(enrichment?.userId ? { userId: enrichment.userId } : existing?.userId ? { userId: existing.userId } : {}),
+        turnsTotal,
+        turnsIngested,
         updatedAt: now,
         ttl: now + TTL_SECONDS,
       },
@@ -213,15 +276,27 @@ export async function setWarroomMode(
 
 /** /newchat — wipe history but keep the row so model override persists. */
 export async function clearSession(agentId: string, chatId: string): Promise<void> {
+  // Flush any un-ingested tail before wiping, so closing a short conversation
+  // (one that never hit the cadence threshold) still captures its memory.
+  const existing = await getSession(agentId, chatId);
+  if (existing && existing.turns.length > 0) {
+    const total = existing.turnsTotal ?? existing.turns.length;
+    const pendingCount = Math.max(0, Math.min(total - (existing.turnsIngested ?? 0), existing.turns.length));
+    if (pendingCount >= 2) {
+      void ingestEvictedTurns({ agentId, chatId, evicted: existing.turns.slice(-pendingCount) });
+    }
+  }
   const now = Math.floor(Date.now() / 1000);
   await ddb().send(
     new UpdateCommand({
       TableName: TABLE,
       Key: { PK: pk(agentId), SK: sk(chatId) },
-      UpdateExpression: 'SET turns = :empty, updatedAt = :u, #t = :t',
+      // Reset the ingest counters — /newchat starts a fresh conversation.
+      UpdateExpression: 'SET turns = :empty, turnsTotal = :z, turnsIngested = :z, updatedAt = :u, #t = :t',
       ExpressionAttributeNames: { '#t': 'ttl' },
       ExpressionAttributeValues: {
         ':empty': [],
+        ':z': 0,
         ':u': now,
         ':t': now + TTL_SECONDS,
       },

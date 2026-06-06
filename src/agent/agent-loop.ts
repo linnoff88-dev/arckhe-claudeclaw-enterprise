@@ -105,7 +105,11 @@ async function buildSystemPrompt(
       .map((e) => {
         const day = (e.ts ?? '').slice(0, 10);
         const where = `${e.authorAgentId}${e.topic ? `/${e.topic}` : ''}`;
-        return `- [${day}] (${where}) ${e.content.slice(0, 280)}`;
+        // Neutralize angle brackets so a note can't close </hive_context> and
+        // inject pseudo-structure into the system prompt (boundary defense for
+        // every note source, manual or auto-promoted).
+        const safe = e.content.slice(0, 280).replace(/</g, '‹').replace(/>/g, '›');
+        return `- [${day}] (${where}) ${safe}`;
       })
       .join('\n');
     sections.push(
