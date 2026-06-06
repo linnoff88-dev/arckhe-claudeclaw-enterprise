@@ -179,6 +179,7 @@ describe('route-drift guard', () => {
       'cost:write': 'operator',
       'members:read': 'operator',
       'posture:read': 'operator',
+      'compliance:read': 'operator',
       'integrations:read': 'operator',
       'members:write': 'admin',
       'security:read': 'admin',
