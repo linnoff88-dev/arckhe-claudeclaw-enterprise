@@ -403,11 +403,36 @@ export interface FrameworkResult {
   controls: EvaluatedControl[];
 }
 
+export interface ScanArea {
+  id: string;
+  label: string;
+  total: number;
+  ok: number;
+  warn: number;
+  crit: number;
+  unknown: number;
+}
+
 export interface ComplianceSummary {
   generatedAt: string;
   evidenceCount: number;
   disclaimer: string;
   frameworks: FrameworkResult[];
+  scan: { areas: ScanArea[] };
+}
+
+export interface RemediationBrief {
+  generatedAt: string;
+  markdown: string;
+  stats: {
+    soc2Score: number;
+    hipaaScore: number;
+    met: number;
+    partial: number;
+    gap: number;
+    unknown: number;
+    manual: number;
+  };
 }
 
 export interface ControlAnalysis {
@@ -616,6 +641,7 @@ export const api = {
   // invokes a model, so it bypasses the GET cache (POST).
   compliance: {
     summary: (signal?: AbortSignal) => request<ComplianceSummary>('/compliance/summary', {}, signal),
+    brief: (signal?: AbortSignal) => request<RemediationBrief>('/compliance/brief', {}, signal),
     analyze: (controlId: string, signal?: AbortSignal) =>
       request<ControlAnalysis>(
         '/compliance/analyze',

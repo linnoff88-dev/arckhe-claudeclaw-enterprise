@@ -74,8 +74,10 @@ describe('compliance router contract', () => {
     expect(res.status).toBe(200);
     const json = await readJson(res);
 
-    expect(Object.keys(json).sort()).toEqual(['disclaimer', 'evidenceCount', 'frameworks', 'generatedAt']);
+    expect(Object.keys(json).sort()).toEqual(['disclaimer', 'evidenceCount', 'frameworks', 'generatedAt', 'scan']);
     expect(json.frameworks.map((f: Rec) => f.id)).toEqual(['soc2', 'hipaa']);
+    // Per-domain scan tally drives the scanning visual.
+    expect(json.scan.areas.find((a: Rec) => a.id === 'encryption')).toMatchObject({ total: 1, ok: 1 });
     // The encryption control should now read 'met' off the ok evidence.
     const enc = json.frameworks[0].controls.find((c: Rec) => c.id === 'soc2-cc6.1-encryption');
     expect(enc.status).toBe('met');
@@ -107,6 +109,26 @@ describe('compliance router contract', () => {
     expect((await get('/summary', undefined)).status).toBe(401); // no token
     expect((await get('/summary', 'viewer')).status).toBe(403); // lacks compliance:read
     expect((await get('/summary', 'operator')).status).toBe(200);
+  });
+
+  it('GET /brief returns a paste-ready markdown brief + stats from live evidence', async () => {
+    collectComplianceEvidence.mockResolvedValue([
+      { id: 'gd', label: 'GuardDuty', status: 'crit', detail: 'disabled', area: 'network', tags: ['threat-detection'] },
+    ]);
+    const res = await get('/brief', 'operator');
+    expect(res.status).toBe(200);
+    const json = await readJson(res);
+    expect(Object.keys(json).sort()).toEqual(['generatedAt', 'markdown', 'stats']);
+    expect(json.markdown).toContain('# ClaudeClaw Compliance Remediation Brief');
+    expect(json.markdown).toContain('Priority 1'); // the crit threat-detection signal is a gap
+    expect(json.markdown).toContain('Needs human'); // manual controls always present
+    expect(json.stats.gap).toBeGreaterThanOrEqual(1);
+  });
+
+  it('enforces compliance:read on /brief', async () => {
+    collectComplianceEvidence.mockResolvedValue([]);
+    expect((await get('/brief', undefined)).status).toBe(401);
+    expect((await get('/brief', 'viewer')).status).toBe(403);
   });
 
   it('POST /analyze returns the analyst result for a known control', async () => {

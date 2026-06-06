@@ -29,6 +29,7 @@ import {
   evaluateControl,
 } from '../../lib/compliance/control-catalog.js';
 import { analyzeControl } from '../../lib/compliance/analyst.js';
+import { buildRemediationBrief } from '../../lib/compliance/brief.js';
 
 type ComplianceEnv = { Variables: { principal: TokenPrincipal } };
 
@@ -66,6 +67,24 @@ export function buildComplianceRouter(): Hono<ComplianceEnv> {
       // Degrade to an evidence-less summary (every automated control shows
       // 'unknown') rather than erroring the page.
       return c.json(buildComplianceSummary([], generatedAt));
+    }
+  });
+
+  // Remediation brief — the paste-ready "meta-prompt" for Claude Code, built
+  // deterministically from the current scan (no model call, always available).
+  // Fails soft to a brief over an evidence-less summary rather than 500-ing.
+  router.get('/brief', async (c) => {
+    const generatedAt = new Date().toISOString();
+    try {
+      const evidence = await collectComplianceEvidence();
+      const summary = buildComplianceSummary(evidence, generatedAt);
+      return c.json(buildRemediationBrief(summary));
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err) },
+        'compliance: brief assembly failed',
+      );
+      return c.json(buildRemediationBrief(buildComplianceSummary([], generatedAt)));
     }
   });
 

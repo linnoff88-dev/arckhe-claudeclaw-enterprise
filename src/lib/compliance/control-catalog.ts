@@ -93,11 +93,28 @@ export interface FrameworkResult {
   controls: EvaluatedControl[];
 }
 
+/**
+ * One scanned evidence domain, with the real per-domain signal tally from the
+ * live scan. Drives the scanning visual: the UI animates a fixed domain list
+ * and fills each one in from this real backend output as the scan resolves.
+ */
+export interface ScanArea {
+  id: string;
+  label: string;
+  total: number;
+  ok: number;
+  warn: number;
+  crit: number;
+  unknown: number;
+}
+
 export interface ComplianceSummary {
   generatedAt: string;
   evidenceCount: number;
   disclaimer: string;
   frameworks: FrameworkResult[];
+  /** Per-domain breakdown of the evidence actually read this scan. */
+  scan: { areas: ScanArea[] };
 }
 
 // ── The catalog ─────────────────────────────────────────────────────
@@ -544,6 +561,40 @@ function buildFramework(
   };
 }
 
+// The evidence domains the collector reads, in scan order, with friendly
+// labels. The scanning visual animates this fixed list and fills each one in
+// from the real per-domain tally below. Order roughly follows a "data → access
+// → boundary → resilience → detection → record" narrative.
+const AREA_META: Array<{ id: string; label: string }> = [
+  { id: 'encryption', label: 'Encryption & keys' },
+  { id: 'secrets', label: 'Secrets management' },
+  { id: 'iam', label: 'IAM least-privilege' },
+  { id: 'network', label: 'Network & WAF' },
+  { id: 'backup', label: 'Backups & recovery' },
+  { id: 'observability', label: 'Monitoring & tracing' },
+  { id: 'audit', label: 'Audit trail' },
+  { id: 'security', label: 'Security baseline' },
+];
+
+/** Tally the real evidence per domain (only domains that returned signals). */
+function computeScanAreas(evidence: EvidenceCard[]): ScanArea[] {
+  const areas: ScanArea[] = [];
+  for (const meta of AREA_META) {
+    const cards = evidence.filter((c) => c.area === meta.id);
+    if (cards.length === 0) continue;
+    areas.push({
+      id: meta.id,
+      label: meta.label,
+      total: cards.length,
+      ok: cards.filter((c) => c.status === 'ok').length,
+      warn: cards.filter((c) => c.status === 'warn').length,
+      crit: cards.filter((c) => c.status === 'crit').length,
+      unknown: cards.filter((c) => c.status === 'unknown').length,
+    });
+  }
+  return areas;
+}
+
 /** Assemble the full SOC 2 + HIPAA summary from a tagged evidence set. */
 export function buildComplianceSummary(
   evidence: EvidenceCard[],
@@ -554,5 +605,6 @@ export function buildComplianceSummary(
     evidenceCount: evidence.length,
     disclaimer: DISCLAIMER,
     frameworks: [buildFramework('soc2', evidence), buildFramework('hipaa', evidence)],
+    scan: { areas: computeScanAreas(evidence) },
   };
 }

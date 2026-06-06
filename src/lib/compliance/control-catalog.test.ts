@@ -74,6 +74,7 @@ describe('buildComplianceSummary', () => {
     expect(summary.frameworks.map((f) => f.id)).toEqual(['soc2', 'hipaa']);
     expect(summary.evidenceCount).toBe(3);
     expect(summary.disclaimer).toMatch(/attestation/i);
+    expect(Array.isArray(summary.scan.areas)).toBe(true);
 
     for (const fw of summary.frameworks) {
       const catalogCount = CONTROL_CATALOG.filter((c) => c.framework === fw.id).length;
