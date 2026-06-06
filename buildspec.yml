@@ -44,7 +44,10 @@ phases:
           # The cap is NOT passed as an env var (compute-stack sources it from the
           # tier default + runtime-config), so it can never be cut by this deploy.
           unset CCE_DAILY_COST_CAP_USD
-          export DEPLOY_SHA="$COMMIT_SHA"
+          # DEPLOY_SHA MUST equal compute-stack.ts gitSha() (git rev-parse --short HEAD)
+          # so `cdk diff` and the drift-check workflow read CLEAN after a unified deploy.
+          # (COMMIT_SHA is the 12-char ECR image tag; this short SHA is the deploy marker.)
+          export DEPLOY_SHA="$(git rev-parse --short HEAD)"
           npm ci
           npx cdk deploy --all --require-approval never
           echo "Unified deploy complete (infra + image $COMMIT_SHA)."
