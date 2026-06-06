@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *   2. the fail-closed gate blocks the call with 503 when Jarvis is disabled.
  */
 
-const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwitchActive } = vi.hoisted(() => ({
+const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwitchActive, recordUsage, getDailyCostUsd } = vi.hoisted(() => ({
   send: vi.fn(),
   isJarvisEnabled: vi.fn(),
   writeAudit: vi.fn(async (_event: unknown) => {}),
@@ -18,6 +18,8 @@ const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwi
     role: 'admin' as const,
   })),
   isKillSwitchActive: vi.fn(async (_name: string) => ({ active: false })),
+  recordUsage: vi.fn(async () => true),
+  getDailyCostUsd: vi.fn(async () => 0),
 }));
 
 vi.mock('../../lib/bedrock/client.js', () => ({ bedrockClient: () => ({ send }) }));
@@ -36,6 +38,16 @@ vi.mock('../../lib/auth/dashboard-auth.js', () => ({
   authenticateDashboardToken,
   extractBearerToken: (h?: string) => (h ? h.replace(/^Bearer\s+/i, '') : ''),
 }));
+// The text turn meters every model call via recordUsage (a DDB write) and reads
+// daily spend via getDailyCostUsd for the per-call cost cap. Mock both so the flow
+// is hermetic: recordUsage CONFIRMS (no `usage_unconfirmed` short-circuit) and spend
+// reads as $0 (under cap). The real cost-cap safety behavior is unchanged.
+vi.mock('../../lib/usage/token-tracker.js', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/usage/token-tracker.js')>(
+    '../../lib/usage/token-tracker.js',
+  );
+  return { ...actual, recordUsage, getDailyCostUsd };
+});
 
 import { buildJarvisRouter } from './jarvis.js';
 
