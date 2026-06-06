@@ -364,6 +364,91 @@ export interface IamApplyRequest {
   confirm: true;
 }
 
+// ── Compliance (SOC 2 + HIPAA gap analysis) ──────────────────────────
+// Mirrors the GET /api/compliance/summary + POST /api/compliance/analyze
+// shapes (src/lib/compliance/*). Automated controls are graded from live
+// posture evidence; manual controls require attestation and are excluded from
+// the score.
+export type ComplianceFrameworkId = 'soc2' | 'hipaa';
+export type ControlStatus = 'met' | 'partial' | 'gap' | 'unknown' | 'manual';
+
+export interface ControlEvidence {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'crit' | 'unknown';
+  detail: string;
+  value?: string;
+}
+
+export interface EvaluatedControl {
+  id: string;
+  framework: ComplianceFrameworkId;
+  ref: string;
+  title: string;
+  category: string;
+  intent: string;
+  quickFix: string;
+  manual: boolean;
+  status: ControlStatus;
+  evidence: ControlEvidence[];
+}
+
+export interface FrameworkResult {
+  id: ComplianceFrameworkId;
+  label: string;
+  description: string;
+  score: number;
+  gradedCount: number;
+  counts: Record<ControlStatus, number>;
+  controls: EvaluatedControl[];
+}
+
+export interface ScanArea {
+  id: string;
+  label: string;
+  total: number;
+  ok: number;
+  warn: number;
+  crit: number;
+  unknown: number;
+}
+
+export interface ComplianceSummary {
+  generatedAt: string;
+  evidenceCount: number;
+  disclaimer: string;
+  frameworks: FrameworkResult[];
+  scan: { areas: ScanArea[] };
+}
+
+export interface RemediationBrief {
+  generatedAt: string;
+  markdown: string;
+  stats: {
+    soc2Score: number;
+    hipaaScore: number;
+    met: number;
+    partial: number;
+    gap: number;
+    unknown: number;
+    manual: number;
+  };
+}
+
+export interface ControlAnalysis {
+  controlId: string;
+  framework: ComplianceFrameworkId;
+  ref: string;
+  title: string;
+  edition: string;
+  requirement: string;
+  currentState: string;
+  gaps: string[];
+  remediation: string[];
+  references: string[];
+  modelId: string;
+}
+
 // The legacy 3-rung role, mirrored here so api.ts has no import cycle with
 // auth.ts (auth.ts imports api.ts). auth.ts keeps `Role` as the canonical name
 // the rest of the UI imports; this is the same union under a distinct name.
@@ -548,5 +633,20 @@ export const api = {
     list: (signal?: AbortSignal) => request<IntegrationsResponse>('/integrations', {}, signal),
     secretsPosture: (signal?: AbortSignal) =>
       request<SecretsPostureResponse>('/integrations/secrets-posture', {}, signal),
+  },
+
+  // SOC 2 / HIPAA compliance gap analysis (compliance:read; operator+). summary
+  // scores the control catalog against live posture evidence (read-only, cached
+  // on the backend). analyze runs the read-only AI analyst for one control and
+  // invokes a model, so it bypasses the GET cache (POST).
+  compliance: {
+    summary: (signal?: AbortSignal) => request<ComplianceSummary>('/compliance/summary', {}, signal),
+    brief: (signal?: AbortSignal) => request<RemediationBrief>('/compliance/brief', {}, signal),
+    analyze: (controlId: string, signal?: AbortSignal) =>
+      request<ControlAnalysis>(
+        '/compliance/analyze',
+        { method: 'POST', body: JSON.stringify({ controlId }) },
+        signal,
+      ),
   },
 };

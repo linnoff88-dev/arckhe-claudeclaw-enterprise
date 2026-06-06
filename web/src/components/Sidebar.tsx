@@ -113,6 +113,14 @@ export const NAV_ITEMS: NavItem[] = [
     icon: <Icon><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M9 12l2 2 4-4" /></Icon>,
   },
   {
+    // Operator-tier READ surface. Matches the /compliance route gate
+    // (compliance:read) exactly so nav visibility and route access never
+    // diverge. compliance:read is held by operator + admin + owner (read-only);
+    // it scores the SOC 2 / HIPAA control catalog against live posture signals.
+    href: '/compliance', label: 'Compliance', section: 'Security', minCapability: 'compliance:read',
+    icon: <Icon><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><path d="m9 15 2 2 4-4" /></Icon>,
+  },
+  {
     href: '/alerting', label: 'Alerting', section: 'Security', minCapability: 'security:write',
     icon: <Icon><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></Icon>,
   },

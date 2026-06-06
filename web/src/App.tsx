@@ -29,6 +29,7 @@ import { DLP } from './pages/DLP';
 import { Panic } from './pages/Panic';
 import { RateLimits } from './pages/RateLimits';
 import { SecurityPosture } from './pages/SecurityPosture';
+import { Compliance } from './pages/Compliance';
 import { Alerting } from './pages/Alerting';
 import { Integrations } from './pages/Integrations';
 import { Vectors } from './pages/Vectors';
@@ -167,6 +168,11 @@ function AppShell() {
                 (operator-or-stricter); see contractNotes for the cross-file
                 follow-up that defines these caps in the templated profiles. */}
             <Route path="/security-posture"><RequireCapability need="posture:read" label="Security Posture"><SecurityPosture /></RequireCapability></Route>
+            {/* Compliance gap analysis (SOC 2 + HIPAA) → compliance:read, an
+                operator-tier READ that re-reads the same posture signals
+                posture:read exposes. Matches the Sidebar minCapability so nav
+                visibility and route access never diverge. */}
+            <Route path="/compliance"><RequireCapability need="compliance:read" label="Compliance"><Compliance /></RequireCapability></Route>
             <Route path="/alerting"><RequireCapability need="security:write" label="Alerting"><Alerting /></RequireCapability></Route>
             <Route path="/integrations"><RequireCapability need="integrations:read" label="Integrations"><Integrations /></RequireCapability></Route>
             <Route path="/vectors"><RequireCapability need="vectors:read" label="Knowledge"><Vectors /></RequireCapability></Route>

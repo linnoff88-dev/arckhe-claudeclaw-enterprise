@@ -135,6 +135,10 @@ export const ROUTE_TABLE: readonly RouteMeta[] = [
   // This matches the pre-Wave-4 baseline (RequireRole need="operator"); it is NOT
   // the admin-only security:read (IAM) gate, which stays on the control surfaces.
   { route: '/security-posture', label: 'Security Posture', section: 'Security', minRole: 'operator' },
+  // Compliance gates on `compliance:read` in App.tsx, an operator-tier READ
+  // (OPERATOR_CAPS, i.e. operator/admin/owner), so the navigable minRole is
+  // operator, the same band as Security Posture and Integrations.
+  { route: '/compliance', label: 'Compliance', section: 'Security', minRole: 'operator' },
   { route: '/kill-switches', label: 'Kill Switches', section: 'Security', minRole: 'admin' },
   { route: '/dlp', label: 'DLP', section: 'Security', minRole: 'admin' },
   { route: '/panic', label: 'Panic', section: 'Security', minRole: 'admin' },
