@@ -23,7 +23,17 @@ import { ddb } from './ddb.js';
 
 const TABLE = process.env.TABLE_MISSION_TASKS ?? 'claudeclaw-mission-tasks';
 
-export type MissionStatus = 'open' | 'in_progress' | 'done' | 'cancelled';
+/** Runtime list of valid mission statuses; the type below derives from it so
+ * the two can never drift. Used to validate inbound status mutations before
+ * they reach the status field and the GSI1PK partition key. */
+export const MISSION_STATUSES = [
+  'open',
+  'in_progress',
+  'done',
+  'cancelled',
+] as const;
+
+export type MissionStatus = (typeof MISSION_STATUSES)[number];
 
 export interface Mission {
   id: string;

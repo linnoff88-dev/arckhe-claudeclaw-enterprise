@@ -6,6 +6,7 @@ import {
   forceReleasePanic,
 } from '../../lib/state/panic-state-repo.js';
 import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 
 type PanicEnv = { Variables: { principal: TokenPrincipal } };
 
@@ -16,11 +17,16 @@ export function buildPanicRouter(): Hono<PanicEnv> {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    // Panic acquire/restore/force-release is a security-critical control.
-    if (principal.role !== 'admin') {
-      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
-    }
     c.set('principal', principal);
+    // Panic acquire/restore/force-release is a security-critical control. This
+    // SWITCHES the gate from the legacy admin ROLE to the security:write
+    // CAPABILITY — same admin/owner tier, not a privilege change — so a custom
+    // admin-rank profile with security:write stripped is correctly denied.
+    // Mirrors the warroom capability + custom-profile resolution (env break-glass
+    // / owner token always passes).
+    if (!(await principalHasRouteCapability(principal, 'security:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'security:write' }, 403);
+    }
     await next();
   });
 

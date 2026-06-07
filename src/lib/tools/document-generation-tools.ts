@@ -27,7 +27,7 @@ import { registerIfConfigured } from '../addons/registry.js';
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
-import { getDailyCostUsd } from '../usage/token-tracker.js';
+import { getDailyCostUsd, SpendIndeterminateError } from '../usage/token-tracker.js';
 import { getEffectiveCostCap } from '../state/cost-cap-repo.js';
 import { captureAwsClient } from '../observability/xray.js';
 import {
@@ -123,12 +123,27 @@ registerIfConfigured(
         const costCapped = await isKillSwitchActive('cost_cap_per_day');
         if (costCapped.active) {
           const capUsd = await getEffectiveCostCap();
-          const spend = await getDailyCostUsd();
-          if (Number.isFinite(capUsd) && spend >= capUsd) {
-            return {
-              text: `Daily cost cap exceeded ($${spend.toFixed(4)} >= $${capUsd}). Document generation refused.`,
-              isError: true,
-            };
+          if (Number.isFinite(capUsd)) {
+            // Strict read: an indeterminate spend total fails CLOSED (refuse the
+            // document call) instead of running on an understated partial total.
+            let spend: number;
+            try {
+              spend = await getDailyCostUsd({ strict: true });
+            } catch (err) {
+              if (err instanceof SpendIndeterminateError) {
+                return {
+                  text: 'Daily cost cap could not be verified (spend total is indeterminate). Document generation refused.',
+                  isError: true,
+                };
+              }
+              throw err;
+            }
+            if (spend >= capUsd) {
+              return {
+                text: `Daily cost cap exceeded ($${spend.toFixed(4)} >= $${capUsd}). Document generation refused.`,
+                isError: true,
+              };
+            }
           }
         }
 

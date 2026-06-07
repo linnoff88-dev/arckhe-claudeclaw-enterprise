@@ -1,7 +1,13 @@
 import { useState, useEffect } from 'preact/hooks';
+import { Link } from 'wouter-preact';
 import { api, type IntegrationEntry, type SecretPosture, type SurfaceHealth } from '../lib/api';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
+
+// AWS Secrets Manager console. A secret with no rotation schedule deep-links
+// here so an operator can configure rotation. Metadata-only (no value is read
+// or shown), so the deep link is just the console list filtered by name.
+const SECRETS_CONSOLE_BASE = 'https://console.aws.amazon.com/secretsmanager/';
 
 // Surface-health pill colors. SurfaceHealth status enum is ok|warn|unknown.
 const HEALTH_DOT: Record<SurfaceHealth['status'], string> = {
@@ -127,6 +133,14 @@ export function Integrations() {
                         {row?.softBypassRisk && (
                           <Badge variant="danger">soft bypass risk</Badge>
                         )}
+                        {row?.softBypassRisk && row?.agentId && (
+                          <Link
+                            href={`/agents/${row.agentId}#connections`}
+                            class="text-caption text-primary hover:underline"
+                          >
+                            Go to Connections
+                          </Link>
+                        )}
                       </div>
                     </td>
                     <td class="px-4 py-2.5">
@@ -175,6 +189,16 @@ export function Integrations() {
                       <Badge variant={secret?.hasRotationSchedule ? 'success' : 'muted'}>
                         {secret?.hasRotationSchedule ? 'Auto-rotate on' : 'No rotation schedule'}
                       </Badge>
+                      {!secret?.hasRotationSchedule && (
+                        <a
+                          href={`${SECRETS_CONSOLE_BASE}home#!/listSecrets?search=${encodeURIComponent(secret?.name ?? '')}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="text-caption text-primary hover:underline"
+                        >
+                          View in AWS
+                        </a>
+                      )}
                       <span class="text-caption text-muted">
                         Last rotated: {secret?.lastRotated ?? 'unknown'}
                       </span>

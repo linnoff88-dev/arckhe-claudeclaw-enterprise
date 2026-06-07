@@ -1,15 +1,21 @@
 /**
  * IAM copilot router. Mounted at /api/iam (see src/server.ts).
  *
- *   POST /draft   (admin)  plain-English -> IAM policy JSON + explanation +
- *                          static lint warnings + Access Analyzer findings.
- *   GET  /status  (admin)  { applyEnabled } so the UI knows whether to show
- *                          the Apply controls.
- *   POST /apply   (admin)  actually writes to IAM. Gated by ALL of: admin role,
+ *   POST /draft   (security:write)  plain-English -> IAM policy JSON +
+ *                          explanation + static lint warnings + Access Analyzer
+ *                          findings.
+ *   GET  /status  (security:write)  { applyEnabled } so the UI knows whether to
+ *                          show the Apply controls.
+ *   POST /apply   (security:write)  actually writes to IAM. Gated by ALL of: the
+ *                          security:write capability (admin/owner-tier),
  *                          runtime-config iam/apply_enabled === 'true', an
  *                          explicit confirm:true, and the iam-copilot guardrails
  *                          (no self-role, no account-wide/IAM-admin unless
  *                          allowDangerous). Every apply is audited.
+ *
+ * Gate switched from the legacy admin ROLE to the security:write CAPABILITY
+ * (same admin/owner tier) so a custom admin-rank profile with security:write
+ * stripped is correctly denied.
  *
  * Draft + status never touch IAM state; only /apply does, and only when armed.
  */
@@ -20,6 +26,7 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { getConfig } from '../../lib/state/runtime-config-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
@@ -49,16 +56,21 @@ async function applyEnabled(): Promise<boolean> {
 export function buildIamCopilotRouter(): Hono<IamEnv> {
   const router = new Hono<IamEnv>();
 
-  // Every route here is admin-only (drafting reveals policy structure; applying
-  // mutates IAM). Authenticate + gate before any handler.
+  // Every route here requires security:write (admin/owner-only; drafting reveals
+  // policy structure, applying mutates IAM). This SWITCHES the gate from the
+  // legacy admin ROLE to the security:write CAPABILITY — same admin/owner tier,
+  // not a privilege change — so a custom admin-rank profile with security:write
+  // stripped is correctly denied. Mirrors the warroom capability + custom-profile
+  // resolution (env break-glass / owner token always passes). Authenticate +
+  // gate before any handler.
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    if (principal.role !== 'admin') {
-      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
-    }
     c.set('principal', principal);
+    if (!(await principalHasRouteCapability(principal, 'security:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'security:write' }, 403);
+    }
     await next();
   });
 

@@ -23,6 +23,7 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { logger } from '../../observability/logger.js';
 import {
   readCostSummary,
@@ -33,8 +34,6 @@ import {
 import { runCostWatchOnce } from '../../workers/cost-watch.js';
 
 type CostEnv = { Variables: { principal: TokenPrincipal } };
-
-const ROLE_RANK: Record<TokenPrincipal['role'], number> = { viewer: 0, operator: 1, admin: 2 };
 
 const SUMMARY_TTL_MS = 60 * 60 * 1000; // 1h: CE settles ~daily
 const RISKS_TTL_MS = 30 * 60 * 1000; // 30m: resource topology changes slowly
@@ -61,19 +60,23 @@ async function cachedRisks(): Promise<CostRisksResult> {
 export function buildCostRouter(): Hono<CostEnv> {
   const router = new Hono<CostEnv>();
 
-  // Authenticate every request; reads are operator+.
+  // Authenticate every request. Authorization is per-route on the CAPABILITY,
+  // not the legacy role rank: a custom profile that holds cost:read / cost:write
+  // is minted with a low role rank, so a coarse ROLE_RANK >= operator gate here
+  // would deny it before the capability check ran. Reads gate on cost:read,
+  // /evaluate gates on cost:write (both held by the templated operator tier).
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    if (ROLE_RANK[principal.role] < ROLE_RANK.operator) {
-      return c.json({ error: 'forbidden', requiredRole: 'operator', yourRole: principal.role }, 403);
-    }
     c.set('principal', principal);
     await next();
   });
 
   router.get('/summary', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
     try {
       return c.json(await cachedSummary());
     } catch (err) {
@@ -84,6 +87,9 @@ export function buildCostRouter(): Hono<CostEnv> {
   });
 
   router.get('/risks', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
     try {
       return c.json(await cachedRisks());
     } catch (err) {
@@ -94,12 +100,15 @@ export function buildCostRouter(): Hono<CostEnv> {
   });
 
   // Run the cost-watch evaluator on demand and (if thresholds are breached)
-  // publish the alert now. Admin-only because it can send a notification.
+  // publish the alert now. "Run check now" is a cost control, so it is gated on
+  // the cost:write capability (operator-tier) — a product-approved loosen from
+  // the prior admin-only role gate. Mirrors the warroom capability +
+  // custom-profile resolution (env break-glass / owner token always passes).
   // Bypasses the enabled flag + once-a-day guard so it's useful for testing.
   router.post('/evaluate', async (c) => {
     const principal = c.get('principal');
-    if (principal.role !== 'admin') {
-      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    if (!(await principalHasRouteCapability(principal, 'cost:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:write' }, 403);
     }
     try {
       const result = await runCostWatchOnce({ force: true });

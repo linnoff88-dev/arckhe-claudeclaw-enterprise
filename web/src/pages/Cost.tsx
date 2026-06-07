@@ -12,6 +12,7 @@ import { TldrBar } from '../components/TldrBar';
 import { Toggle } from '../components/Toggle';
 import { hasCapability } from '../lib/auth';
 import { toast } from '../components/Toast';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 const usd = (n: number) =>
   '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -266,7 +267,10 @@ export function Cost() {
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">
           <div class="flex items-start justify-between gap-4 flex-wrap">
             <div class="min-w-0">
-              <h2 class="text-heading-sm font-semibold">Spending cap</h2>
+              <h2 class="text-heading-sm font-semibold inline-flex items-center gap-1.5">
+                Spending cap
+                <InfoTooltip term="cap" />
+              </h2>
               <p class="text-body-sm text-secondary mt-1">
                 The daily cap hard-stops AI (Bedrock) spend in-app. Saving it also syncs your AWS
                 monthly Budget (cap × ~30.4) so AWS alerts at 80%, 100%, and forecast.

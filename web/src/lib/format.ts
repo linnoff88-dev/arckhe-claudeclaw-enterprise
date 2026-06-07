@@ -17,6 +17,14 @@ export function formatRelativeTime(epochSeconds: number): string {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+// Local wall-clock time for "updated ..." freshness captions. Accepts a Date or
+// an epoch in MILLISECONDS (Date.now()), since the freshness stamp is recorded
+// with Date.now() at fetch completion (not the epoch-SECONDS used elsewhere).
+export function formatLocalTime(value: Date | number): string {
+  const d = typeof value === 'number' ? new Date(value) : value;
+  return d.toLocaleTimeString();
+}
+
 export function formatDuration(startEpoch: number, endEpoch: number): string {
   const diff = Math.max(0, endEpoch - startEpoch);
   if (diff < 60) return `${diff}s`;

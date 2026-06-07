@@ -18,6 +18,7 @@ import {
   streamJarvisTurn,
   resetJarvisStream,
   freshestViewForRoute,
+  friendlyJarvisError,
   currentRoute,
 } from './tools';
 
@@ -85,7 +86,7 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
     });
   } catch {
     jarvisState.value = 'error';
-    jarvisCaption.value = 'Connection failed.';
+    jarvisCaption.value = friendlyJarvisError('connection_failed');
     return;
   }
 
@@ -192,7 +193,10 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     case 'error': {
       resetJarvisStream();
       jarvisState.value = 'error';
-      jarvisCaption.value = `Error: ${data}`;
+      // Render plain English while keeping the raw code for support (debug log).
+      // The friendly text lands in the caption; the code is what the server sent.
+      console.debug('[jarvis] error code:', data);
+      jarvisCaption.value = friendlyJarvisError(data);
       ctx.errored = true;
       break;
     }

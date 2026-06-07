@@ -11,7 +11,7 @@ import { Badge } from '../components/Badge';
 import { StatusDot } from '../components/StatusDot';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
-import { EmptyChat, EmptySessions, EmptyUsage } from '../components/Icons';
+import { EmptyChat, EmptySessions, EmptyUsage, EmptyBrain } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 // Type-to-confirm dialog (distinct from Modal's ConfirmDialog above); used to
 // gate discarding an in-progress test conversation when starting a new chat.
@@ -514,8 +514,10 @@ function SessionsTab({ agentId }: { agentId: string }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.get<{ sessions: { agentId: string; chatId: string; updatedAt: number }[] }>('/sessions')
-      .then((d) => setSessions(d.sessions.filter((s) => s.agentId === agentId)))
+    // Filter server-side by agentId so a busy agent's sessions aren't lost behind
+    // the cross-agent 50-row cap on the unfiltered /sessions read.
+    api.get<{ sessions: { agentId: string; chatId: string; updatedAt: number }[] }>(`/sessions?agentId=${encodeURIComponent(agentId)}`)
+      .then((d) => setSessions(d.sessions))
       .catch(() => {}).finally(() => setLoading(false));
   }, [agentId]);
 
@@ -572,13 +574,65 @@ function UsageTab({ agentId }: { agentId: string }) {
   );
 }
 
+interface AgentMemory {
+  id: string;
+  agentId: string;
+  chatId: string;
+  content: string;
+  importance?: number;
+  source?: string;
+  createdAt?: string;
+}
+
 function MemoriesTab({ agentId }: { agentId: string }) {
+  const [memories, setMemories] = useState<AgentMemory[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    // No chatId -> the backend returns this agent's memories across all chats.
+    api.get<{ memories: AgentMemory[] }>(`/memories?agentId=${encodeURIComponent(agentId)}`)
+      .then((d) => setMemories(d.memories ?? []))
+      .catch(() => setMemories([]))
+      .finally(() => setLoading(false));
+  }, [agentId]);
+
+  if (loading) {
+    return <div class="space-y-3">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} height="64px" />)}</div>;
+  }
+  if (memories.length === 0) {
+    return (
+      <EmptyState
+        icon={<EmptyBrain />}
+        title="No memories yet"
+        description={`No long-term memories have been saved for ${agentId}. Memories accumulate as the agent runs.`}
+      />
+    );
+  }
+
   return (
     <div>
-      <p class="text-body-sm text-secondary mb-4">View memories for this agent by entering a chat ID.</p>
-      <Link href={`/memories`}>
-        <Button variant="secondary" size="sm">Open Memories Page</Button>
-      </Link>
+      <div class="flex items-center justify-between mb-4">
+        <p class="text-body-sm text-secondary">
+          Most recent memories saved for this agent across all conversations.
+        </p>
+        <Link href="/memories" class="text-caption text-primary hover:underline shrink-0 ml-3">
+          Browse by conversation
+        </Link>
+      </div>
+      <div class="space-y-3">
+        {memories.map((m) => (
+          <div key={m.id} class="bg-surface border border-border rounded-xl p-4">
+            <div class="flex items-center gap-2 mb-2 flex-wrap">
+              {m.importance != null && <Badge variant="warning">importance: {m.importance}</Badge>}
+              {m.source && <Badge variant="default">{m.source}</Badge>}
+              {m.createdAt && <span class="text-caption text-muted">{new Date(m.createdAt).toLocaleString()}</span>}
+              <span class="text-overline text-muted font-mono">{m.chatId}</span>
+            </div>
+            <pre class="text-body-sm text-primary whitespace-pre-wrap font-sans break-words">{m.content}</pre>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -733,7 +787,18 @@ function TelegramConnection({ agentId, connected, botUsername, onRefresh }: { ag
   }
 
   async function disconnect() {
-    try { await api.post(`/agents/${agentId}/telegram/disconnect`); onRefresh(); setToken(''); setValidated(null); } catch {}
+    try {
+      await api.post(`/agents/${agentId}/telegram/disconnect`);
+      onRefresh();
+      setToken('');
+      setValidated(null);
+      toast('Telegram bot disconnected', 'success');
+    } catch (err) {
+      // Surface the failure instead of swallowing it: a silent catch here is
+      // what hid the broken disconnect (creds stayed in the DB while the UI
+      // looked clean).
+      toast(err instanceof Error ? err.message : 'Disconnect failed', 'error');
+    }
     setDisconnectOpen(false);
   }
 
@@ -862,7 +927,16 @@ function SlackConnection({ agentId, connected, appId, botUsername, onRefresh }: 
   }
 
   async function disconnect() {
-    try { await api.post(`/agents/${agentId}/slack/disconnect`); onRefresh(); setBotToken(''); setSigningSecret(''); setValidated(null); } catch {}
+    try {
+      await api.post(`/agents/${agentId}/slack/disconnect`);
+      onRefresh();
+      setBotToken('');
+      setSigningSecret('');
+      setValidated(null);
+      toast('Slack app disconnected', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Disconnect failed', 'error');
+    }
     setDisconnectOpen(false);
   }
 

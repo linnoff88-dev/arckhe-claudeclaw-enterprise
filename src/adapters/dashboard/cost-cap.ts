@@ -3,11 +3,14 @@ import { getEffectiveCostCap, setDailyCostCap } from '../../lib/state/cost-cap-r
 import { syncBudgetToDailyCap } from '../../lib/aws/budget-writer.js';
 import { getConfig } from '../../lib/state/runtime-config-repo.js';
 import { authenticateDashboardToken, extractBearerToken, type TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 
 type CostCapEnv = { Variables: { principal: TokenPrincipal } };
 
-// viewer < operator < admin. Reads need operator; writes need admin.
+// viewer < operator < admin. Reads need operator (ROLE_RANK). Writes are now
+// gated on the cost:write CAPABILITY (operator-tier) — a product-approved LOOSEN
+// from the prior admin-only role gate, so operator+ may set the cap.
 const ROLE_RANK: Record<TokenPrincipal['role'], number> = { viewer: 0, operator: 1, admin: 2 };
 
 export function buildCostCapRouter(): Hono<CostCapEnv> {
@@ -36,11 +39,13 @@ export function buildCostCapRouter(): Hono<CostCapEnv> {
     });
   });
 
-  // Set the daily cost cap. Admin-only.
+  // Set the daily cost cap. Operator-tier: gated on the cost:write capability
+  // (product-approved loosen from admin-only). Mirrors the warroom capability +
+  // custom-profile resolution (env break-glass / owner token always passes).
   router.post('/', async (c) => {
     const principal = c.get('principal');
-    if (principal.role !== 'admin') {
-      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    if (!(await principalHasRouteCapability(principal, 'cost:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:write' }, 403);
     }
     const body = await c.req
       .json<{ dailyCapUsd?: number; reason?: string }>()

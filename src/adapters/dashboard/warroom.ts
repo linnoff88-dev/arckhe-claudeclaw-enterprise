@@ -71,6 +71,24 @@ async function hasWarroomRead(p: TokenPrincipal): Promise<boolean> {
   return principalHasCapability(p, 'warroom:read', custom);
 }
 
+/**
+ * War Room WRITE gate. War Room mutations (create / turn / participants / end)
+ * orchestrate agents, so they require agents:write — the operator-tier "routine
+ * mutations" capability. Mirrors hasWarroomRead exactly: the env break-glass
+ * token resolves to owner (all capabilities), templated ids resolve in-memory,
+ * and a custom profile is resolved through its stored def (fail closed when the
+ * def is missing/unreadable).
+ */
+async function hasWarroomWrite(p: TokenPrincipal): Promise<boolean> {
+  const profileId = profileIdForPrincipal(p);
+  // Env root (owner) + templated ids resolve with no storage read.
+  if (p.label === 'Root token' || profileId === 'owner' || isTemplatedProfileId(profileId)) {
+    return principalHasCapability(p, 'agents:write');
+  }
+  const custom = await readCustomProfile(profileId);
+  return principalHasCapability(p, 'agents:write', custom);
+}
+
 export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrincipal } }> {
   const router = new Hono<{ Variables: { principal: TokenPrincipal } }>();
 
@@ -80,9 +98,11 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
-    // Wave 5: every War Room READ (GET) requires warroom:read. Mutations keep
-    // their prior behaviour (authenticated principal) — this gate only tightens
-    // reads and never widens beyond the pre-Wave-5 authenticated baseline.
+    // Every War Room READ (GET) requires warroom:read. War Room MUTATIONS
+    // (create/turn/participants/end) require agents:write — enforced per-route
+    // below via hasWarroomWrite (they orchestrate agents, so the operator-tier
+    // "routine mutations" cap applies). The principal is set for all methods so
+    // those per-route write gates can resolve it.
     if (c.req.method === 'GET' && !(await hasWarroomRead(principal))) {
       return c.json({ error: 'forbidden', requiredCapability: 'warroom:read' }, 403);
     }
@@ -91,6 +111,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const body = await c.req.json<{
       title?: string;
       createdBy?: string;
@@ -132,6 +155,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/turn', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
@@ -176,8 +202,35 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
 
-    const sinceSeq = Number(c.req.query('sinceSeq') ?? '0');
     const channel = getChannel(meetingId);
+
+    // Resume cursor — ALWAYS the channel's in-memory EVENT seq (the same counter
+    // channel.since() / channel.latestSeq operate on, and the same value we emit
+    // as each SSE `id:`). It is NOT the persisted TURN seq used by /history.
+    // Precedence:
+    //   1. Last-Event-ID header — the browser auto-sends the last `id:` it saw
+    //      (an event seq) when EventSource transparently reconnects after a drop.
+    //   2. ?cursor= — an explicit event-seq cursor (e.g. for non-browser clients).
+    //   3. ?sinceSeq= — legacy event-seq param (the static warroom.html passes
+    //      sinceSeq=0 to replay the whole buffer); honoured for back-compat.
+    //   4. No cursor at all — a fresh open: start from the current tip so we
+    //      stream only NEW events. The transcript's past is loaded via /history
+    //      (turn seq), so replaying the whole event buffer here would re-stream
+    //      stale partial chunks on top of already-loaded history.
+    const headerId = c.req.header('last-event-id');
+    const cursorQ = c.req.query('cursor');
+    const sinceQ = c.req.query('sinceSeq');
+    let resumeFrom: number;
+    if (headerId !== undefined && headerId !== '' && Number.isFinite(Number(headerId))) {
+      resumeFrom = Number(headerId);
+    } else if (cursorQ !== undefined && Number.isFinite(Number(cursorQ))) {
+      resumeFrom = Number(cursorQ);
+    } else if (sinceQ !== undefined && Number.isFinite(Number(sinceQ))) {
+      resumeFrom = Number(sinceQ);
+    } else {
+      // Fresh open with no cursor: only deliver events after the current tip.
+      resumeFrom = channel.latestSeq;
+    }
 
     const body = new ReadableStream({
       start(controller) {
@@ -186,7 +239,7 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
           try { controller.enqueue(enc.encode(`id: ${id}\ndata: ${data}\n\n`)); } catch {}
         };
 
-        for (const entry of channel.since(sinceSeq)) {
+        for (const entry of channel.since(resumeFrom)) {
           send(JSON.stringify(entry.event), String(entry.seq));
         }
 
@@ -217,6 +270,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/participants', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     const body = await c.req.json<{ action?: 'add' | 'remove'; userId?: string }>();
     if (!body.userId) return c.json({ error: 'userId required' }, 400);
@@ -236,6 +292,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/end', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     await endMeeting(meetingId);
     const channel = getChannel(meetingId);

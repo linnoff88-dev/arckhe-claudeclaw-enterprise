@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api, type CostCap } from '../lib/api';
+import { api, downloadFile, type CostCap } from '../lib/api';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
@@ -85,12 +85,18 @@ export function Settings() {
   const [costCap, setCostCap] = useState<CostCap | null>(null);
   const [capInput, setCapInput] = useState('');
   const [savingCap, setSavingCap] = useState(false);
-  const [idleInput, setIdleInput] = useState('');
-  const [savingIdle, setSavingIdle] = useState(false);
+  const [exporting, setExporting] = useState(false);
   // Jarvis reads profile/first_name from runtime-config to address the user by
   // name; this field is the single writer for it.
   const [firstName, setFirstName] = useState('');
   const [savingName, setSavingName] = useState(false);
+
+  // Jarvis voice canary allowlist (admin-only). The backend is keyed by token
+  // hash with no list route, so this is add/remove by token hash only.
+  const [canaryHash, setCanaryHash] = useState('');
+  const [canaryLabel, setCanaryLabel] = useState('');
+  const [canaryAdding, setCanaryAdding] = useState(false);
+  const [canaryRemoving, setCanaryRemoving] = useState(false);
 
   // Named-theme library + active id come straight from the engine signals
   // (theme.ts), which are hydrated from the localStorage cache at module load so
@@ -121,13 +127,12 @@ export function Settings() {
       api.get<{ role: Role }>('/whoami'),
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
       api.costCap.get(),
-      api.config.get('session', 'idle_minutes'),
       api.config.get('profile', 'first_name'),
       // Reconcile the theme library + active id with the authoritative backend
       // config. The engine already applied the cached active theme at boot, so
       // this only refreshes (and re-skins if the server differs).
       reconcileThemes(),
-    ]).then(([t, c, who, tk, cap, idle, name, th]) => {
+    ]).then(([t, c, who, tk, cap, name, th]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -135,9 +140,6 @@ export function Settings() {
       if (cap.status === 'fulfilled') {
         setCostCap(cap.value);
         setCapInput(String(cap.value.dailyCapUsd));
-      }
-      if (idle.status === 'fulfilled' && idle.value.value != null) {
-        setIdleInput(idle.value.value);
       }
       if (name.status === 'fulfilled' && name.value.value != null) {
         setFirstName(name.value.value);
@@ -246,22 +248,6 @@ export function Settings() {
     setSavingCap(false);
   }
 
-  async function saveIdleTimeout() {
-    const next = Number(idleInput);
-    if (!Number.isInteger(next) || next <= 0) {
-      toast('Enter an idle timeout in whole minutes', 'error');
-      return;
-    }
-    setSavingIdle(true);
-    try {
-      await api.config.set('session', 'idle_minutes', String(next));
-      toast('Session idle timeout updated', 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed', 'error');
-    }
-    setSavingIdle(false);
-  }
-
   async function saveFirstName() {
     const next = firstName.trim();
     setSavingName(true);
@@ -275,6 +261,46 @@ export function Settings() {
       toast(err instanceof Error ? err.message : 'Failed', 'error');
     }
     setSavingName(false);
+  }
+
+  // Jarvis canary: add the entered token hash to the voice allowlist. Admin-only
+  // and re-checked server-side. The label is an optional human note stored with
+  // the entry.
+  async function addCanary() {
+    const hash = canaryHash.trim();
+    if (!hash) {
+      toast('Enter a token hash', 'error');
+      return;
+    }
+    setCanaryAdding(true);
+    try {
+      await api.jarvisCanary.add(hash, canaryLabel.trim() || undefined);
+      toast('Added to the Jarvis voice canary allowlist', 'success');
+      setCanaryHash('');
+      setCanaryLabel('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to add to allowlist', 'error');
+    }
+    setCanaryAdding(false);
+  }
+
+  // Jarvis canary: remove the entered token hash from the allowlist.
+  async function removeCanary() {
+    const hash = canaryHash.trim();
+    if (!hash) {
+      toast('Enter a token hash to remove', 'error');
+      return;
+    }
+    setCanaryRemoving(true);
+    try {
+      await api.jarvisCanary.remove(hash);
+      toast('Removed from the Jarvis voice canary allowlist', 'success');
+      setCanaryHash('');
+      setCanaryLabel('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to remove from allowlist', 'error');
+    }
+    setCanaryRemoving(false);
   }
 
   useEffect(() => { load(); }, []);
@@ -307,19 +333,22 @@ export function Settings() {
     }
   }
 
-  function handleExport(endpoint: string, filename: string) {
-    const token = localStorage.getItem('cce_token') ?? '';
-    window.open(`/api/${endpoint}?format=csv`, '_blank');
-    void fetch(`/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => r.blob())
-      .then((b) => {
-        const url = URL.createObjectURL(b);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
-      });
+  async function handleExport(endpoint: string, filename: string) {
+    // Routed through downloadFile: bearer from getToken() (sessionStorage-first,
+    // so it works on the default login), res.ok checked before saving so an
+    // error body is never written to disk as a .csv, and no spurious window.open
+    // tab. `endpoint` may already carry a query string (e.g. "audit/export?days=7"),
+    // so append format=csv with the right separator.
+    const sep = endpoint.includes('?') ? '&' : '?';
+    setExporting(true);
+    try {
+      await downloadFile(`/${endpoint}${sep}format=csv`, filename);
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
   }
 
   // Prefer the effective cap from the runtime-config backed /cost-cap endpoint;
@@ -390,6 +419,48 @@ export function Settings() {
             )}
           </div>
 
+          {isAdmin && (
+            <div class="bg-surface border border-border rounded-xl p-6">
+              <h2 class="text-heading-sm font-semibold mb-1">Jarvis voice canary</h2>
+              <p class="text-body-sm text-secondary mb-4">
+                When Jarvis canary mode is active, only allowlisted principals get voice. Add or
+                remove a principal by their token hash. Admin-only and exempt from the Jarvis kill
+                switch so the list can be bootstrapped. There is no list view; the backend is keyed
+                by token hash only.
+              </p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Token hash</label>
+                  <input
+                    value={canaryHash}
+                    onInput={(e) => setCanaryHash((e.target as HTMLInputElement).value)}
+                    placeholder="sha256 token hash"
+                    autocomplete="off"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted placeholder:font-sans outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Label (optional)</label>
+                  <input
+                    value={canaryLabel}
+                    onInput={(e) => setCanaryLabel((e.target as HTMLInputElement).value)}
+                    placeholder="e.g. on-call laptop"
+                    autocomplete="off"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm text-primary placeholder:text-muted outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+              </div>
+              <div class="flex items-center gap-3">
+                <Button size="sm" loading={canaryAdding} disabled={!canaryHash.trim() || canaryRemoving} onClick={addCanary}>
+                  Add to allowlist
+                </Button>
+                <Button size="sm" variant="ghost" loading={canaryRemoving} disabled={!canaryHash.trim() || canaryAdding} onClick={removeCanary}>
+                  Remove
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-heading-sm font-semibold">Daily Cost Cap</h2>
@@ -432,27 +503,12 @@ export function Settings() {
             )}
           </div>
 
-          {isAdmin && (
-            <div class="bg-surface border border-border rounded-xl p-6">
-              <h2 class="text-heading-sm font-semibold mb-4">Session Idle Timeout</h2>
-              <p class="text-body-sm text-secondary mb-4">Minutes a session can stay idle before it is closed. Applies fleet-wide within ~30 seconds.</p>
-              <div class="flex items-end gap-3">
-                <div class="max-w-[200px]">
-                  <label class="block text-caption text-secondary font-medium mb-1">Idle timeout (minutes)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={idleInput}
-                    onInput={(e) => setIdleInput((e.target as HTMLInputElement).value)}
-                    placeholder="e.g. 30"
-                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                </div>
-                <Button size="sm" loading={savingIdle} onClick={saveIdleTimeout}>Save</Button>
-              </div>
-            </div>
-          )}
+          {/* Session Idle Timeout control removed: it wrote session/idle_minutes
+              to runtime-config, but NO backend code reads that key, so the save
+              confirmed "updated" with zero effect (a facade). Real idle-timeout
+              enforcement requires last-activity tracking on the dashboard auth
+              path (src/lib/auth/dashboard-auth.ts) and is tracked as a backlog
+              feature; do not re-add this control until that exists. */}
 
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
@@ -600,13 +656,13 @@ export function Settings() {
           <div class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Data Export</h2>
             <div class="flex gap-3">
-              <Button variant="secondary" size="sm" onClick={() => handleExport('audit/export?days=7', `audit-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('audit/export?days=7', `audit-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Audit Log
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleExport('usage/export?days=7', `usage-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('usage/export?days=7', `usage-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Usage
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleExport('sessions/export', `sessions-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('sessions/export', `sessions-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Sessions
               </Button>
             </div>

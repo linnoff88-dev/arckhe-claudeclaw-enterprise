@@ -15,10 +15,20 @@ const SCOPE_OPTIONS = [
   { value: 'scheduler', label: 'Scheduler (min interval, seconds)' },
 ];
 
+// Per-identity override suffix. The backend key regex accepts user#<id> /
+// agent#<id> (id: alphanum then up to 63 of alphanum/_/-), so we mirror that
+// client-side to give a clear validation error before the request.
+const OVERRIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
 export function RateLimits() {
   const [scope, setScope] = useState<'user' | 'agent' | 'scheduler'>('user');
   const [policy, setPolicy] = useState<RateLimitPolicy | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // Optional per-identity override id. When set (for user/agent scopes), the
+  // policy is read/written against the scoped key user#<id> / agent#<id> instead
+  // of the broad default. Empty = edit the broad default.
+  const [overrideId, setOverrideId] = useState('');
 
   const [limit, setLimit] = useState('');
   const [windowSeconds, setWindowSeconds] = useState('');
@@ -29,6 +39,15 @@ export function RateLimits() {
   const [usage, setUsage] = useState<RateLimitUsage | null>(null);
   const [checking, setChecking] = useState(false);
   const [resetting, setResetting] = useState(false);
+
+  const isScheduler = scope === 'scheduler';
+  const trimmedOverride = overrideId.trim();
+  // The effective rate-limit key: the broad scope, or scope#<id> when a valid
+  // per-identity override is entered (scheduler has no per-identity form).
+  const effectiveKey =
+    !isScheduler && trimmedOverride && OVERRIDE_ID_RE.test(trimmedOverride)
+      ? `${scope}#${trimmedOverride}`
+      : scope;
 
   function loadPolicy(key: string) {
     setLoading(true);
@@ -42,9 +61,10 @@ export function RateLimits() {
       .finally(() => setLoading(false));
   }
 
-  useEffect(() => { loadPolicy(scope); }, [scope]);
-
-  const isScheduler = scope === 'scheduler';
+  // Reload whenever the effective key changes (scope switch or a newly valid
+  // override id). An invalid/partial override id leaves effectiveKey on the
+  // broad scope, so we never fire a request the backend would 400.
+  useEffect(() => { loadPolicy(effectiveKey); }, [effectiveKey]);
 
   async function savePolicy() {
     const limitNum = Number(limit);
@@ -57,11 +77,22 @@ export function RateLimits() {
       toast('Window must be >= 1 second', 'error');
       return;
     }
+    // A non-empty but malformed override id would silently fall back to editing
+    // the broad default, which is surprising, so reject it instead.
+    if (!isScheduler && trimmedOverride && !OVERRIDE_ID_RE.test(trimmedOverride)) {
+      toast('Identity id must be alphanumeric (with - or _), up to 64 chars', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      await api.rateLimits.setPolicy(scope, { limit: limitNum, windowSeconds: windowNum });
-      toast('Policy saved. Propagates to all workers within about 30 seconds.', 'success');
-      loadPolicy(scope);
+      await api.rateLimits.setPolicy(effectiveKey, { limit: limitNum, windowSeconds: windowNum });
+      toast(
+        trimmedOverride && !isScheduler
+          ? `Override saved for ${effectiveKey}. Propagates to all workers within about 30 seconds.`
+          : 'Policy saved. Propagates to all workers within about 30 seconds.',
+        'success',
+      );
+      loadPolicy(effectiveKey);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to save policy', 'error');
     }
@@ -99,21 +130,45 @@ export function RateLimits() {
       <div class="mb-6">
         <h1 class="text-display-sm text-primary font-bold">Rate Limits</h1>
         <p class="text-body-sm text-secondary mt-1">
-          Per-user and per-agent request quotas, plus the scheduler minimum interval. Reads are
-          operator; edits are admin.
+          Per-user and per-agent request quotas, plus the scheduler minimum interval. Set a specific
+          identity to override the default for one user or agent. Reads are operator; edits are admin.
         </p>
       </div>
 
       <section class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Policy</h2>
         <div class="bg-surface border border-border rounded-xl p-5 max-w-2xl">
-          <div class="w-full max-w-xs mb-4">
-            <label class="block text-caption text-secondary font-medium mb-1">Scope</label>
-            <Select
-              value={scope}
-              onChange={(v) => setScope(v as 'user' | 'agent' | 'scheduler')}
-              options={SCOPE_OPTIONS}
-            />
+          <div class="flex flex-col sm:flex-row sm:items-start gap-4 mb-4">
+            <div class="w-full max-w-xs">
+              <label class="block text-caption text-secondary font-medium mb-1">Scope</label>
+              <Select
+                value={scope}
+                onChange={(v) => {
+                  const next = v as 'user' | 'agent' | 'scheduler';
+                  setScope(next);
+                  // Scheduler has no per-identity form, so clear any override id.
+                  if (next === 'scheduler') setOverrideId('');
+                }}
+                options={SCOPE_OPTIONS}
+              />
+            </div>
+            {!isScheduler && (
+              <div class="w-full max-w-xs">
+                <label class="block text-caption text-secondary font-medium mb-1">
+                  Specific identity (optional)
+                </label>
+                <input
+                  value={overrideId}
+                  onInput={(e) => setOverrideId((e.target as HTMLInputElement).value)}
+                  placeholder={scope === 'agent' ? 'e.g. main' : 'e.g. abc123'}
+                  class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted placeholder:font-sans outline-none focus:ring-1 focus:ring-accent"
+                />
+                <p class="text-overline text-muted mt-1">
+                  Leave blank to edit the {scope} default. Set an id to override one{' '}
+                  <span class="font-mono">{scope}#{trimmedOverride || 'id'}</span>.
+                </p>
+              </div>
+            )}
           </div>
 
           {loading ? (
@@ -154,6 +209,7 @@ export function RateLimits() {
             <div class="text-caption text-muted">
               {policy && (
                 <span>
+                  <span class="font-mono text-secondary">{effectiveKey}</span> ·{' '}
                   Current: <span class="font-mono text-secondary">{policy.limit}</span>
                   {isScheduler ? (
                     <> seconds minimum</>

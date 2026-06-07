@@ -1,10 +1,13 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api, type CostCap } from '../lib/api';
+import { api, downloadFile, type CostCap } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
+import { ErrorState } from '../components/ErrorState';
 import { Select } from '../components/Select';
+import { Button } from '../components/Button';
 import { Pagination } from '../components/Pagination';
 import { BarChart } from '../components/BarChart';
 import { TldrBar } from '../components/TldrBar';
+import { toast } from '../components/Toast';
 import { formatModelName } from '../lib/format';
 
 interface UsageRow {
@@ -27,6 +30,9 @@ interface UsageData {
     calls: number;
   };
   rows: UsageRow[];
+  // True only if the backend hit its very high scan guard (an extreme volume),
+  // meaning the totals are a lower bound rather than complete.
+  truncated?: boolean;
 }
 
 interface AgentSummary { id: string; displayName: string }
@@ -39,10 +45,15 @@ export function Usage() {
   const [agentId, setAgentId] = useState('main');
   const [days, setDays] = useState(7);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the metrics fetch so a 403/500/network failure
+  // shows ErrorState instead of four "--" cards that look like genuinely-zero
+  // usage. Cleared at the start of every load.
+  const [loadError, setLoadError] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
   const [costCap, setCostCap] = useState<CostCap | null>(null);
   const [costToday, setCostToday] = useState<number>(0);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
@@ -52,19 +63,51 @@ export function Usage() {
     api.get<{ costUsd: number }>('/cost-today').then((d) => setCostToday(d.costUsd)).catch(() => {});
   }, []);
 
-  useEffect(() => {
+  function loadUsage(signal?: AbortSignal) {
     setLoading(true);
-    const ac = new AbortController();
+    setLoadError(false);
     setPage(0);
     Promise.all([
-      api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal),
-      api.get<{ days: DailyData[] }>(`/usage/daily?agentId=${agentId}&days=${days}`, ac.signal),
+      api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, signal),
+      api.get<{ days: DailyData[] }>(`/usage/daily?agentId=${agentId}&days=${days}`, signal),
     ]).then(([u, d]) => {
       setData(u);
       setDailyData(d.days ?? []);
-    }).catch(() => {}).finally(() => setLoading(false));
+    }).catch((err) => {
+      if ((err as Error)?.name === 'AbortError') return;
+      setLoadError(true);
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }
+
+  useEffect(() => {
+    const ac = new AbortController();
+    loadUsage(ac.signal);
     return () => ac.abort();
   }, [agentId, days]);
+
+  async function handleExport() {
+    // Routed through downloadFile so the bearer comes from getToken() and a
+    // 401/403 body is never written to disk as a .csv. The /usage/export route
+    // now handles the cross-fleet "All Agents" mode server-side (it aggregates
+    // across every usage partition), so 'all' passes straight through instead of
+    // falling back to a single 'main' partition that would emit a partial file.
+    const exportAgent = agentId;
+    const today = new Date().toISOString().slice(0, 10);
+    setExporting(true);
+    try {
+      await downloadFile(
+        `/usage/export?agentId=${encodeURIComponent(exportAgent)}&days=${days}`,
+        `usage-${exportAgent}-${today}.csv`,
+      );
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const t = data?.totals;
   const avgCostPerSession = t && t.calls > 0 ? t.costUsd / t.calls : 0;
@@ -108,7 +151,10 @@ export function Usage() {
           <Select
             value={agentId}
             onChange={setAgentId}
-            options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+            options={[
+              { value: 'all', label: 'All Agents' },
+              ...agents.map((a) => ({ value: a.id, label: a.displayName })),
+            ]}
           />
           <Select
             value={String(days)}
@@ -120,24 +166,41 @@ export function Usage() {
               { value: '30', label: 'Last 30 days' },
             ]}
           />
+          <Button variant="secondary" disabled={exporting} onClick={handleExport}>
+            Download CSV
+          </Button>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        {loading
-          ? Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} class="bg-surface border border-border rounded-xl p-5">
-                <Skeleton height="12px" width="60%" class="mb-3" />
-                <Skeleton height="28px" width="40%" />
-              </div>
-            ))
-          : stats.map((s) => (
-              <div key={s.label} class="bg-surface border border-border rounded-xl p-5">
-                <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
-                <p class="text-heading-lg font-bold text-primary">{s.value}</p>
-              </div>
-            ))}
-      </div>
+      {!loading && loadError ? (
+        <ErrorState
+          title="Could not load usage"
+          message="The usage metrics failed to load. This is an error, not zero usage. Check your connection or permissions and try again."
+          onRetry={() => loadUsage()}
+          class="mb-8"
+        />
+      ) : (
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          {loading
+            ? Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} class="bg-surface border border-border rounded-xl p-5">
+                  <Skeleton height="12px" width="60%" class="mb-3" />
+                  <Skeleton height="28px" width="40%" />
+                </div>
+              ))
+            : stats.map((s) => (
+                <div key={s.label} class="bg-surface border border-border rounded-xl p-5">
+                  <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
+                  <p class="text-heading-lg font-bold text-primary">{s.value}</p>
+                </div>
+              ))}
+        </div>
+      )}
+      {!loading && !loadError && data?.truncated && (
+        <p class="text-caption text-warning -mt-4 mb-8">
+          These totals are a lower bound. The usage volume for this window exceeded the scan limit, so figures and the monthly projection may understate actual spend.
+        </p>
+      )}
 
       {costCap && (
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">

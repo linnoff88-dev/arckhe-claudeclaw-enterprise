@@ -1,13 +1,23 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { Select } from '../components/Select';
+import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { EmptySessions } from '../components/Icons';
 import { Badge } from '../components/Badge';
 import { Pagination } from '../components/Pagination';
 import { TldrBar } from '../components/TldrBar';
+import { DataMeta } from '../components/DataMeta';
+import { toast } from '../components/Toast';
 import { formatSessionId, formatRelativeTime, formatDuration, formatModelName } from '../lib/format';
+import { useAgentNames } from '../lib/useAgentNames';
+
+// The backend (GET /sessions) caps the cross-agent list at this many rows and
+// returns NO true total, so the page can only honestly say "first N" once the
+// cap is hit. Keep this in sync with handler.ts rows.slice(0, 50).
+const SESSIONS_CAP = 50;
 
 interface Session {
   agentId: string;
@@ -26,21 +36,56 @@ interface Turn { role: string; text: string; ts: number }
 export function Sessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the LIST fetch (separate from turnsError, which
+  // covers the transcript). When set, the page shows ErrorState instead of the
+  // empty state so a 403/500/network failure is not mistaken for "no sessions".
+  const [loadError, setLoadError] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [turnsLoading, setTurnsLoading] = useState(false);
+  const [turnsError, setTurnsError] = useState(false);
   const [filterAgent, setFilterAgent] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const { nameFor } = useAgentNames();
+
+  function loadSessions(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError(false);
+    api.get<{ sessions: Session[] }>('/sessions', signal)
+      .then((d) => { setSessions(d.sessions); setUpdatedAt(Date.now()); })
+      .catch((err) => {
+        if ((err as Error)?.name === 'AbortError') return;
+        setLoadError(true);
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
+  }
 
   useEffect(() => {
     const ac = new AbortController();
-    api.get<{ sessions: Session[] }>('/sessions', ac.signal)
-      .then((d) => setSessions(d.sessions))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    loadSessions(ac.signal);
     return () => ac.abort();
   }, []);
+
+  async function handleExport() {
+    // Routed through downloadFile so the bearer comes from getToken() and a
+    // 401/403 body is never written to disk as a .csv. /sessions/export takes no
+    // params; it returns the full sessions table as CSV.
+    const today = new Date().toISOString().slice(0, 10);
+    setExporting(true);
+    try {
+      await downloadFile('/sessions/export', `sessions-${today}.csv`);
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function toggleExpand(s: Session) {
     const key = `${s.agentId}:${s.chatId}`;
@@ -50,10 +95,16 @@ export function Sessions() {
     }
     setExpandedId(key);
     setTurnsLoading(true);
+    setTurnsError(false);
     try {
-      const data = await api.get<{ turns?: Turn[] }>(`/export?agentId=${s.agentId}&chatId=${encodeURIComponent(s.chatId)}`);
+      // /sessions/transcript returns the real turn ARRAY. (The old /export route
+      // returns session.turns as a COUNT, which is why this panel was always empty.)
+      const data = await api.get<{ turns?: Turn[] }>(`/sessions/transcript?agentId=${encodeURIComponent(s.agentId)}&chatId=${encodeURIComponent(s.chatId)}`);
       setTurns(data.turns ?? []);
-    } catch { setTurns([]); }
+    } catch {
+      setTurns([]);
+      setTurnsError(true);
+    }
     setTurnsLoading(false);
   }
 
@@ -87,12 +138,28 @@ export function Sessions() {
         <div>
           <h1 class="text-display-sm text-primary font-bold">Sessions</h1>
           <p class="text-body-sm text-secondary mt-1">{sessions.length} conversations</p>
+          {!loading && !loadError && (
+            <div class="mt-1">
+              <DataMeta
+                updatedAt={updatedAt ?? undefined}
+                // No true total from the backend; the list is capped server-side,
+                // so be honest with "first N" only once the cap is hit.
+                note={sessions.length >= SESSIONS_CAP ? `Showing first ${SESSIONS_CAP}` : undefined}
+                onRefresh={() => loadSessions()}
+              />
+            </div>
+          )}
         </div>
-        <Select
-          value={filterAgent}
-          onChange={setFilterAgent}
-          options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: a }))]}
-        />
+        <div class="flex gap-3">
+          <Select
+            value={filterAgent}
+            onChange={setFilterAgent}
+            options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: nameFor(a) }))]}
+          />
+          <Button variant="secondary" disabled={exporting} onClick={handleExport}>
+            Download CSV
+          </Button>
+        </div>
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
@@ -100,7 +167,7 @@ export function Sessions() {
           <thead>
             <tr class="border-b border-border bg-surface-elevated">
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Preview</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Source</th>
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Channel</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Agent</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Messages</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Duration</th>
@@ -111,6 +178,8 @@ export function Sessions() {
           <tbody class="divide-y divide-border">
             {loading
               ? Array.from({ length: 5 }).map((_, i) => <SkeletonTableRow key={i} cols={7} />)
+              : loadError
+              ? null
               : paginated.map((s) => {
                   const key = `${s.agentId}:${s.chatId}`;
                   const expanded = expandedId === key;
@@ -125,7 +194,7 @@ export function Sessions() {
                           {s.firstMessage ? s.firstMessage.slice(0, 80) + (s.firstMessage.length > 80 ? '...' : '') : formatSessionId(s.chatId, s.surface)}
                         </td>
                         <td class="px-4 py-3">{surfaceBadge(s.surface)}</td>
-                        <td class="px-4 py-3 text-body-sm font-medium text-primary">{s.agentId}</td>
+                        <td class="px-4 py-3 text-body-sm font-medium text-primary" title={s.agentId}>{nameFor(s.agentId)}</td>
                         <td class="px-4 py-3 text-body-sm text-secondary">{s.messageCount ?? '--'}</td>
                         <td class="px-4 py-3 text-body-sm text-secondary">
                           {s.createdAt && s.updatedAt ? formatDuration(s.createdAt, s.updatedAt) : '--'}
@@ -147,6 +216,8 @@ export function Sessions() {
                                 <Skeleton height="40px" />
                                 <Skeleton height="40px" />
                               </div>
+                            ) : turnsError ? (
+                              <p class="text-body-sm text-danger text-center py-4">Could not load transcript. Try again.</p>
                             ) : turns.length === 0 ? (
                               <p class="text-body-sm text-muted text-center py-4">No turns recorded</p>
                             ) : (
@@ -167,10 +238,17 @@ export function Sessions() {
                 })}
           </tbody>
         </table>
-        {!loading && filtered.length === 0 && (
+        {!loading && loadError && (
+          <ErrorState
+            title="Could not load sessions"
+            message="The sessions list failed to load. This is an error, not an empty result. Check your connection or permissions and try again."
+            onRetry={() => loadSessions()}
+          />
+        )}
+        {!loading && !loadError && filtered.length === 0 && (
           <EmptyState icon={<EmptySessions />} title="No sessions" description="Conversations will appear here when agents are used." />
         )}
-        {!loading && filtered.length > 0 && (
+        {!loading && !loadError && filtered.length > 0 && (
           <Pagination
             page={page}
             pageSize={pageSize}

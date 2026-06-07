@@ -462,6 +462,60 @@ const ENTRIES: GlossaryEntry[] = [
     definition:
       'The named person who performed an action in the dashboard, as opposed to an anonymous or automated session.',
   },
+
+  // ── Knowledge / retrieval jargon ──────────────────────────────────────────
+  {
+    term: 'rag',
+    label: 'RAG',
+    definition:
+      'Retrieval-augmented generation. Before the AI answers, the system looks up the most relevant snippets from your uploaded documents and hands them to the model, so answers are grounded in your own content instead of guesswork.',
+  },
+  {
+    term: 'chunks',
+    label: 'Chunks',
+    definition:
+      'Each uploaded document is split into small passages, called chunks, so the system can search and retrieve just the relevant parts rather than a whole file at once.',
+  },
+  {
+    term: 'cosine',
+    label: 'Cosine similarity',
+    definition:
+      'The math used to score how closely a passage matches the question. A higher score means a closer match; it is what ranks the results you see in a retrieval test.',
+  },
+  {
+    term: 'scope',
+    label: 'Scope',
+    definition:
+      'Which knowledge collection a document belongs to and which agents can read it. An agent searches its own scope plus the shared scope, so scope decides who sees what.',
+  },
+
+  // ── Cost / spend jargon ───────────────────────────────────────────────────
+  {
+    term: 'cap',
+    label: 'Cap',
+    definition:
+      'A spending limit. The daily cap hard-stops AI spend once the day passes the dollar amount you set, so a runaway loop cannot rack up an unbounded bill.',
+  },
+
+  // ── Security posture jargon ───────────────────────────────────────────────
+  {
+    term: 'pitr',
+    label: 'PITR',
+    definition:
+      'Point-in-time recovery. A backup setting that lets the database be restored to any moment in the recent past, so an accidental delete or corruption can be rolled back.',
+  },
+  {
+    term: 'waf',
+    label: 'WAF',
+    definition:
+      'Web application firewall. A filter in front of the dashboard that blocks common web attacks and abusive traffic before they reach the application.',
+  },
+  {
+    term: 'cmk',
+    label: 'CMK',
+    definition:
+      'Customer-managed key. An encryption key that you control (rather than the cloud provider managing it for you), used to encrypt stored data so you can rotate or revoke it on your terms.',
+  },
 ];
 
 /** Lookup map keyed by normalized term for O(1) reads. */
@@ -489,4 +543,44 @@ export function getDefinition(term: string | null | undefined): string | undefin
 /** True when the glossary has a definition for the given term. */
 export function hasDefinition(term: string | null | undefined): boolean {
   return getEntry(term) !== undefined;
+}
+
+/**
+ * Plain-English labels for the snake_case / lower-case status enums that show up
+ * on the dashboard's status badges. A leader should read "In progress", not
+ * "in_progress".
+ *
+ * Covers the mission statuses (open | in_progress | done | cancelled) plus the
+ * other status tokens seen on the covered tabs. Keys are normalized on lookup,
+ * so callers can pass the raw on-screen value.
+ */
+const STATUS_LABELS: Record<string, string> = {
+  // Mission statuses.
+  open: 'Open',
+  in_progress: 'In progress',
+  done: 'Done',
+  cancelled: 'Cancelled',
+  // Generic states that appear on status-style badges elsewhere.
+  pending: 'Pending',
+  active: 'Active',
+  inactive: 'Inactive',
+  failed: 'Failed',
+  error: 'Error',
+  ok: 'OK',
+};
+
+/**
+ * Turn a raw status enum into a Title Case, plain-English label. Falls back to
+ * a sensible humanization (snake_case -> "Snake case") for any status not in
+ * the map, so an unmapped value still reads cleanly instead of leaking the
+ * underscores. Returns '' for null/undefined.
+ */
+export function statusLabel(status: string | null | undefined): string {
+  if (!status) return '';
+  const key = normalize(status);
+  const mapped = STATUS_LABELS[key];
+  if (mapped) return mapped;
+  // Generic fallback: split on underscores/dashes, capitalize the first word.
+  const words = key.replace(/[_-]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }

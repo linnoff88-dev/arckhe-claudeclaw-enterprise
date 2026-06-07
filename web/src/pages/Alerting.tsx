@@ -17,12 +17,6 @@ const UNKNOWN_HELP =
   'SNS did not report a confirmed/pending state for this recipient (it may be a locally added ' +
   'record SNS has not surfaced yet). Use Refresh to re-check, or remove and re-add the recipient.';
 
-// No backend route resends the AWS confirmation email today, so the action is
-// shown disabled with this explanation. See deferred backend work.
-const RESEND_HELP =
-  'Resending the AWS confirmation email is not available yet. Backend support is pending. ' +
-  'For now, remove the recipient and add them again to trigger a fresh confirmation email.';
-
 // Map an SNS subscription state to a badge variant + label. A pending
 // subscription is amber because it does nothing until the recipient clicks
 // the AWS confirmation email.
@@ -220,14 +214,6 @@ export function Alerting() {
                                 >
                                   Refresh
                                 </Button>
-                                {/* Resend has no backend route yet (see deferred);
-                                    show it disabled with an explanation. */}
-                                <span class="inline-flex items-center gap-1">
-                                  <Button size="sm" variant="ghost" disabled>
-                                    Resend confirmation
-                                  </Button>
-                                  <InfoTooltip text={RESEND_HELP} />
-                                </span>
                               </>
                             )}
                             <Button

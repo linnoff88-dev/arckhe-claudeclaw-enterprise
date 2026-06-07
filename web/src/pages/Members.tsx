@@ -6,6 +6,7 @@ import { Badge } from '../components/Badge';
 import { Select } from '../components/Select';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { Modal, ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 
@@ -106,6 +107,10 @@ export default function Members() {
   const [disableTarget, setDisableTarget] = useState<Member | null>(null);
   const [disabling, setDisabling] = useState(false);
 
+  // Re-invite (per-row) state. Tracks the userId currently being re-invited so
+  // only that row's button shows a spinner.
+  const [reinvitingId, setReinvitingId] = useState<string | null>(null);
+
   // Custom-profile editor state.
   const [profileEditorOpen, setProfileEditorOpen] = useState(false);
   const [profileEditId, setProfileEditId] = useState('');
@@ -138,12 +143,21 @@ export default function Members() {
       });
   }
 
+  // Runs both the members and profiles fetches together. Clears any prior error
+  // at the start so a successful retry wipes the ErrorState. Also used as the
+  // ErrorState retry handler (with no signal, so it cannot be aborted by an
+  // unmount that already happened).
+  function reloadAll(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError('');
+    Promise.all([loadMembers(signal), loadProfiles(signal)]).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }
+
   useEffect(() => {
     const ac = new AbortController();
-    setLoading(true);
-    Promise.all([loadMembers(ac.signal), loadProfiles(ac.signal)]).finally(() => {
-      if (!ac.signal.aborted) setLoading(false);
-    });
+    reloadAll(ac.signal);
     return () => ac.abort();
   }, []);
 
@@ -155,7 +169,7 @@ export default function Members() {
         .filter((p) => p.id !== 'owner')
         .map((p) => ({
           value: p.id,
-          label: `${p.id} (${p.kind}, ${p.capabilities.length} caps)`,
+          label: `${p.id} (${p.kind}, ${p.capabilities.length} permissions)`,
         })),
     [profiles],
   );
@@ -257,6 +271,33 @@ export default function Members() {
     setDisabling(false);
   }
 
+  // Re-invite a disabled member. The backend POST /members/invite route detects
+  // an existing (disabled) email, reuses the userId, flips the status back to
+  // invited, and mints a fresh accept link, so we reuse the same endpoint with
+  // the member's existing email + profile. No dedicated reinvite route exists or
+  // is needed.
+  async function reinvite(m: Member) {
+    setReinvitingId(m.userId);
+    try {
+      const res = await api.post<InviteResult>('/members/invite', {
+        email: m.email,
+        profileId: m.profileId,
+      });
+      if (res.emailSent) {
+        toast(`Invite re-sent to ${res.email}`, 'success');
+      } else {
+        toast(
+          `Member re-invited. Invite email skipped${res.emailSkipped ? ` (${res.emailSkipped})` : ''}.`,
+          'warning',
+        );
+      }
+      await loadMembers();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to re-invite member', 'error');
+    }
+    setReinvitingId(null);
+  }
+
   function openNewProfile() {
     setEditingExisting(false);
     setProfileEditId('');
@@ -320,12 +361,20 @@ export default function Members() {
         )}
       </div>
 
-      {loadError && (
-        <div class="bg-danger/10 text-danger text-body-sm px-4 py-3 rounded-lg border border-danger/20 mb-6">
-          {loadError}
-        </div>
+      {!loading && loadError && (
+        <ErrorState
+          title="Could not load team"
+          message={`${loadError}. This is an error, not an empty team. Check your connection or permissions and try again.`}
+          onRetry={() => reloadAll()}
+          class="mb-6"
+        />
       )}
 
+      {/* The members table + profiles are hidden while the load is errored so the
+          ErrorState above is the only thing shown for a real failure (not an
+          empty table that reads like "no members"). */}
+      {!loadError && (
+        <>
       {/* ── Members table ──────────────────────────────────────────────────── */}
       <section class="mb-10">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">
@@ -339,7 +388,7 @@ export default function Members() {
                   Email
                 </th>
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">
-                  Profile
+                  Role
                 </th>
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">
                   Status
@@ -381,14 +430,22 @@ export default function Members() {
                               onClick={() => openEdit(m)}
                               class="text-caption text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                             >
-                              Change profile
+                              Change role
                             </button>
-                            {m.status !== 'disabled' && (
+                            {m.status !== 'disabled' ? (
                               <button
                                 onClick={() => setDisableTarget(m)}
                                 class="text-caption text-danger hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger rounded"
                               >
                                 Disable
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => reinvite(m)}
+                                disabled={reinvitingId === m.userId}
+                                class="text-caption text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {reinvitingId === m.userId ? 'Re-inviting…' : 'Re-invite'}
                               </button>
                             )}
                           </div>
@@ -468,6 +525,8 @@ export default function Members() {
           capabilities you yourself hold, enforced by the server.
         </p>
       </section>
+        </>
+      )}
 
       {/* ── Invite modal ───────────────────────────────────────────────────── */}
       <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Invite member">
@@ -485,7 +544,7 @@ export default function Members() {
             />
           </div>
           <div>
-            <label class="block text-caption text-secondary font-medium mb-1">Profile</label>
+            <label class="block text-caption text-secondary font-medium mb-1">Role</label>
             <Select
               value={inviteProfileId}
               onChange={setInviteProfileId}
@@ -510,15 +569,15 @@ export default function Members() {
       </Modal>
 
       {/* ── Change-profile modal ───────────────────────────────────────────── */}
-      <Modal open={editTarget !== null} onClose={() => setEditTarget(null)} title="Change profile">
+      <Modal open={editTarget !== null} onClose={() => setEditTarget(null)} title="Change role">
         {editTarget && (
           <div class="space-y-4">
             <p class="text-body-sm text-secondary">
-              Changing the profile for <span class="font-medium text-primary">{editTarget.email}</span>.
+              Changing the role for <span class="font-medium text-primary">{editTarget.email}</span>.
               A downgrade revokes their live sessions immediately.
             </p>
             <div>
-              <label class="block text-caption text-secondary font-medium mb-1">Profile</label>
+              <label class="block text-caption text-secondary font-medium mb-1">Role</label>
               <Select
                 value={editProfileId}
                 onChange={setEditProfileId}
@@ -532,7 +591,7 @@ export default function Members() {
                 Cancel
               </Button>
               <Button loading={savingProfile} onClick={submitEdit}>
-                Save profile
+                Save role
               </Button>
             </div>
           </div>

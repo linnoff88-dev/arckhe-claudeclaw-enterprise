@@ -1,9 +1,21 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { getToken, api } from '../lib/api';
+import { hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
 import { Badge } from '../components/Badge';
+import { toast } from '../components/Toast';
+
+// Pull a human-readable error out of a non-2xx fetch Response. Prefers the
+// JSON { error } body the war room routes return, falls back to the status line.
+async function responseError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.clone().json();
+    if (data && typeof data.error === 'string' && data.error) return data.error;
+  } catch { /* not JSON */ }
+  return res.statusText ? `${fallback} (${res.status} ${res.statusText})` : `${fallback} (${res.status})`;
+}
 
 interface Room {
   id: string;
@@ -54,8 +66,14 @@ export function WarRoom() {
   const [selectedAgents, setSelectedAgents] = useState<string[]>(['main', 'ops']);
   const [availableAgents, setAvailableAgents] = useState<{ id: string; displayName: string }[]>([]);
   const [creating, setCreating] = useState(false);
+  const [ending, setEnding] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+
+  // War Room mutations (create/turn/end) require agents:write server-side, so
+  // the End Session control is hidden for principals who lack it (re-checked on
+  // the backend regardless).
+  const canWrite = hasCapability('agents:write');
 
   useEffect(() => {
     loadRooms();
@@ -80,8 +98,12 @@ export function WarRoom() {
         const data = await res.json();
         const meetings: Meeting[] = data.meetings ?? [];
         setRooms(meetings.map(meetingToRoom));
+      } else if (res.status !== 404) {
+        // 404 = endpoint genuinely absent (stay quiet); anything else is a real
+        // failure the operator should see rather than an empty room list.
+        toast('Could not load war rooms', 'error');
       }
-    } catch { /* war room might not have meetings endpoint yet */ }
+    } catch { toast('Could not load war rooms', 'error'); }
   }
 
   // Insert or replace a message by id, so a streamed reply finalised by
@@ -102,33 +124,24 @@ export function WarRoom() {
     setMessages([]);
     const token = getToken();
 
-    // Load the existing transcript first, so re-opening a room shows its
-    // history instead of a blank pane, then stream only events after the last
-    // seq to avoid replaying what we already have.
-    let sinceSeq = 0;
-    try {
-      const res = await fetch(`/api/warroom/${roomId}/history`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
-        setMessages(
-          turns.map((t) => ({
-            id: `s${t.seq}`,
-            from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
-            type: t.type,
-            text: t.content,
-            ts: Date.parse(t.ts ?? '') || Date.now(),
-          })),
-        );
-        sinceSeq = turns.reduce((mx, t) => Math.max(mx, t.seq), 0);
-      }
-    } catch { /* fall back to empty history + live stream */ }
-
+    // ORDER MATTERS: attach the live stream FIRST, then load history. If we
+    // loaded history first and attached the stream after, any turn emitted in
+    // the gap between the history snapshot and the stream attaching would be
+    // absent from history AND skipped by the stream (a no-cursor open resumes
+    // from the current event tip), so it would vanish until a full reload.
+    // Attaching first means the stream captures everything from the tip onward;
+    // history below then fills in the past, merged by message id so nothing is
+    // dropped or duplicated.
+    //
     // Stream lives at /api/warroom/:id/stream and accepts the token as a query
-    // param (EventSource cannot set an Authorization header).
-    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}&sinceSeq=${sinceSeq}`);
+    // param (EventSource cannot set an Authorization header). We open with NO
+    // event cursor: the server starts from the current event tip. On a transient
+    // drop, EventSource transparently reconnects and the browser sends the
+    // Last-Event-ID header (the last EVENT seq it saw); the server resumes from
+    // exactly that event seq. NOTE: /history is keyed by the persisted TURN seq,
+    // a DIFFERENT counter from the channel EVENT seq, so we never feed a turn seq
+    // into the stream cursor.
+    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
     es.onmessage = (e) => {
       try {
         const event = JSON.parse(e.data);
@@ -203,6 +216,39 @@ export function WarRoom() {
     es.onerror = () => { setConnected(false); };
     es.onopen = () => { setConnected(true); };
     eventSourceRef.current = es;
+
+    // Now load the past transcript and MERGE it under whatever live events the
+    // stream may already have delivered (by message id, so a turn present in both
+    // history and the live stream is never duplicated, and a live turn that
+    // arrived during this fetch is never clobbered). Sorted by timestamp so the
+    // merged transcript reads in order.
+    try {
+      const res = await fetch(`/api/warroom/${roomId}/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
+        setMessages((prev) => {
+          const byId = new Map(prev.map((m) => [m.id, m]));
+          for (const t of turns) {
+            const id = `s${t.seq}`;
+            if (!byId.has(id)) {
+              byId.set(id, {
+                id,
+                from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
+                type: t.type,
+                text: t.content,
+                ts: Date.parse(t.ts ?? '') || Date.now(),
+              });
+            }
+          }
+          return [...byId.values()].sort((a, b) => a.ts - b.ts);
+        });
+      } else if (res.status !== 404) {
+        toast('Could not load the room transcript', 'error');
+      }
+    } catch { toast('Could not load the room transcript', 'error'); }
   }
 
   async function createRoom() {
@@ -220,22 +266,64 @@ export function WarRoom() {
         const meeting: Meeting = await res.json();
         await loadRooms();
         if (meeting.meetingId) openRoom(meeting.meetingId);
+      } else {
+        const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
+        toast(`Could not create room. ${msg}`, 'error');
       }
-    } catch { /* ignore */ }
+    } catch { toast('Could not create room. Network error', 'error'); }
     setCreating(false);
   }
 
   async function sendMessage() {
     if (!input.trim() || !selectedRoom) return;
     const token = getToken();
+    const text = input.trim();
     // Turns are posted to /api/warroom/:id/turn with { speaker, content }. The
     // server echoes the turn back over the SSE stream, so we don't append here.
-    await fetch(`/api/warroom/${selectedRoom}/turn`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ speaker: 'dashboard', content: input.trim() }),
-    }).catch(() => {});
-    setInput('');
+    // Surface failures (e.g. posting to an ended room 409s) instead of silently
+    // dropping the message, and keep the input so the user can retry.
+    try {
+      const res = await fetch(`/api/warroom/${selectedRoom}/turn`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speaker: 'dashboard', content: text }),
+      });
+      if (!res.ok) {
+        const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
+        toast(`Message not sent. ${msg}`, 'error');
+        return;
+      }
+      setInput('');
+    } catch {
+      toast('Message not sent. Network error', 'error');
+    }
+  }
+
+  // End the open room. POST /:id/end is gated agents:write server-side. On
+  // success we refresh the list (so its badge flips to "ended") and re-open the
+  // same room so the stream's meeting_ended note + the now-disabled composer
+  // reflect the new state.
+  async function endRoom() {
+    if (!selectedRoom) return;
+    setEnding(true);
+    try {
+      const res = await fetch(`/api/warroom/${selectedRoom}/end`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+      });
+      if (res.ok) {
+        toast('Session ended', 'success');
+        const ended = selectedRoom;
+        await loadRooms();
+        openRoom(ended);
+      } else {
+        const msg = await responseError(res, 'Could not end session');
+        toast(msg, 'error');
+      }
+    } catch {
+      toast('Could not end session. Network error', 'error');
+    }
+    setEnding(false);
   }
 
   return (
@@ -309,6 +397,23 @@ export function WarRoom() {
                   return agents.length > 0
                     ? <span class="text-caption text-muted truncate">· {agents.join(', ')}</span>
                     : null;
+                })()}
+                {(() => {
+                  // End Session: only for principals with agents:write, and only
+                  // while the room is still live (an ended room has nothing to end).
+                  const room = rooms.find((r) => r.id === selectedRoom);
+                  if (!canWrite || !room || room.status !== 'live') return null;
+                  return (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="ml-auto"
+                      loading={ending}
+                      onClick={endRoom}
+                    >
+                      End Session
+                    </Button>
+                  );
                 })()}
               </div>
               <div class="flex-1 overflow-y-auto p-4 space-y-3">

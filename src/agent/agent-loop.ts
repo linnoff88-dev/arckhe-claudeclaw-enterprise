@@ -34,7 +34,7 @@ import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../lib/state/hive-mind-repo.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
-import { recordUsage, getDailyCostUsd } from '../lib/usage/token-tracker.js';
+import { recordUsage, getDailyCostUsd, SpendIndeterminateError } from '../lib/usage/token-tracker.js';
 import { getEffectiveCostCap } from '../lib/state/cost-cap-repo.js';
 import { checkAndConsume } from '../lib/state/rate-limits-repo.js';
 import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
@@ -326,17 +326,39 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   const costCap = await isKillSwitchActive('cost_cap_per_day');
   if (costCap.active) {
     const capUsd = await getEffectiveCostCap();
-    const spendUsd = await getDailyCostUsd();
-    if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
-      void writeAudit({
-        action: 'kill_switch_blocked',
-        agentId: req.agentId,
-        chatId: req.chatId,
-        surface,
-        detail: { switch: 'cost_cap_per_day', spendUsd, capUsd },
-        result: 'blocked',
-      });
-      throw new CostCapExceededError(spendUsd, capUsd);
+    if (Number.isFinite(capUsd)) {
+      // Strict read: if the day's spend cannot be computed completely, fail
+      // CLOSED. A partial total could understate spend and admit a paid call
+      // past the cap (fail open). Treat an indeterminate total exactly like the
+      // over-cap path: audit the block and drop the turn.
+      let spendUsd: number;
+      try {
+        spendUsd = await getDailyCostUsd({ strict: true });
+      } catch (err) {
+        if (err instanceof SpendIndeterminateError) {
+          void writeAudit({
+            action: 'kill_switch_blocked',
+            agentId: req.agentId,
+            chatId: req.chatId,
+            surface,
+            detail: { switch: 'cost_cap_per_day', reason: 'spend_indeterminate', capUsd },
+            result: 'blocked',
+          });
+          throw new CostCapExceededError(Number.NaN, capUsd);
+        }
+        throw err;
+      }
+      if (spendUsd >= capUsd) {
+        void writeAudit({
+          action: 'kill_switch_blocked',
+          agentId: req.agentId,
+          chatId: req.chatId,
+          surface,
+          detail: { switch: 'cost_cap_per_day', spendUsd, capUsd },
+          result: 'blocked',
+        });
+        throw new CostCapExceededError(spendUsd, capUsd);
+      }
     }
   }
 

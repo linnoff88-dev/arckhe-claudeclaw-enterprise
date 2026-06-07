@@ -127,6 +127,67 @@ export async function listMemoriesForChat(
 }
 
 /**
+ * Runaway backstop for listMemoriesForAgent. It pages through ALL of an agent's
+ * memories (see below) to find the true newest; this cap only guards a
+ * pathological agent from an unbounded scan. Set well above any realistic
+ * per-agent memory count, and a warning is logged if it is ever hit.
+ */
+const AGENT_MEMORY_SCAN_CAP = 5000;
+
+/**
+ * List an agent's memories across ALL of its chats. Memories partition by
+ * AGENT#<agentId> with SK MEM#<chatId>#<isoTime>#<id>, so a begins_with(SK,
+ * 'MEM#') query (no chat scope) returns the agent's whole memory namespace.
+ *
+ * The SK sorts by chatId first, so a DDB-side `Limit` (or stopping early) would
+ * slice by chatId order BEFORE recency is considered, dropping recent memories
+ * that live under lexicographically-lower chatIds. There is no GSI keyed on
+ * createdAt across all chats, so to return the true newest `limit` we page
+ * through EVERY matching MEM# row, THEN sort by createdAt desc and slice. The
+ * AGENT_MEMORY_SCAN_CAP backstop only trips for a pathological agent (far above
+ * realistic volumes); if it does, we log a warning and the result is the newest
+ * within the scanned prefix rather than guaranteed global-newest. Used by the
+ * per-agent Memories tab, which has no single chat to scope to.
+ */
+export async function listMemoriesForAgent(
+  agentId: string,
+  limit = 50,
+): Promise<Memory[]> {
+  const items: MemoryItem[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const out = await ddb().send(
+      new QueryCommand({
+        TableName: TABLE,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+        ExpressionAttributeValues: {
+          ':pk': `AGENT#${agentId}`,
+          ':sk': 'MEM#',
+        },
+        ScanIndexForward: false,
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    items.push(...((out.Items ?? []) as MemoryItem[]));
+    exclusiveStartKey = out.LastEvaluatedKey;
+  } while (exclusiveStartKey && items.length < AGENT_MEMORY_SCAN_CAP);
+
+  if (exclusiveStartKey) {
+    // The backstop tripped before we exhausted the partition: the returned list
+    // is the newest within the scanned prefix, not guaranteed global-newest.
+    logger.warn(
+      { agentId, scanned: items.length, cap: AGENT_MEMORY_SCAN_CAP },
+      'listMemoriesForAgent hit the scan cap; result may omit memories beyond the cap',
+    );
+  }
+
+  return items
+    .map((i) => toMemory(agentId, i))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
+}
+
+/**
  * Half-life (days) for read-time importance decay. A memory's *stored*
  * importance is never mutated; we only down-weight it for ranking as it ages
  * so stale facts stop sitting permanently at the top of the prompt window.

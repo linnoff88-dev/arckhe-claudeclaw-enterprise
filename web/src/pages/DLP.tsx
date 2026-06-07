@@ -32,6 +32,14 @@ interface ScanResult {
   truncated: boolean;
 }
 
+// Shape of GET /kill-switches -> { switches: [{ name, active, ... }] }. The
+// Overview page reads the same list. active===true means the switch is TRIPPED,
+// i.e. that protection is DISABLED.
+interface KillSwitch {
+  name: string;
+  active: boolean;
+}
+
 const SEVERITY_OPTIONS = [
   { value: 'block', label: 'Block (hard fail the response)' },
   { value: 'warn', label: 'Warn (log only)' },
@@ -56,6 +64,12 @@ function validateRegex(source: string): string | null {
 export function DLP() {
   const [patterns, setPatterns] = useState<ExfilPattern[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Kill-switch state. exfil_guard_disabled tripped => outbound scanning is OFF
+  // and a "Clean" verdict would be a lie. exfil_custom_patterns_disabled tripped
+  // => the built-in set still runs but custom patterns are not enforced.
+  const [guardOff, setGuardOff] = useState(false);
+  const [customPatternsOff, setCustomPatternsOff] = useState(false);
 
   const [sample, setSample] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -82,7 +96,20 @@ export function DLP() {
       .finally(() => setLoading(false));
   }
 
-  useEffect(() => { load(); }, []);
+  // Read the exfil-guard kill switches so the page can tell the truth when
+  // outbound scanning is off. Fail soft: if the list cannot be read we just
+  // omit the banners rather than blanking the page.
+  function loadKillSwitches() {
+    api.get<{ switches: KillSwitch[] }>('/kill-switches')
+      .then((d) => {
+        const find = (name: string) => d.switches.find((s) => s.name === name)?.active === true;
+        setGuardOff(find('exfil_guard_disabled'));
+        setCustomPatternsOff(find('exfil_custom_patterns_disabled'));
+      })
+      .catch(() => { /* fail soft: leave banners hidden */ });
+  }
+
+  useEffect(() => { load(); loadKillSwitches(); }, []);
 
   async function scan() {
     if (!sample.trim()) return;
@@ -149,6 +176,27 @@ export function DLP() {
           {!loading && ` ${patterns.length} active (${blockCount} block, ${warnCount} warn, ${customCount} custom).`}
         </p>
       </div>
+
+      {guardOff && (
+        <div class="mb-6 rounded-xl border border-danger bg-danger/10 p-4" role="alert">
+          <p class="text-body-sm font-semibold text-danger">Exfil guard is OFF. Outbound scanning is disabled.</p>
+          <p class="text-caption text-secondary mt-1">
+            The exfil_guard_disabled kill switch is tripped, so outbound agent content is not being scanned against
+            any of these patterns. A "Clean" scan result below does not mean content is being blocked in production.
+            Nothing is. Re-enable the guard on the Kill Switches page to restore protection.
+          </p>
+        </div>
+      )}
+
+      {customPatternsOff && (
+        <div class="mb-6 rounded-xl border border-warning bg-warning/10 p-4" role="alert">
+          <p class="text-body-sm font-semibold text-warning">Custom patterns are not being enforced</p>
+          <p class="text-caption text-secondary mt-1">
+            The exfil_custom_patterns_disabled kill switch is tripped. Built-in patterns still run, but the custom
+            patterns listed below are not applied to outbound content until the switch is cleared.
+          </p>
+        </div>
+      )}
 
       <section class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Active patterns</h2>
@@ -301,13 +349,26 @@ export function DLP() {
           {result && (
             <div class="mt-4 pt-4 border-t border-border">
               <div class="flex items-center gap-2 mb-3">
-                <Badge variant={result.blocked ? 'danger' : 'success'}>
-                  {result.blocked ? 'Would be blocked' : 'Clean'}
+                {/* When the guard is OFF a non-blocked result is not "Clean" in
+                    any meaningful sense (nothing is scanning in production), so
+                    do not paint it green. */}
+                <Badge variant={result.blocked ? 'danger' : guardOff ? 'warning' : 'success'}>
+                  {result.blocked
+                    ? 'Would be blocked'
+                    : guardOff
+                      ? 'No match (guard OFF, not enforced)'
+                      : 'Clean'}
                 </Badge>
                 <span class="text-caption text-muted">
                   {result.scannedBytes} bytes scanned{result.truncated ? ', truncated' : ''}
                 </span>
               </div>
+              {guardOff && (
+                <p class="text-caption text-warning mb-2">
+                  This is a preview against the pattern set only. The exfil guard is disabled, so this content would
+                  not actually be scanned or blocked on outbound agent traffic right now.
+                </p>
+              )}
               {result.matches.length === 0 ? (
                 <p class="text-caption text-muted">No patterns matched.</p>
               ) : (
@@ -334,7 +395,9 @@ export function DLP() {
                       key: 'blocked',
                       label: 'Outcome',
                       render: (v) => (
-                        <Badge variant={v ? 'danger' : 'success'}>{v ? 'Would be blocked' : 'Clean'}</Badge>
+                        <Badge variant={v ? 'danger' : guardOff ? 'warning' : 'success'}>
+                          {v ? 'Would be blocked' : guardOff ? 'No match (guard OFF)' : 'Clean'}
+                        </Badge>
                       ),
                     },
                     { key: 'matches', label: 'Matches', render: (v) => String((v as unknown[])?.length ?? 0) },

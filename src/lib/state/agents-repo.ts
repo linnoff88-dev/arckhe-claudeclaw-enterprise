@@ -31,16 +31,29 @@ function toAgent(item: Record<string, unknown>): AgentMetadata {
   return rest as unknown as AgentMetadata;
 }
 
-/** List every agent in the table. */
+/**
+ * List every agent in the table. Pages through ALL Scan pages: a single Scan
+ * returns at most ~1MB, so without following LastEvaluatedKey a large fleet
+ * would silently drop agents past the first page. Several callers depend on a
+ * COMPLETE list (the usage/cost-cap accounting walk in token-tracker, the
+ * agents list UI), so completeness matters here.
+ */
 export async function listAgents(): Promise<AgentMetadata[]> {
-  const out = await ddb().send(
-    new ScanCommand({
-      TableName: TABLE(),
-      FilterExpression: 'SK = :sk',
-      ExpressionAttributeValues: { ':sk': SK },
-    }),
-  );
-  return (out.Items ?? []).map((i) => toAgent(i as Record<string, unknown>));
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const out = await ddb().send(
+      new ScanCommand({
+        TableName: TABLE(),
+        FilterExpression: 'SK = :sk',
+        ExpressionAttributeValues: { ':sk': SK },
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    for (const i of out.Items ?? []) items.push(i as Record<string, unknown>);
+    exclusiveStartKey = out.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return items.map((i) => toAgent(i));
 }
 
 /** Fetch a single agent by id. Returns null when not found. */
@@ -89,27 +102,41 @@ export async function updateAgent(
   const names: Record<string, string> = {};
   const values: Record<string, unknown> = {};
   const setParts: string[] = [];
+  const removeParts: string[] = [];
 
   let idx = 0;
   for (const [key, val] of Object.entries(fields)) {
     if (key === 'agentId') continue; // never update the primary id
     const nameAlias = `#f${idx}`;
-    const valAlias = `:v${idx}`;
     names[nameAlias] = key;
-    values[valAlias] = val;
-    setParts.push(`${nameAlias} = ${valAlias}`);
+    if (val === undefined) {
+      // Clearing a field MUST use REMOVE. The doc client is configured with
+      // removeUndefinedValues:true (ddb.ts), so a SET with an undefined value
+      // strips the :v alias and leaves a dangling reference -> DynamoDB
+      // ValidationException. That is exactly what made Telegram/Slack Disconnect
+      // silently fail and leave bot credentials in the row.
+      removeParts.push(nameAlias);
+    } else {
+      const valAlias = `:v${idx}`;
+      values[valAlias] = val;
+      setParts.push(`${nameAlias} = ${valAlias}`);
+    }
     idx++;
   }
 
-  if (setParts.length === 0) return;
+  if (setParts.length === 0 && removeParts.length === 0) return;
+
+  const clauses: string[] = [];
+  if (setParts.length) clauses.push(`SET ${setParts.join(', ')}`);
+  if (removeParts.length) clauses.push(`REMOVE ${removeParts.join(', ')}`);
 
   await ddb().send(
     new UpdateCommand({
       TableName: TABLE(),
       Key: { PK: pk(agentId), SK },
-      UpdateExpression: `SET ${setParts.join(', ')}`,
+      UpdateExpression: clauses.join(' '),
       ExpressionAttributeNames: names,
-      ExpressionAttributeValues: values,
+      ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
     }),
   );
   logger.info({ agentId, updatedFields: Object.keys(updates) }, 'agent updated');

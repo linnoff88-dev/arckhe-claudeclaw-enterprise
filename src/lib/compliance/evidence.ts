@@ -89,13 +89,25 @@ function tagSecurityPosture(cards: RawCard[]): EvidenceCard[] {
       return toEvidence(card, 'secrets', ['secrets-mgmt']);
     }
     if (card.id === 'ddb-pitr') {
-      return toEvidence(card, 'backup', ['backup-recovery', 'availability']);
+      return toEvidence(card, 'backup', ['backup-recovery']);
     }
     if (card.id === 's3-audit-object-lock') {
-      return toEvidence(card, 'audit', ['audit-immutability', 'audit-logging']);
+      return toEvidence(card, 'audit', ['audit-immutability']);
     }
     if (card.id === 's3-audit-encrypted') {
-      return toEvidence(card, 'audit', ['encryption-at-rest', 'audit-logging']);
+      return toEvidence(card, 'audit', ['encryption-at-rest']);
+    }
+    // Group-failure fallback cards from posture-repo use bare ids (no hyphen)
+    // when a whole source throws. Map each to its real area/tags so it is not
+    // mis-attributed to encryption by the catch-all below.
+    if (card.id === 'kms') {
+      return toEvidence(card, 'encryption', ['encryption-at-rest', 'key-rotation']);
+    }
+    if (card.id === 'secrets') {
+      return toEvidence(card, 'secrets', ['secrets-mgmt']);
+    }
+    if (card.id === 's3-audit') {
+      return toEvidence(card, 'audit', ['audit-immutability']);
     }
     // Unknown future card from this source: keep it, tag conservatively.
     return toEvidence(card, 'security', ['encryption-at-rest']);
@@ -138,7 +150,7 @@ function observabilityStatusCards(status: StatusData): EvidenceCard[] {
       toEvidence(
         { id: 'obs-canary', label: 'Synthetic canary', status: 'unknown', detail: `Could not read canary history: ${canaryErr.replace(/^canary:\s*/, '')}` },
         'observability',
-        ['monitoring-alerting', 'availability'],
+        ['monitoring-alerting', 'service-uptime'],
       ),
     );
   } else {
@@ -151,7 +163,7 @@ function observabilityStatusCards(status: StatusData): EvidenceCard[] {
           : c.uptimePct !== null && c.uptimePct < 95
             ? { id: 'obs-canary', label: 'Synthetic canary', status: 'warn', detail: `Canary uptime ${c.uptimePct}% over ${c.windowHours}h (below 95%).`, value: `${c.uptimePct}%` }
             : { id: 'obs-canary', label: 'Synthetic canary', status: 'ok', detail: `Last canary run ok. Uptime ${c.uptimePct ?? 100}% over ${c.windowHours}h.`, value: c.uptimePct !== null ? `${c.uptimePct}%` : 'ok' };
-    cards.push(toEvidence(card, 'observability', ['monitoring-alerting', 'availability']));
+    cards.push(toEvidence(card, 'observability', ['monitoring-alerting', 'service-uptime']));
   }
 
   return cards;
@@ -206,7 +218,7 @@ export async function collectComplianceEvidence(
     ),
     safeSource('guardduty', async () =>
       (await readGuardDutyPosture()).map((c) =>
-        toEvidence(c, 'network', ['threat-detection', 'monitoring-alerting']),
+        toEvidence(c, 'network', ['threat-detection']),
       ),
     ),
     // IAM least-privilege on the workload's own role.

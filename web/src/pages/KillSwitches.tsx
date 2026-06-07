@@ -162,7 +162,10 @@ export function KillSwitches() {
     <div>
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Kill Switches</h1>
+          <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
+            Kill Switches
+            <InfoTooltip term="kill switch" />
+          </h1>
           <p class="text-body-sm text-secondary mt-1">
             Circuit breakers for emergency control. Green means running normally; switch off to block a behavior.
             {blockedCount > 0 && <span class="text-danger font-medium"> {blockedCount} currently off.</span>}

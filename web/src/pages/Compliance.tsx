@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import {
   api,
+  clearApiCache,
   type ComplianceSummary,
   type FrameworkResult,
   type EvaluatedControl,
@@ -49,11 +50,13 @@ const EVIDENCE_DOT: Record<ControlEvidence['status'], string> = {
 
 const COUNT_ORDER: ControlStatus[] = ['gap', 'partial', 'met', 'unknown', 'manual'];
 
-// The evidence domains the backend scans, in scan order. Ids match the
-// backend AREA_META so each row fills in from the real per-domain tally that
-// the scan returns (summary.scan.areas) — the animation reflects the actual
-// backend work, not a decorative loader.
-const SCAN_DOMAINS: { id: string; label: string }[] = [
+// The full set of evidence domains the backend can scan, kept in sync with the
+// backend AREA_META (src/lib/compliance/control-catalog.ts) so the overlay can
+// show every expected domain even before the scan resolves. This is only the
+// pending-state scaffold: once the summary loads, the real domain list is taken
+// from summary.scan.areas so a domain whose reader failed (and was dropped from
+// scan.areas) is visibly marked missing rather than silently shown as done.
+const EXPECTED_DOMAINS: { id: string; label: string }[] = [
   { id: 'encryption', label: 'Encryption & keys' },
   { id: 'secrets', label: 'Secrets management' },
   { id: 'iam', label: 'IAM least-privilege' },
@@ -61,8 +64,13 @@ const SCAN_DOMAINS: { id: string; label: string }[] = [
   { id: 'backup', label: 'Backups & recovery' },
   { id: 'observability', label: 'Monitoring & tracing' },
   { id: 'audit', label: 'Audit trail' },
+  { id: 'security', label: 'Security baseline' },
 ];
-const STEP_MS = 280;
+// NOTE on the loading visual: the backend returns the whole scan in one
+// response, so there is no real per-domain progress to report. While the request
+// is in flight every row shows the same indeterminate loading state (a generic
+// shimmer, not a per-domain ticker); the real per-domain tally is filled in once
+// the summary arrives.
 
 type AnalysisState =
   | { kind: 'loading' }
@@ -127,21 +135,40 @@ function AreaCounts({ area }: { area: ScanArea | undefined }) {
 }
 
 function ScanOverlay({
-  step,
   summary,
   error,
   onClose,
   onRetry,
 }: {
-  step: number;
   summary: ComplianceSummary | null;
   error: string | null;
   onClose: () => void;
   onRetry: () => void;
 }) {
-  const total = SCAN_DOMAINS.length;
-  const complete = !error && summary !== null && step >= total;
-  const pct = Math.min(100, Math.round((Math.min(step, total) / total) * 100));
+  const complete = !error && summary !== null;
+
+  // Drive the row list from the real scan once it lands. Each expected domain is
+  // reconciled against summary.scan.areas: a domain the backend dropped (its
+  // reader failed and returned no signals) is shown as "no signals read"
+  // explicitly, so a missing domain is visible instead of silently vanishing.
+  // Any area the backend returned that we did not list as expected is appended,
+  // so the displayed domain count always matches scan.areas.
+  const rows = (() => {
+    if (!complete || !summary) {
+      return EXPECTED_DOMAINS.map((d) => ({ id: d.id, label: d.label, area: undefined, missing: false }));
+    }
+    const seen = new Set<string>();
+    const out: { id: string; label: string; area: ScanArea | undefined; missing: boolean }[] = [];
+    for (const d of EXPECTED_DOMAINS) {
+      const area = summary.scan.areas.find((a) => a.id === d.id);
+      seen.add(d.id);
+      out.push({ id: d.id, label: d.label, area, missing: !area });
+    }
+    for (const a of summary.scan.areas) {
+      if (!seen.has(a.id)) out.push({ id: a.id, label: a.label, area: a, missing: false });
+    }
+    return out;
+  })();
 
   return (
     <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -173,38 +200,39 @@ function ScanOverlay({
                 ? error
                 : complete
                   ? `${summary?.evidenceCount ?? 0} live signals across ${summary?.scan.areas.length ?? 0} domains`
-                  : 'Reading live AWS posture, control by control'}
+                  : 'Reading live AWS posture'}
             </p>
           </div>
         </div>
 
         {!error && (
           <div class="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
-            <div class="h-full bg-primary transition-all duration-300" style={{ width: `${complete ? 100 : pct}%` }} />
+            {complete ? (
+              <div class="h-full bg-primary transition-all duration-300" style={{ width: '100%' }} />
+            ) : (
+              // Indeterminate shimmer: the backend returns the whole scan at once,
+              // so there is no real fractional progress to report.
+              <div class="h-full w-1/3 bg-primary animate-pulse rounded-full" />
+            )}
           </div>
         )}
 
         <div class="space-y-1.5 max-h-[40vh] overflow-y-auto">
-          {SCAN_DOMAINS.map((d, i) => {
-            const done = complete || i < step;
-            const active = !complete && !error && i === step;
-            const area = summary?.scan.areas.find((a) => a.id === d.id);
-            return (
-              <div key={d.id} class="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  {done ? (
-                    <svg class="w-4 h-4 text-success shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
-                  ) : active ? (
-                    <span class="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-                  ) : (
-                    <span class="h-3.5 w-3.5 shrink-0 rounded-full border border-border" />
-                  )}
-                  <span class={`text-body-sm truncate ${done ? 'text-primary' : active ? 'text-secondary' : 'text-muted'}`}>{d.label}</span>
-                </div>
-                {complete && <AreaCounts area={area} />}
+          {rows.map((r) => (
+            <div key={r.id} class="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5">
+              <div class="flex items-center gap-2.5 min-w-0">
+                {!complete && !error ? (
+                  <span class="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+                ) : r.missing ? (
+                  <svg class="w-4 h-4 text-warning shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="8" x2="12" y2="13" /><line x1="12" y1="16.5" x2="12" y2="16.5" /><circle cx="12" cy="12" r="9" /></svg>
+                ) : (
+                  <svg class="w-4 h-4 text-success shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                )}
+                <span class={`text-body-sm truncate ${!complete ? 'text-secondary' : r.missing ? 'text-warning' : 'text-primary'}`}>{r.label}</span>
               </div>
-            );
-          })}
+              {complete && (r.missing ? <span class="text-caption text-warning">reader failed</span> : <AreaCounts area={r.area} />)}
+            </div>
+          ))}
         </div>
 
         {complete && summary && (
@@ -242,7 +270,7 @@ function BriefPanel({ state, onClose }: { state: BriefState; onClose: () => void
     const ok = await copyToClipboard(markdown);
     if (ok) {
       setCopied(true);
-      toast('Brief copied — paste it into Claude Code', 'success');
+      toast('Brief copied. Paste it into Claude Code.', 'success');
       setTimeout(() => setCopied(false), 2000);
     } else {
       toast('Could not copy automatically; select the text and copy manually', 'error');
@@ -432,41 +460,54 @@ export function Compliance() {
 
   // Scan state.
   const [scanning, setScanning] = useState(false);
-  const [scanStep, setScanStep] = useState(0);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<ComplianceSummary | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const dismissRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Brief state.
   const [brief, setBrief] = useState<BriefState | null>(null);
+  const briefAbortRef = useRef<AbortController | null>(null);
 
   function runScan() {
     abortRef.current?.abort();
+    if (dismissRef.current) { clearTimeout(dismissRef.current); dismissRef.current = null; }
+    // Drop the read-through GET cache so a re-scan always hits the backend fresh
+    // (compliance summary + brief are GETs; without this a re-scan within the
+    // cache TTL could serve stale posture, breaking the scan->fix->re-scan loop).
+    clearApiCache();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setScanError(null);
     setScanResult(null);
-    setScanStep(0);
     setScanning(true);
     api.compliance
       .summary(ctrl.signal)
-      .then((d) => { if (!ctrl.signal.aborted) { setScanResult(d); setSummary(d); } })
+      .then((d) => {
+        if (ctrl.signal.aborted) return;
+        setScanResult(d);
+        setSummary(d);
+        // Auto-dismiss the overlay once the summary lands. We hold the
+        // "Scan complete" panel briefly so the result is legible, then reveal
+        // the page automatically — no click required. (On error we keep the
+        // overlay up so Retry/Close stay reachable.)
+        dismissRef.current = setTimeout(() => {
+          setScanning(false);
+          dismissRef.current = null;
+        }, 900);
+      })
       .catch((err) => { if (!ctrl.signal.aborted) setScanError(err instanceof Error ? err.message : 'Scan failed'); });
   }
 
   // Run a scan when the tab first opens.
   useEffect(() => {
     runScan();
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+      if (dismissRef.current) clearTimeout(dismissRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Step the domain animation while scanning.
-  useEffect(() => {
-    if (!scanning) return;
-    const t = setInterval(() => setScanStep((s) => Math.min(s + 1, SCAN_DOMAINS.length)), STEP_MS);
-    return () => clearInterval(t);
-  }, [scanning]);
 
   async function onAnalyze(controlId: string) {
     setAnalyses((prev) => ({ ...prev, [controlId]: { kind: 'loading' } }));
@@ -481,11 +522,16 @@ export function Compliance() {
   }
 
   async function generateBrief() {
+    briefAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    briefAbortRef.current = ctrl;
     setBrief({ kind: 'loading' });
     try {
-      const data = await api.compliance.brief();
+      const data = await api.compliance.brief(ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setBrief({ kind: 'done', data });
     } catch (e) {
+      if (ctrl.signal.aborted) return;
       const message = e instanceof Error ? e.message : 'Could not generate brief';
       setBrief({ kind: 'error', message });
       toast(message, 'error');
@@ -498,10 +544,12 @@ export function Compliance() {
     <div>
       {scanning && (
         <ScanOverlay
-          step={scanStep}
           summary={scanResult}
           error={scanError}
-          onClose={() => setScanning(false)}
+          onClose={() => {
+            if (dismissRef.current) { clearTimeout(dismissRef.current); dismissRef.current = null; }
+            setScanning(false);
+          }}
           onRetry={runScan}
         />
       )}
@@ -511,7 +559,7 @@ export function Compliance() {
           <h1 class="text-display-sm text-primary font-bold">Compliance</h1>
           <p class="text-body-sm text-secondary mt-1 max-w-2xl">
             SOC 2 and HIPAA coverage scored against your live AWS posture. Re-scan any time, generate a
-            remediation brief to paste into Claude Code, fix a batch, then scan again — repeat until only
+            remediation brief to paste into Claude Code, fix a batch, then scan again. Repeat until only
             human/legal items remain.
           </p>
         </div>
@@ -525,7 +573,7 @@ export function Compliance() {
         </div>
       </div>
 
-      {brief && <BriefPanel state={brief} onClose={() => setBrief(null)} />}
+      {brief && <BriefPanel state={brief} onClose={() => { briefAbortRef.current?.abort(); setBrief(null); }} />}
 
       {summary?.disclaimer && (
         <div class="mb-6 rounded-lg border border-border bg-surface-elevated px-4 py-2.5">

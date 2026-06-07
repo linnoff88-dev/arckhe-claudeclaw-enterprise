@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'preact/hooks';
+import { useState, useEffect, useCallback } from 'preact/hooks';
 import { api, type PostureCard, type PostureResponse } from '../lib/api';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { DataMeta } from '../components/DataMeta';
 import { IamCopilot } from '../components/IamCopilot';
+import { InfoTooltip } from '../components/InfoTooltip';
 import { hasCapability } from '../lib/auth';
 
 // The four read-only posture tabs. Each maps to a GET /api/posture/* endpoint
@@ -48,13 +50,37 @@ const STATUS_LABEL: Record<PostureCard['status'], string> = {
   unknown: 'Unknown',
 };
 
-function PostureCardRow({ card }: { card: PostureCard }) {
+// Acronyms a non-technical reader will not know, matched against a card's
+// backend-driven label. The first card whose label mentions a term gets a help
+// tooltip next to it (tracked by the caller via `tipTerm`), so the explanation
+// appears once rather than on every occurrence.
+const POSTURE_JARGON: { term: string; test: RegExp }[] = [
+  { term: 'pitr', test: /\bPITR\b/i },
+  { term: 'waf', test: /\bWAF\b/i },
+  { term: 'cmk', test: /\bCMK\b/i },
+];
+
+/** The first un-seen jargon term mentioned in a label, marking it seen. */
+function jargonTermFor(label: string, seen: Set<string>): string | undefined {
+  for (const j of POSTURE_JARGON) {
+    if (!seen.has(j.term) && j.test.test(label)) {
+      seen.add(j.term);
+      return j.term;
+    }
+  }
+  return undefined;
+}
+
+function PostureCardRow({ card, tipTerm }: { card: PostureCard; tipTerm?: string }) {
   return (
     <div class="bg-surface border border-border rounded-xl p-4 flex items-start gap-3">
       <span class={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${DOT_COLOR[card.status]}`} aria-hidden="true" />
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-body-sm text-primary font-medium">{card.label}</span>
+          <span class="text-body-sm text-primary font-medium inline-flex items-center gap-1">
+            {card.label}
+            {tipTerm && <InfoTooltip term={tipTerm} />}
+          </span>
           <Badge variant={BADGE_VARIANT[card.status]}>{STATUS_LABEL[card.status]}</Badge>
           {card.value && (
             <span class="text-caption font-mono text-secondary truncate">{card.value}</span>
@@ -70,22 +96,30 @@ function TabPanel({ tab }: { tab: TabDef }) {
   const [cards, setCards] = useState<PostureCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Freshness stamp for the posture cards, which read from live describe APIs and
+  // can be up to ~45s stale. Set on each successful load so a reader can tell how
+  // current the posture is and refresh on demand (no auto-refresh here).
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
-  useEffect(() => {
-    const ctrl = new AbortController();
+  const load = useCallback((signal: AbortSignal) => {
     setLoading(true);
     setError(null);
-    tab.fetch(ctrl.signal)
-      .then((d) => setCards(d.cards ?? []))
+    tab.fetch(signal)
+      .then((d) => { setCards(d.cards ?? []); setUpdatedAt(Date.now()); })
       .catch((err) => {
-        if (ctrl.signal.aborted) return;
+        if (signal.aborted) return;
         setError(err instanceof Error ? err.message : 'Failed to load posture');
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
-    return () => ctrl.abort();
   }, [tab.id]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    load(ctrl.signal);
+    return () => ctrl.abort();
+  }, [load]);
 
   if (loading) {
     return (
@@ -118,10 +152,19 @@ function TabPanel({ tab }: { tab: TabDef }) {
     );
   }
 
+  // Track which jargon acronyms have already been explained so the tooltip
+  // attaches only to the FIRST card that mentions each term, not every one.
+  const seenJargon = new Set<string>();
   return (
     <div class="space-y-3">
+      <div class="flex justify-end">
+        <DataMeta
+          updatedAt={updatedAt ?? undefined}
+          onRefresh={() => { const ac = new AbortController(); load(ac.signal); }}
+        />
+      </div>
       {cards.map((card) => (
-        <PostureCardRow key={card.id} card={card} />
+        <PostureCardRow key={card.id} card={card} tipTerm={jargonTermFor(card.label, seenJargon)} />
       ))}
     </div>
   );

@@ -8,6 +8,7 @@ import { EmptyBook } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 import { KnowledgeModelTest } from '../components/KnowledgeModelTest';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 // Mirrors the GET /vectors `docs[]` shape (Doc in src/lib/vectors/store.ts).
 interface Doc { docId: string; title?: string; source?: string; chunkCount?: number; createdAt?: string }
@@ -50,6 +51,8 @@ interface Job {
   name: string;
   stage: Stage;
   chunks?: number;
+  /** Chunks that failed to embed and were NOT indexed (partial ingest). */
+  failed?: number;
   embedDone?: number;
   embedTotal?: number;
   error?: string;
@@ -101,7 +104,10 @@ function caption(j: Job): string {
     case 'chunk': return `Split into ${j.chunks ?? 0} chunks`;
     case 'embed': return `Embedding ${j.embedDone ?? 0}/${j.embedTotal ?? '…'} chunks…`;
     case 'index': return 'Indexing vectors…';
-    case 'done': return `Indexed ${j.chunks ?? 0} chunks`;
+    case 'done':
+      return j.failed
+        ? `Indexed ${j.chunks ?? 0} chunks · ${j.failed} failed (not searchable)`
+        : `Indexed ${j.chunks ?? 0} chunks`;
     case 'error': return j.error ?? 'Failed';
     default: return '';
   }
@@ -111,13 +117,16 @@ function PipelineCard({ job, onDismiss, onRetry }: { job: Job; onDismiss: () => 
   const cvi = visibleIndex(job.stage);
   const isError = job.stage === 'error';
   const isDone = job.stage === 'done';
+  // A done ingest with dropped chunks is a partial success — warn, don't claim
+  // a clean green finish.
+  const isPartial = isDone && (job.failed ?? 0) > 0;
   return (
     <div class={`rounded-xl border p-4 transition-colors page-enter
-      ${isError ? 'border-danger/40 bg-danger/5' : isDone ? 'border-success/40 bg-success/5' : 'border-border bg-surface'}`}>
+      ${isError ? 'border-danger/40 bg-danger/5' : isPartial ? 'border-warning/40 bg-warning/5' : isDone ? 'border-success/40 bg-success/5' : 'border-border bg-surface'}`}>
       <div class="flex items-center justify-between gap-3 mb-3">
         <span class="text-body-sm font-medium text-primary truncate">{job.name}</span>
         <div class="flex items-center gap-2 shrink-0">
-          <span class={`text-caption font-medium ${isError ? 'text-danger' : isDone ? 'text-success' : 'text-secondary'}`}>{caption(job)}</span>
+          <span class={`text-caption font-medium ${isError ? 'text-danger' : isPartial ? 'text-warning' : isDone ? 'text-success' : 'text-secondary'}`}>{caption(job)}</span>
           {isError && job.file && (
             <button onClick={onRetry} class="text-caption font-medium text-primary hover:underline" aria-label="Retry upload">Retry</button>
           )}
@@ -219,7 +228,7 @@ export function Vectors() {
     // Guard up front so an unsupported type or oversized file fails with a clear
     // reason instead of silently becoming garbage chunks or erroring deep in S3.
     if (!isAcceptedFile(file.name)) {
-      patchJob(id, { stage: 'error', error: `Unsupported file type — accepted: ${ACCEPTED_EXTS.join(', ')}` });
+      patchJob(id, { stage: 'error', error: `Unsupported file type. Accepted: ${ACCEPTED_EXTS.join(', ')}` });
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -246,6 +255,9 @@ export function Vectors() {
       const decoder = new TextDecoder();
       let buffer = '';
       let finished = false;
+      // How many chunks the terminal `done` event reported as failed (not
+      // indexed). > 0 keeps the partial-ingest card pinned instead of auto-clearing.
+      let finishedFailed = 0;
       while (!finished) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -255,12 +267,12 @@ export function Vectors() {
         for (const part of parts) {
           const dataLine = part.split('\n').find((l) => l.startsWith('data:'));
           if (!dataLine) continue;
-          let ev: { stage: Stage; chunks?: number; done?: number; total?: number; detail?: string };
+          let ev: { stage: Stage; chunks?: number; failed?: number; done?: number; total?: number; detail?: string };
           try { ev = JSON.parse(dataLine.slice(5).trim()); } catch { continue; }
           if (ev.stage === 'embed') patchJob(id, { stage: 'embed', embedDone: ev.done, embedTotal: ev.total });
           else if (ev.stage === 'chunk') patchJob(id, { stage: 'chunk', chunks: ev.chunks });
           else if (ev.stage === 'index') patchJob(id, { stage: 'index', chunks: ev.chunks });
-          else if (ev.stage === 'done') { patchJob(id, { stage: 'done', chunks: ev.chunks }); finished = true; }
+          else if (ev.stage === 'done') { patchJob(id, { stage: 'done', chunks: ev.chunks, failed: ev.failed }); finishedFailed = ev.failed ?? 0; finished = true; }
           else if (ev.stage === 'error') { patchJob(id, { stage: 'error', error: ev.detail }); finished = true; }
           else patchJob(id, { stage: ev.stage });
         }
@@ -268,8 +280,10 @@ export function Vectors() {
       // Refresh the doc list (the stream POST bypasses the api cache, so bust it).
       clearApiCache();
       load();
-      // Auto-clear a successful card after a beat so the success state is seen.
-      setTimeout(() => dismissJob(id), 4500);
+      // Auto-clear a clean success card after a beat. A PARTIAL ingest (some
+      // chunks failed to embed and were not indexed) stays pinned so the user
+      // notices and can re-run; it is not silently dismissed.
+      if (finishedFailed === 0) setTimeout(() => dismissJob(id), 4500);
     } catch (err) {
       patchJob(id, { stage: 'error', error: err instanceof Error ? err.message : 'Upload failed' });
     }
@@ -318,15 +332,24 @@ export function Vectors() {
     <div>
       <div class="flex items-start justify-between gap-4 mb-6 flex-wrap">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Knowledge Base</h1>
-          <p class="text-body-sm text-secondary mt-1">
-            {loading ? 'Documents for RAG retrieval'
-              : `${docs.length} document${docs.length === 1 ? '' : 's'} · ${totalChunks} chunk${totalChunks === 1 ? '' : 's'} in ${scopeLabel}`}
+          <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
+            Knowledge Base
+            <InfoTooltip term="rag" />
+          </h1>
+          <p class="text-body-sm text-secondary mt-1 inline-flex items-center gap-1">
+            <span>
+              {loading ? 'Documents for RAG retrieval'
+                : `${docs.length} document${docs.length === 1 ? '' : 's'} · ${totalChunks} chunk${totalChunks === 1 ? '' : 's'} in ${scopeLabel}`}
+            </span>
+            {!loading && <InfoTooltip term="chunks" />}
           </p>
         </div>
         <div class="flex items-end gap-3">
           <div class="flex flex-col">
-            <label class="text-overline text-muted uppercase tracking-wider font-semibold mb-1">Knowledge scope</label>
+            <label class="text-overline text-muted uppercase tracking-wider font-semibold mb-1 inline-flex items-center gap-1">
+              Knowledge scope
+              <InfoTooltip term="scope" />
+            </label>
             <Select value={scope} onChange={setScope} options={scopeOptions} />
           </div>
         </div>
@@ -344,7 +367,7 @@ export function Vectors() {
         <p class="text-body-sm text-secondary">
           Drag &amp; drop files here, or{' '}
           <button class="text-primary font-medium hover:underline" onClick={() => fileInputRef.current?.click()}>browse</button>
-          {' '}— uploading to <span class="font-medium text-primary">{scopeLabel}</span>
+          {' '}then uploading to <span class="font-medium text-primary">{scopeLabel}</span>
         </p>
         <p class="text-caption text-muted mt-1">.pdf, .docx, .pptx, .txt, .md, .html, audio (.mp3/.m4a/.wav…) · up to 50MB · agents search their own scope plus Shared</p>
         <input
@@ -366,8 +389,11 @@ export function Vectors() {
 
       {/* Retrieval test panel */}
       <div class="bg-surface border border-border rounded-xl p-5 mb-6">
-        <h2 class="text-heading-sm font-semibold text-primary mb-1">Test retrieval</h2>
-        <p class="text-caption text-muted mb-3">Ask a question to see exactly what your agents would pull from <span class="font-medium">{scopeLabel}</span>.</p>
+        <h2 class="text-heading-sm font-semibold text-primary mb-1 inline-flex items-center gap-1.5">
+          Test retrieval
+          <InfoTooltip term="cosine" />
+        </h2>
+        <p class="text-caption text-muted mb-3">Ask a question to see exactly what your agents would pull from <span class="font-medium">{scopeLabel}</span>. Each match shows a similarity score.</p>
         <form class="flex gap-2" onSubmit={(e) => { e.preventDefault(); runTest(); }}>
           <input
             value={query}

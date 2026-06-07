@@ -58,6 +58,13 @@ export interface RecipientStatus {
   email: string;
   status: string;
   subscriptionArn?: string;
+  // Where this recipient came from when the live SNS read SUCCEEDED:
+  //  - 'sns'       a real subscription row exists at SNS (confirmed -> has arn,
+  //                or pending -> no arn but the confirmation link is live).
+  //  - 'persisted' only our durable intent record has it; SNS has no row, so
+  //                nothing is or can become active at SNS for this email.
+  // Undefined when snsOk is false (we could not read SNS, so we cannot tell).
+  source?: 'sns' | 'persisted';
 }
 
 interface PersistedRecipient {
@@ -172,18 +179,34 @@ export async function subscribeEmail(
 }
 
 /**
- * List the topic's subscriptions, joined with the durable intended-recipient
- * record so emails that were added but never confirmed still appear. Returns
- * email + status (PendingConfirmation / Confirmed / Deleted). Fail-soft:
- * falls back to the persisted record (all marked PendingConfirmation) when
- * the SNS read fails.
+ * Result of resolving the recipient list. `snsOk` records whether the live
+ * ListSubscriptionsByTopic read actually succeeded, so callers that must NOT
+ * treat a read failure as "no confirmed subscription" can tell the two cases
+ * apart. When `snsOk` is false the recipients are the persisted fallback (all
+ * marked PendingConfirmation) and carry no real ARN, so a confirmed-vs-pending
+ * decision cannot be made from them.
  */
-export async function listSubscriptions(): Promise<RecipientStatus[]> {
+interface ResolvedRecipients {
+  recipients: RecipientStatus[];
+  snsOk: boolean;
+}
+
+/**
+ * Resolve the topic's subscriptions joined with the durable intended-recipient
+ * record, surfacing whether the live SNS read succeeded. When SNS is unset or
+ * the read fails, `snsOk` is false and the recipients are the persisted
+ * fallback (all PendingConfirmation, no ARN). This is the shared core behind
+ * listSubscriptions() and the removal path, which needs the snsOk flag.
+ */
+async function resolveRecipients(): Promise<ResolvedRecipients> {
   const arn = topicArn();
   const persisted = await readPersistedRecipients();
 
   if (!arn) {
-    return persisted.map((r) => ({ email: r.email, status: 'PendingConfirmation' }));
+    return {
+      recipients: persisted.map((r) => ({ email: r.email, status: 'PendingConfirmation' })),
+      snsOk: false,
+    };
   }
 
   let subs: Subscription[] = [];
@@ -206,7 +229,10 @@ export async function listSubscriptions(): Promise<RecipientStatus[]> {
   }
 
   if (!snsOk) {
-    return persisted.map((r) => ({ email: r.email, status: 'PendingConfirmation' }));
+    return {
+      recipients: persisted.map((r) => ({ email: r.email, status: 'PendingConfirmation' })),
+      snsOk: false,
+    };
   }
 
   const byEmail = new Map<string, RecipientStatus>();
@@ -220,17 +246,35 @@ export async function listSubscriptions(): Promise<RecipientStatus[]> {
       email: s.Endpoint,
       status: confirmed ? 'Confirmed' : 'PendingConfirmation',
       subscriptionArn: confirmed ? rawArn : undefined,
+      // A live SNS row, even when pending: the confirmation link is out there
+      // and could still be clicked, so removal must treat it differently from a
+      // persisted-only intent.
+      source: 'sns',
     });
   }
 
-  // Add persisted recipients SNS does not yet report (added, not confirmed).
+  // Add persisted recipients SNS does not yet report (added, never reached SNS
+  // as a subscription). These are intent-only: nothing is or can become active
+  // at SNS for them, so removal can safely just drop the durable record.
   for (const r of persisted) {
     if (!byEmail.has(r.email.toLowerCase())) {
-      byEmail.set(r.email.toLowerCase(), { email: r.email, status: 'PendingConfirmation' });
+      byEmail.set(r.email.toLowerCase(), { email: r.email, status: 'PendingConfirmation', source: 'persisted' });
     }
   }
 
-  return Array.from(byEmail.values());
+  return { recipients: Array.from(byEmail.values()), snsOk: true };
+}
+
+/**
+ * List the topic's subscriptions, joined with the durable intended-recipient
+ * record so emails that were added but never confirmed still appear. Returns
+ * email + status (PendingConfirmation / Confirmed / Deleted). Fail-soft:
+ * falls back to the persisted record (all marked PendingConfirmation) when
+ * the SNS read fails.
+ */
+export async function listSubscriptions(): Promise<RecipientStatus[]> {
+  const { recipients } = await resolveRecipients();
+  return recipients;
 }
 
 /**
@@ -265,4 +309,88 @@ export async function unsubscribe(
 
   if (email) await unpersistByEmail(email, opts?.updatedBy);
   return { ok: true };
+}
+
+/**
+ * Remove a recipient by email. Resolves the email against live SNS state (via
+ * resolveRecipients) and acts per case:
+ *   - confirmed (has ARN): Unsubscribe by ARN, then prune the durable record.
+ *   - persisted-only (SNS read OK, no SNS row): nothing is or can become active
+ *     at SNS, so just prune the durable record and report success.
+ *   - live-pending at SNS (SNS read OK, a pending email row, no ARN): AWS has no
+ *     API to cancel a pending email subscription, and pruning our intent would
+ *     not stop a later confirmation, so we REFUSE and report ok:false rather
+ *     than claim a removal that could silently confirm later.
+ *
+ * Read failures are NOT swallowed here: a "no ARN" result is only safe to
+ * treat as pending-only when the live SNS read actually SUCCEEDED. If the
+ * ListSubscriptionsByTopic read failed (snsOk === false) we cannot tell a
+ * genuinely-pending recipient from a still-confirmed one whose ARN we just
+ * could not read, so we refuse to unpersist and return { ok: false } rather
+ * than report a false success that would leave a confirmed subscription active.
+ *
+ * This is the email-keyed entry point the dashboard DELETE route uses; the
+ * page never has a subscription ARN for pending rows, so it cannot key on one.
+ */
+export async function removeRecipientByEmail(
+  email: string,
+  opts?: { updatedBy?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const target = email.trim().toLowerCase();
+  if (!target) return { ok: false, error: 'an email is required' };
+
+  // Resolve email -> confirmed subscription ARN from live SNS state, and learn
+  // whether that live read actually succeeded.
+  let resolved: ResolvedRecipients;
+  try {
+    resolved = await resolveRecipients();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn({ err: msg }, 'removeRecipientByEmail: resolve failed — cannot confirm removal');
+    return { ok: false, error: 'could not confirm removal, try again' };
+  }
+
+  if (!resolved.snsOk) {
+    // SNS was unreadable: a "no ARN" recipient might still be confirmed at SNS.
+    // Do NOT unpersist and do NOT report success, so the dashboard surfaces a
+    // retryable failure instead of silently leaving a live subscription armed.
+    logger.warn(
+      { email: target },
+      'removeRecipientByEmail: SNS unreadable — refusing to report removal',
+    );
+    return { ok: false, error: 'could not confirm removal, try again' };
+  }
+
+  const match = resolved.recipients.find((s) => s.email.toLowerCase() === target);
+  const arn = match?.subscriptionArn;
+
+  if (arn) {
+    // Confirmed subscription: unsubscribe by ARN (also prunes the record).
+    return unsubscribe(arn, opts);
+  }
+
+  if (match?.source === 'sns') {
+    // A LIVE pending email subscription exists at SNS: the confirmation link was
+    // sent and not yet clicked. AWS has no API to cancel a pending email
+    // subscription before it confirms or expires (about 3 days), and dropping
+    // our durable intent would NOT stop the recipient from later clicking the
+    // link and becoming confirmed AFTER we told the admin they were removed. So
+    // refuse, keep the record honest, and explain it cannot be removed yet.
+    return {
+      ok: false,
+      error:
+        'This recipient has a pending email subscription that has not been confirmed yet. AWS cannot cancel a pending subscription; it expires on its own if the link is never clicked (about 3 days). Try again after it confirms or expires.',
+    };
+  }
+
+  // Persisted-only intent: the live SNS read succeeded and has NO subscription
+  // for this email, so nothing is or can become active at SNS. Safe to drop the
+  // durable intent record and report success.
+  await unpersistByEmail(email, opts?.updatedBy);
+  return { ok: true };
+}
+
+/** The configured ops-alerts topic ARN (CCE_ALERT_TOPIC_ARN), or null. */
+export function getAlertTopicArn(): string | null {
+  return topicArn() ?? null;
 }

@@ -11,7 +11,10 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { InfoTooltip } from '../components/InfoTooltip';
 
 interface Agent { id: string; displayName: string; status: string }
-interface Message { role: 'user' | 'assistant'; text: string; ts: number }
+// `error` marks an assistant turn the stream failed mid-flight. It renders in a
+// red bubble (and as a " [error: ...]" suffix when text had already streamed)
+// instead of a silent blank reply.
+interface Message { role: 'user' | 'assistant'; text: string; ts: number; error?: boolean }
 interface Model { label: string; id: string; contextWindow: number; family: string; isDefault: boolean }
 
 // Friendly names for the env-driven model labels the backend returns.
@@ -120,6 +123,10 @@ export function Chat() {
       const decoder = new TextDecoder();
       let fullText = '';
       let isReply = false;
+      // The backend emits `event: error` with the message string as `data` when a
+      // turn fails mid-stream. We capture it here and surface it as a red bubble
+      // after the loop instead of pushing an empty assistant reply.
+      let errorText = '';
       let curEvent = 'chunk'; // SSE without an event: line defaults to "message"; we treat bare data as a chunk
       let curData = '';
       let buffer = '';
@@ -137,8 +144,11 @@ export function Chat() {
         } else if (curEvent === 'chunk') {
           fullText = curData; // cumulative plain text for the live preview
           setStreamText(curData);
+        } else if (curEvent === 'error') {
+          // Plain-text error message from the SSE writer; surfaced as an error bubble.
+          errorText = curData;
         }
-        // done / error / unknown events carry no assistant text we surface here.
+        // done / unknown events carry no assistant text we surface here.
         curData = '';
       };
 
@@ -164,6 +174,18 @@ export function Chat() {
       }
       flushEvent();
 
+      if (errorText) {
+        // Mid-stream failure. If text had already streamed, keep it and append a
+        // clear error suffix; otherwise show the error on its own. Either way it
+        // renders in a red bubble, never as a silent blank reply.
+        const msg = errorText.trim() || 'The agent could not finish this response.';
+        const partial = (!isReply && fullText) ? `${fullText}\n\n[error: ${msg}]` : `Error: ${msg}`;
+        setMessages((prev) => [...prev, { role: 'assistant', text: partial, ts: Date.now() / 1000, error: true }]);
+        setStreamText('');
+        setStreaming(false);
+        return;
+      }
+
       if (fullText && !isReply) {
         // chunk/final payloads carry the assistant turn as JSON {text,...}.
         try {
@@ -173,7 +195,7 @@ export function Chat() {
       }
       setMessages((prev) => [...prev, { role: 'assistant', text: fullText, ts: Date.now() / 1000 }]);
     } catch {
-      setMessages((prev) => [...prev, { role: 'assistant', text: 'Error: Failed to get response.', ts: Date.now() / 1000 }]);
+      setMessages((prev) => [...prev, { role: 'assistant', text: 'Error: Failed to get response.', ts: Date.now() / 1000, error: true }]);
     }
     setStreamText('');
     setStreaming(false);
@@ -227,9 +249,13 @@ export function Chat() {
             <div class={`max-w-[75%] rounded-xl px-4 py-3 text-body-sm
               ${m.role === 'user'
                 ? 'bg-primary text-inverse rounded-br-sm'
-                : 'bg-surface border border-border text-primary rounded-bl-sm'}`}>
+                : m.error
+                  ? 'bg-danger/10 border border-danger/40 text-danger rounded-bl-sm'
+                  : 'bg-surface border border-border text-primary rounded-bl-sm'}`}>
               {m.role === 'assistant'
-                ? <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+                ? (m.error
+                    ? <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>
+                    : <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />)
                 : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
             </div>
           </div>

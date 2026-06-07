@@ -64,10 +64,10 @@ import {
   type UserProfile,
 } from '../../lib/state/users-repo.js';
 import { verifyMagicToken } from '../../lib/auth/magic-link.js';
-import { checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
+import { checkAndConsume, checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
 import { sendInviteEmail, sendLoginEmail } from '../../lib/email/invite-email.js';
 import { ddb } from '../../lib/state/ddb.js';
-import { writeAudit } from '../../lib/audit/audit-writer.js';
+import { writeAudit, type AuditEvent } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
 import {
@@ -77,17 +77,18 @@ import {
   KILL_SWITCH_META,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
-import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
+import { runAgentTurn, KillSwitchActiveError, CostCapExceededError } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
-import { listPlaygroundModels, playgroundCost } from '../../lib/bedrock/playground-catalog.js';
+import { listPlaygroundModels, playgroundCost, playgroundMeteredCost } from '../../lib/bedrock/playground-catalog.js';
+import { InFlightGate } from '../../lib/concurrency/bounded.js';
 import {
   appendTurns,
   getSession,
   type SessionEnrichment,
 } from '../../lib/state/sessions-repo.js';
-import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
+import { listMemoriesForChat, listMemoriesForAgent } from '../../lib/state/memories-repo.js';
 import { ingestDocument, removeDocument, detectFormat, type IngestFormat } from '../../lib/vectors/ingest.js';
 import {
   listDocuments,
@@ -107,12 +108,13 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd, getUsageByDay } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT, KNOWLEDGE_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
 import {
   createMission,
   listMissionsForAgent,
   updateMissionStatus,
   reassignMission,
+  MISSION_STATUSES,
   type MissionStatus,
 } from '../../lib/state/mission-tasks-repo.js';
 import { autoAssign } from '../../lib/tools/mission-tools.js';
@@ -208,7 +210,15 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/profiles' || subPath.startsWith('/profiles/')) return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
   if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
-  // Runtime config: reads stay viewer/operator; writes are admin-only.
+  // Runtime config: reads stay viewer/operator. The COST category write (the
+  // daily cost-watch toggle) is operator-tier and is gated on the config:write
+  // CAPABILITY inside the route, so the legacy role gate is relaxed to viewer for
+  // ONLY the operator-tier cost-watch toggle (the config:write check is then the
+  // single gate, like /members does). It is the EXACT key, not the whole cost
+  // category: daily_cap_usd must go through POST /cost-cap (validation + AWS
+  // Budget sync + audit) and cost-watch bookkeeping keys are server-only, so
+  // every other /config/cost/* write still requires admin via the rule below.
+  if (subPath === '/config/cost/watch_enabled' && method !== 'GET') return 'viewer';
   if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
@@ -232,6 +242,21 @@ function safeDashboardChatId(input: string | undefined): string {
 }
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
+
+// Process-wide ceiling on concurrent PAID Playground model calls. The SPA fans
+// out one /playground/run per selected model in parallel, so the fan-out is
+// spread across independent HTTP requests, not inside one handler — a chunked
+// Promise.all cannot bound it. This gate caps how many of those paid calls run
+// at the same time on this task; callers that lose the race get 429 (and spend
+// nothing) instead of all firing at once before the cost cap can see them.
+// Per-request rate limiting + the per-call cost-cap pre-check are the other two
+// layers; this one stops a single burst from racing past the cap window.
+const PLAYGROUND_MAX_CONCURRENT = Number(process.env.PLAYGROUND_MAX_CONCURRENT ?? 3);
+const playgroundGate = new InFlightGate(
+  Number.isFinite(PLAYGROUND_MAX_CONCURRENT) && PLAYGROUND_MAX_CONCURRENT > 0
+    ? PLAYGROUND_MAX_CONCURRENT
+    : 3,
+);
 
 const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   main: 'Your daily AI assistant. General chat, memory, scheduling, web search, and tool use across Telegram and Slack.',
@@ -719,6 +744,22 @@ export function buildAuthRouter(): Hono {
   });
 
   return auth;
+}
+
+/**
+ * Map a cost-cap enforcement refusal to a clean HTTP response (always 503, never
+ * a generic 500). A NaN spendUsd means the daily total was indeterminate (the
+ * strict fail-closed path); a real number means spend is over the cap. Exported
+ * as a pure function so the mapping is unit-tested directly, without having to
+ * mock the whole agent-turn machinery at the route level.
+ */
+export function costCapResponse(err: CostCapExceededError): {
+  body: Record<string, unknown>;
+  status: 503;
+} {
+  return Number.isNaN(err.spendUsd)
+    ? { body: { error: 'cost_cap_unverifiable', capUsd: err.capUsd }, status: 503 }
+    : { body: { error: 'cost_cap_exceeded', spendUsd: err.spendUsd, capUsd: err.capUsd }, status: 503 };
 }
 
 export function buildDashboardRouter(): Hono<DashboardEnv> {
@@ -1282,18 +1323,65 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       return c.json({ error: 'unknown_model' }, 400);
     }
 
+    // Per-principal (and per-IP) rate limit. The SPA fans this out one call per
+    // selected model, so a single "run" already costs N paid invocations; a
+    // tight ticking of the run button can multiply that without bound. We
+    // consume one token from the caller's quota AND the source IP's quota under
+    // the shared 'playground' scope BEFORE any Bedrock spend. checkAndConsume is
+    // opt-in (unlimited until an operator seeds POLICY#playground) and fails
+    // open on a DDB blip, so this never bricks the surface; when a policy is
+    // configured, exceeding it returns 429 and invokes ZERO models.
+    const principalKey = dashboardIdentity(c);
+    const ip = sourceIp(c);
+    const limitChecks = [checkAndConsume(`playground#${principalKey}`, 'playground')];
+    if (ip && ip !== 'unknown') {
+      limitChecks.push(checkAndConsume(`playground_ip#${ip}`, 'playground'));
+    }
+    const limitResults = await Promise.all(limitChecks);
+    const limited = limitResults.find((r) => !r.allowed);
+    if (limited) {
+      return c.json(
+        { error: 'rate_limited', remaining: limited.remaining, resetAt: limited.resetAt },
+        429,
+      );
+    }
+
     // Same safety gates the agent loop honors before spending Bedrock money.
     const killed = await isKillSwitchActive('bedrock_global');
     if (killed.active) {
       return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
     }
-    const costCap = await isKillSwitchActive('cost_cap_per_day');
-    if (costCap.active) {
-      const capUsd = await getEffectiveCostCap();
-      const spendUsd = await getDailyCostUsd();
-      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+    // Cost-cap pre-check. Always compare the day's spend to the effective cap
+    // BEFORE invoking a model — not only when the cost_cap_per_day kill switch
+    // is toggled on — so Playground fan-out can never push spend past the cap
+    // unobserved. (Previously this only fired while the switch was active, which
+    // left the cap structurally blind here.) Admit the call only while under cap.
+    const capUsd = await getEffectiveCostCap();
+    if (Number.isFinite(capUsd)) {
+      // Strict read: an indeterminate spend total fails CLOSED (503), so a
+      // DDB/IAM/throttle failure can never hide spend and admit a paid
+      // fan-out past the cap. We run this BEFORE acquiring the concurrency
+      // gate below, so there is no slot to release on this path.
+      let spendUsd: number;
+      try {
+        spendUsd = await getDailyCostUsd({ strict: true });
+      } catch (err) {
+        if (err instanceof SpendIndeterminateError) {
+          return c.json({ error: 'cost_cap_unverifiable' }, 503);
+        }
+        throw err;
+      }
+      if (spendUsd >= capUsd) {
         return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
       }
+    }
+
+    // Concurrency cap: admit at most PLAYGROUND_MAX_CONCURRENT paid calls in
+    // flight across all parallel /playground/run requests on this task. A
+    // caller that loses the race is rejected (429) and spends nothing rather
+    // than firing alongside the rest before the cap window can catch up.
+    if (!playgroundGate.tryAcquire()) {
+      return c.json({ error: 'rate_limited', reason: 'too_many_concurrent' }, 429);
     }
 
     try {
@@ -1307,7 +1395,55 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         omitTemperature: true, // some models (opus-4.7) reject it; compare on each model's default
         maxTokens: 1024,
       });
+      // costUsd (number | null) is the HONEST price returned to the UI: null for
+      // a model with no verified price, so the UI shows a dash rather than a
+      // guess. meteredCost is what feeds the cost cap: it falls back to a
+      // conservative estimate for unpriced models so an unpriced paid call is
+      // never recorded as zero and left invisible to getDailyCostUsd() (and thus
+      // the pre-invocation cap check above on the next call).
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      const meteredCost = playgroundMeteredCost(model, out.inputTokens, out.outputTokens);
+      // AWAITED (not fire-and-forget): a failed usage write must be loud, not
+      // silently drop spend from the cap. We cannot un-spend the call, so we log
+      // loudly rather than fail the response (the money is already spent).
+      // recordUsage returns FALSE on a caught DDB write failure (it does NOT
+      // throw), so capture the boolean: a false return means the spend was NOT
+      // metered and the cap is now blind to it. The surrounding try/catch stays
+      // as a defensive backstop for an unexpected throw. A full per-process
+      // circuit breaker is out of scope here; the per-principal rate limit plus
+      // the concurrency cap already bound the blast radius during a usage-table
+      // outage.
+      try {
+        const metered = await recordUsage({
+          agentId: PLAYGROUND_USAGE_AGENT,
+          chatId: `dashboard:playground:${dashboardIdentity(c)}`,
+          surface: 'dashboard',
+          modelId,
+          inputTokens: out.inputTokens,
+          outputTokens: out.outputTokens,
+          costUsd: meteredCost,
+          latencyMs: out.latencyMs,
+          userId: dashboardIdentity(c),
+        });
+        if (!metered) {
+          logger.error(
+            { modelId },
+            'playground: usage write returned false; spend NOT reflected in the daily cost cap',
+          );
+          void writeAudit({
+            action: 'playground_meter_failed' as AuditEvent['action'],
+            surface: 'dashboard',
+            userId: dashboardIdentity(c),
+            detail: { modelId },
+            result: 'error',
+          });
+        }
+      } catch (err) {
+        logger.error(
+          { modelId, errMessage: err instanceof Error ? err.message : String(err) },
+          'playground: usage write failed; this spend is NOT reflected in the daily cost cap',
+        );
+      }
       void writeAudit({
         action: 'playground_run',
         surface: 'dashboard',
@@ -1330,11 +1466,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     } catch (err) {
       // Model-level failure (AccessDenied, ValidationException, throttle, …).
       // 200 with ok:false so the SPA renders it in that model's column rather
-      // than treating it as a transport error for the whole comparison.
+      // than treating it as a transport error for the whole comparison. No
+      // usage is recorded for a failed call (no tokens were billed).
       const msg = err instanceof Error ? err.message : String(err);
       const errName = (err as { name?: string }).name ?? 'Error';
       logger.warn({ modelId, errName, errMessage: truncateForLog(msg, 200) }, 'playground run failed');
       return c.json({ ok: false, modelId, provider: model.provider, name: model.name, error: errName, detail: msg });
+    } finally {
+      // Always release the concurrency slot, on success OR failure.
+      playgroundGate.release();
     }
   });
 
@@ -1403,10 +1543,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
         await stream.writeSSE({ event: 'done', data: 'ok' });
       } catch (err) {
-        await stream.writeSSE({
-          event: 'error',
-          data: err instanceof Error ? err.message : String(err),
-        });
+        // Emit a clean code for an enforcement refusal rather than the raw
+        // message (which for the indeterminate strict block would read
+        // "$NaN >= $50.00"). The Chat SSE consumer renders this error text.
+        const data =
+          err instanceof CostCapExceededError
+            ? Number.isNaN(err.spendUsd)
+              ? 'cost_cap_unverifiable'
+              : 'cost_cap_exceeded'
+            : err instanceof KillSwitchActiveError
+              ? `kill_switch_active: ${err.reason}`
+              : err instanceof Error
+                ? err.message
+                : String(err);
+        await stream.writeSSE({ event: 'error', data });
       }
     });
   });
@@ -1415,14 +1565,49 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (!(await hasCapability(c, 'sessions:read'))) {
       return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
     }
-    const out = await ddb().send(
-      new ScanCommand({
-        TableName: TABLE_SESSIONS,
-        ProjectionExpression: 'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId',
-        Limit: 100,
-      }),
-    );
-    const rows = (out.Items ?? []).map((i) => ({
+    const projection =
+      'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId';
+    const agentId = c.req.query('agentId')?.trim();
+
+    let items: Record<string, unknown>[] = [];
+    if (agentId) {
+      // Per-agent view (e.g. the Agent detail Sessions tab). The cross-agent
+      // path below scans only 100 rows then slices 50, so a busy agent whose
+      // sessions sort below that window shows "No sessions". When an agentId is
+      // given we run a paginated Scan with a FilterExpression on the agent
+      // partition key so that agent's sessions actually surface, without needing
+      // a new GSI (which we cannot deploy here). Bounded to keep the read sane.
+      const pk = `AGENT#${agentId}`;
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      let pages = 0;
+      do {
+        const out = await ddb().send(
+          new ScanCommand({
+            TableName: TABLE_SESSIONS,
+            ProjectionExpression: projection,
+            FilterExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': pk },
+            ExclusiveStartKey: exclusiveStartKey,
+          }),
+        );
+        for (const item of out.Items ?? []) items.push(item);
+        exclusiveStartKey = out.LastEvaluatedKey;
+        pages += 1;
+        // Stop once we have a full page worth for this agent or hit the page cap.
+      } while (exclusiveStartKey && pages < 10 && items.length < 50);
+    } else {
+      // Cross-agent recent view (unchanged): a single 100-row scan, slice 50.
+      const out = await ddb().send(
+        new ScanCommand({
+          TableName: TABLE_SESSIONS,
+          ProjectionExpression: projection,
+          Limit: 100,
+        }),
+      );
+      items = out.Items ?? [];
+    }
+
+    const rows = items.map((i) => ({
       agentId: String(i.PK ?? '').replace(/^AGENT#/, ''),
       chatId: String(i.SK ?? '').replace(/^CHAT#/, ''),
       updatedAt: i.updatedAt as number,
@@ -1443,38 +1628,82 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
-    const out = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-    }));
-    interface Totals {
-      inputTokens: number;
-      outputTokens: number;
-      cacheReadInputTokens: number;
-      cacheWriteInputTokens: number;
-      costUsd: number;
-      calls: number;
+    // For 'all', aggregate across every authoritative usage partition (every
+    // stored agent plus the synthetic jarvis/playground PKs); a specific agentId
+    // is a single partition. We SUM totals while paging each partition/day to
+    // completion, so the figures are accurate rather than capped to a row window,
+    // while keeping only the first 200 rows for display (bounded memory). A high
+    // scan guard backstops a pathological volume and, if ever hit, flips
+    // `truncated` so the totals are never silently presented as complete.
+    const USAGE_TOTALS_SCAN_GUARD = 200_000;
+    let partitions: string[];
+    // For 'all', an INCOMPLETE partition discovery (listAgents failed, falling
+    // back to the known-agent cache) means the totals may omit some agents'
+    // spend, so flag the response `truncated` rather than presenting a partial
+    // sum as complete. This is a display read; it does not block.
+    let partitionsIncomplete = false;
+    if (agentId === 'all') {
+      const disc = await usageAgentPartitions();
+      partitions = disc.partitions;
+      partitionsIncomplete = !disc.complete;
+    } else {
+      partitions = [agentId];
     }
-    const totals: Totals = out.reduce<Totals>(
-      (acc, r) => {
-        acc.inputTokens += Number(r.inputTokens ?? 0);
-        acc.outputTokens += Number(r.outputTokens ?? 0);
-        acc.cacheReadInputTokens += Number(r.cacheReadInputTokens ?? 0);
-        acc.cacheWriteInputTokens += Number(r.cacheWriteInputTokens ?? 0);
-        acc.costUsd += Number(r.costUsd ?? 0);
-        acc.calls += 1;
-        return acc;
-      },
-      {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadInputTokens: 0,
-        cacheWriteInputTokens: 0,
-        costUsd: 0,
-        calls: 0,
-      },
-    );
-    return c.json({ days, agentId, totals, rows: out.slice(0, 200) });
+    const totals = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      costUsd: 0,
+      calls: 0,
+    };
+    const displayRows: DDBRow[] = [];
+    let scanned = 0;
+    let truncated = partitionsIncomplete;
+    const usageToday = new Date();
+    outer: for (const aid of partitions) {
+      for (let i = 0; i < days; i++) {
+        const d = new Date(usageToday);
+        d.setUTCDate(usageToday.getUTCDate() - i);
+        const day = d.toISOString().slice(0, 10);
+        let startKey: Record<string, unknown> | undefined;
+        try {
+          do {
+            const resp = await ddb().send(
+              new QueryCommand({
+                TableName: TABLE_TOKEN_USAGE,
+                KeyConditionExpression: 'PK = :pk',
+                ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+                ScanIndexForward: false,
+                ExclusiveStartKey: startKey,
+              }),
+            );
+            for (const r of (resp.Items ?? []) as DDBRow[]) {
+              totals.inputTokens += Number(r.inputTokens ?? 0);
+              totals.outputTokens += Number(r.outputTokens ?? 0);
+              totals.cacheReadInputTokens += Number(r.cacheReadInputTokens ?? 0);
+              totals.cacheWriteInputTokens += Number(r.cacheWriteInputTokens ?? 0);
+              totals.costUsd += Number(r.costUsd ?? 0);
+              totals.calls += 1;
+              if (displayRows.length < 200) displayRows.push(r);
+              scanned += 1;
+              if (scanned >= USAGE_TOTALS_SCAN_GUARD) {
+                truncated = true;
+                break outer;
+              }
+            }
+            startKey = resp.LastEvaluatedKey;
+          } while (startKey);
+        } catch (err) {
+          // Fail soft per partition/day so one bad read does not 500 the page.
+          logger.warn(
+            { agentId: aid, day, errMessage: err instanceof Error ? err.message : String(err) },
+            'usage aggregation failed for a day — skipping it',
+          );
+        }
+      }
+    }
+    return c.json({ days, agentId, totals, rows: displayRows, truncated });
   });
 
   router.get('/usage/daily', async (c) => {
@@ -1596,6 +1825,13 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       if (err instanceof KillSwitchActiveError) {
         return c.json({ error: 'kill_switch_active', reason: err.reason }, 503);
       }
+      if (err instanceof CostCapExceededError) {
+        // An intended enforcement refusal, NOT an internal failure, so it must
+        // not surface as a 500 (which would invite clients to retry). Mapping
+        // lives in the pure costCapResponse() helper (unit-tested).
+        const mapped = costCapResponse(err);
+        return c.json(mapped.body, mapped.status);
+      }
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(
         { agentId, chatId, errMessage: msg },
@@ -1611,11 +1847,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
-    if (!chatId) {
-      return c.json({ error: 'chatId_required' }, 400);
+    // With a chatId we return that conversation's memories (existing behavior).
+    // Without one we return the agent's memories across all chats, which the
+    // per-agent Memories tab needs (it has no single chat to scope to).
+    if (chatId) {
+      const rows = await listMemoriesForChat(agentId, chatId, 50);
+      return c.json({ agentId, chatId, memories: rows });
     }
-    const rows = await listMemoriesForChat(agentId, chatId, 50);
-    return c.json({ agentId, chatId, memories: rows });
+    const rows = await listMemoriesForAgent(agentId, 50);
+    return c.json({ agentId, chatId: null, memories: rows });
   });
 
   router.get('/tier', async (c) => {
@@ -1669,6 +1909,34 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   router.post('/config/:category/:key', async (c) => {
     const category = c.req.param('category');
     const key = c.req.param('key');
+    // The COST category has ONE operator-writable key via this generic endpoint:
+    // the cost-watch toggle (watch_enabled), gated on config:write. Everything
+    // else under cost is locked down here so this endpoint cannot be used to
+    // bypass the dedicated, validated paths:
+    //   - daily_cap_usd MUST go through POST /cost-cap (numeric validation + AWS
+    //     Budget sync + cost_cap_updated audit), so it is rejected here.
+    //   - cost-watch bookkeeping keys (watch_last_run, watch_last_risk_total, …)
+    //     are written by the cost-watch worker, never the dashboard.
+    // (requiredRole already forces admin for any cost key other than
+    // watch_enabled; this is the in-route allowlist that makes the intent
+    // explicit and rejects even an admin from cap/bookkeeping writes here.)
+    if (category === 'cost') {
+      if (key !== 'watch_enabled') {
+        return c.json(
+          {
+            error: 'forbidden_key',
+            detail:
+              key === 'daily_cap_usd'
+                ? 'Use POST /cost-cap to change the daily cost cap.'
+                : 'This cost key is managed by the system and is not writable here.',
+          },
+          403,
+        );
+      }
+      if (!(await hasCapability(c, 'config:write'))) {
+        return c.json({ error: 'forbidden', requiredCapability: 'config:write' }, 403);
+      }
+    }
     const body = await c.req
       .json<{ value?: string; reason?: string }>()
       .catch(() => null);
@@ -1786,6 +2054,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           docId: result.docId,
           scope: result.scope,
           chunks: result.chunks,
+          failed: result.failed,
           ...(body.docTitle ? { docTitle: body.docTitle } : {}),
           ...(body.source ? { source: body.source } : {}),
           ...(body.format ? { format: body.format } : {}),
@@ -1923,7 +2192,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             },
             (ev) => send(ev),
           );
-          send({ stage: 'done', docId: result.docId, chunks: result.chunks });
+          send({ stage: 'done', docId: result.docId, chunks: result.chunks, failed: result.failed });
           void writeAudit({
             action: 'knowledge_ingest',
             surface: 'dashboard',
@@ -1932,10 +2201,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
               docId: result.docId,
               scope: result.scope,
               chunks: result.chunks,
+              failed: result.failed,
               ...(body.docTitle ? { docTitle: body.docTitle } : {}),
               ...(body.source ? { source: body.source } : {}),
               format: fmt,
             },
+            // The doc was stored, so the audit result is 'ok'; the `failed`
+            // count in detail above records when an ingest was only partial
+            // (some chunks dropped on embed failure).
             result: 'ok',
           });
           // Clean up the staging object once it's safely indexed.
@@ -2019,11 +2292,24 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (killed.active) {
       return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
     }
-    const costCap = await isKillSwitchActive('cost_cap_per_day');
-    if (costCap.active) {
-      const capUsd = await getEffectiveCostCap();
-      const spendUsd = await getDailyCostUsd();
-      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+    // Always enforce the cap before paid work (mirrors /playground/run), NOT
+    // only while the cost_cap_per_day kill switch is on, so this paid route can
+    // never run past the cap unobserved. (The bedrock_global kill switch is
+    // still honored above.)
+    const capUsd = await getEffectiveCostCap();
+    if (Number.isFinite(capUsd)) {
+      // Strict read: an indeterminate spend total fails CLOSED (503) instead of
+      // admitting a paid call on an understated partial.
+      let spendUsd: number;
+      try {
+        spendUsd = await getDailyCostUsd({ strict: true });
+      } catch (err) {
+        if (err instanceof SpendIndeterminateError) {
+          return c.json({ error: 'cost_cap_unverifiable' }, 503);
+        }
+        throw err;
+      }
+      if (spendUsd >= capUsd) {
         return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
       }
     }
@@ -2067,7 +2353,39 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         omitTemperature: true,
         maxTokens: 1024,
       });
+      // costUsd is the HONEST price for the UI (null when the model has no
+      // verified price). meteredCost feeds the cost cap: it falls back to a
+      // conservative estimate for unpriced models so this paid call is never
+      // recorded as zero. This route runs a paid converseTurn, so it MUST meter
+      // its spend under the synthetic 'knowledge' partition (folded into
+      // getDailyCostUsd via usageAgentPartitions); otherwise its Bedrock cost is
+      // invisible to the cost cap even though the precheck above reads that cap.
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      const meteredCost = playgroundMeteredCost(model, out.inputTokens, out.outputTokens);
+      const metered = await recordUsage({
+        agentId: KNOWLEDGE_USAGE_AGENT,
+        chatId: `dashboard:knowledge:${dashboardIdentity(c)}`,
+        surface: 'dashboard',
+        modelId,
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        costUsd: meteredCost,
+        latencyMs: out.latencyMs,
+        userId: dashboardIdentity(c),
+      });
+      if (!metered) {
+        logger.error(
+          { modelId, scope },
+          'knowledge answer: usage write returned false; this spend is NOT reflected in the daily cost cap',
+        );
+        void writeAudit({
+          action: 'knowledge_meter_failed' as AuditEvent['action'],
+          surface: 'dashboard',
+          userId: dashboardIdentity(c),
+          detail: { modelId, scope },
+          result: 'error',
+        });
+      }
       void writeAudit({
         action: 'knowledge_answer',
         surface: 'dashboard',
@@ -2131,10 +2449,38 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.delete('/scheduled/:agentId/:taskId', async (c) => {
+    // Cancelling a scheduled task is a routine agent mutation — gated on
+    // agents:write (operator-tier). Previously this relied ONLY on the legacy
+    // operator ROLE_RANK gate in the router-wide middleware; the explicit
+    // capability check makes the documented operator authority the enforced one
+    // (a custom operator-rank profile with agents:write stripped is now denied).
+    //
+    // BY DESIGN: this single-control-plane deployment has no per-user agent
+    // ownership, so operator+ (agents:write) may cancel ANY agent's scheduled
+    // tasks. That is documented operator-wide authority, not an authorization
+    // gap — there is intentionally no per-task / per-owner scoping to enforce.
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const agentId = c.req.param('agentId');
     const taskId = c.req.param('taskId');
+    // Resolve the target first so a no-op cancel reports an honest status
+    // instead of 200 {ok:false}. Missing task -> 404; an already-cancelled
+    // task -> 409; only a real active->cancelled transition is 200 {ok:true}.
+    const tasks = await listScheduledTasksForAgent(agentId, 200);
+    const target = tasks.find((t) => t.id === taskId || t.id.startsWith(taskId));
+    if (!target) {
+      return c.json({ error: 'not_found', agentId, taskId }, 404);
+    }
+    if (target.status === 'cancelled') {
+      return c.json({ error: 'already_cancelled', agentId, taskId }, 409);
+    }
     const ok = await cancelScheduledTask(agentId, taskId);
-    return c.json({ ok, agentId, taskId });
+    if (!ok) {
+      // Lost a race with another cancel/fire between the lookup and write.
+      return c.json({ error: 'not_found', agentId, taskId }, 404);
+    }
+    return c.json({ ok: true, agentId, taskId });
   });
 
   router.get('/inbox', async (c) => {
@@ -2143,7 +2489,30 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ agentId, count: rows.length, inbox: rows });
   });
 
+  // Session transcript for the Sessions tab row-expand. Returns the actual turn
+  // array. The GDPR /export route below returns session.turns as a COUNT (it is
+  // also an agent tool, so its shape is frozen), which is why the Sessions page
+  // could never render a transcript from it. Gated on sessions:read like the
+  // list route so the read boundary is consistent.
+  router.get('/sessions/transcript', async (c) => {
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId');
+    if (!chatId) return c.json({ error: 'chatId_required' }, 400);
+    const session = await getSession(agentId, chatId);
+    return c.json({ turns: session?.turns ?? [] });
+  });
+
   router.get('/export', async (c) => {
+    // Full chat-data export (session count + memories + tasks + inbox +
+    // missions). Carries the same per-chat data the Sessions tab reads, so gate
+    // it on sessions:read; previously this GET had only the legacy viewer role
+    // gate, letting any authenticated principal pull a full per-chat dump.
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
     if (!chatId) return c.json({ error: 'chatId_required' }, 400);
@@ -2249,8 +2618,21 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (!body || !body.status) {
       return c.json({ error: 'missing_status' }, 400);
     }
+    // Reject anything that is not a real MissionStatus before it reaches the
+    // repo. An arbitrary string was previously persisted into the status field
+    // and the GSI1PK partition key, corrupting the board (the row dropped out
+    // of every known status lane). 400 keeps garbage out of the index.
+    if (!MISSION_STATUSES.includes(body.status)) {
+      return c.json(
+        { error: 'invalid_status', status: body.status, valid: MISSION_STATUSES },
+        400,
+      );
+    }
     const ok = await updateMissionStatus(owner, id, body.status);
-    return c.json({ ok, owner, id, status: body.status });
+    if (!ok) {
+      return c.json({ error: 'not_found', owner, id }, 404);
+    }
+    return c.json({ ok: true, owner, id, status: body.status });
   });
 
   // Reassign a mission to a different owner agent. Owner is part of the
@@ -2484,12 +2866,35 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
-    const rows = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-    }), 10_000);
+    // 'all' exports across every authoritative usage partition (registered
+    // agents plus the synthetic jarvis/playground PKs), the same set GET /usage
+    // aggregates over, instead of falling back to a single agent and emitting a
+    // partial file. A specific agentId keeps the single-partition export.
+    const rows: DDBRow[] = [];
+    // An incomplete partition discovery for 'all' (listAgents failed) means the
+    // export may omit some agents' rows, so flag the file truncated. Display
+    // read; does not block.
+    let partitionsIncomplete = false;
+    if (agentId === 'all') {
+      const disc = await usageAgentPartitions();
+      partitionsIncomplete = !disc.complete;
+      for (const aid of disc.partitions) {
+        if (rows.length >= 10_000) break;
+        const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+        }), 10_000 - rows.length);
+        for (const r of part) rows.push(r);
+      }
+    } else {
+      const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+      }), 10_000);
+      for (const r of part) rows.push(r);
+    }
     const today = new Date().toISOString().slice(0, 10);
-    const truncated = rows.length >= 10_000;
+    const truncated = rows.length >= 10_000 || partitionsIncomplete;
     const headers = ['timestamp', 'agentId', 'chatId', 'surface', 'modelId', 'inputTokens', 'outputTokens', 'costUsd', 'latencyMs', 'userId'];
     const csvRows = rows.map((r) => [
       String(r.ts ?? ''), String(r.agentId ?? ''), String(r.chatId ?? ''),
@@ -2547,6 +2952,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.post('/kill-switches', async (c) => {
+    // Tripping a kill switch is a security-critical control: enforce the
+    // documented security:write capability (admin/owner-only) explicitly here so
+    // a custom admin-rank profile with security:write STRIPPED cannot trip
+    // switches. The router-wide requiredRole gate still returns 'admin' for this
+    // path (defense in depth); this capability check is the precise gate.
+    if (!(await hasCapability(c, 'security:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'security:write' }, 403);
+    }
     const body = await c.req.json<{
       name: KillSwitchName;
       active: boolean;

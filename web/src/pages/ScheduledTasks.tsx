@@ -111,8 +111,11 @@ export function ScheduledTasks() {
               : tasks.map((t) => (
                   <tr key={t.id} class="hover:bg-surface-hover transition-colors">
                     <td class="px-4 py-3">
-                      <p class="text-body-sm font-medium text-primary">{t.id}</p>
-                      {t.promptText && <p class="text-caption text-muted truncate max-w-[200px]">{t.promptText}</p>}
+                      {/* Prefer the human-readable prompt as the row label; fall
+                          back to the raw id only when there is no prompt text.
+                          When both exist, the id moves to the muted sub-line. */}
+                      <p class="text-body-sm font-medium text-primary truncate max-w-[260px]">{t.promptText ?? t.id}</p>
+                      {t.promptText && <p class="text-caption text-muted font-mono truncate max-w-[200px]">{t.id}</p>}
                     </td>
                     <td class="px-4 py-3 text-body-sm text-secondary font-mono">{formatSchedule(t.intervalSec)}</td>
                     <td class="px-4 py-3">

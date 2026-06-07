@@ -15,6 +15,7 @@ import {
   jarvisMicPermission,
   dispatchToolCall,
   pushTurn,
+  friendlyJarvisError,
   type JarvisSessionState,
 } from './tools';
 import { GlowEngine } from './glowEngine';
@@ -104,7 +105,7 @@ export class VoiceClient {
     } catch {
       if (g !== this.gen) return;
       setState('error');
-      jarvisCaption.value = 'Could not start a voice session.';
+      jarvisCaption.value = friendlyJarvisError('connection_failed');
       return;
     }
     // Re-check after the awaits: never open the socket if disconnect() ran.
@@ -428,9 +429,13 @@ export class VoiceClient {
         setState('listening');
         this.glow.setState('listening');
         break;
-      case 'error':
-        jarvisCaption.value = `Error: ${String(msg.message ?? msg.code ?? 'stream')}`;
+      case 'error': {
+        // Render plain English while keeping the raw code for support (debug log).
+        const code = String(msg.code ?? msg.message ?? 'stream');
+        console.debug('[jarvis] voice error code:', code);
+        jarvisCaption.value = friendlyJarvisError(code);
         break;
+      }
       default:
         break;
     }
@@ -466,6 +471,8 @@ export class VoiceClient {
       const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 10000);
       this.reconnectAttempts += 1;
       setState('connecting');
+      // Tell the user we dropped and are coming back, rather than a silent spinner.
+      jarvisCaption.value = friendlyJarvisError('connection_lost');
       const g = this.gen;
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
@@ -473,7 +480,7 @@ export class VoiceClient {
       }, delay);
     } else {
       setState('error');
-      jarvisCaption.value = 'Voice connection lost.';
+      jarvisCaption.value = friendlyJarvisError('connection_failed');
     }
   }
 }
