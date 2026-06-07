@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { ddb } from '../state/ddb.js';
 import { logger } from '../../observability/logger.js';
 import { listKnownAgents } from '../config/agent-loader.js';
+import { listAgents } from '../state/agents-repo.js';
 
 const TABLE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TTL_DAYS = 30;
@@ -46,8 +47,28 @@ export const PLAYGROUND_USAGE_AGENT = 'playground';
  * listKnownAgents() silently omits them. Use this helper everywhere a daily
  * total or an "all agents" view is computed so the two stay in lockstep.
  */
-export function usageAgentPartitions(): string[] {
-  return [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT])];
+export async function usageAgentPartitions(): Promise<string[]> {
+  // Source the agent set from the DURABLE agents table, not just the in-memory
+  // listKnownAgents() cache. The cache starts as built-ins only and hydrates
+  // from ACTIVE agents later, so on a cold task it would omit existing custom
+  // agents, and it never includes a deactivated agent whose same-day usage rows
+  // still count as real spend. listAgents() returns every stored agent row
+  // (active and inactive). Union with the built-in known ids (which may have no
+  // DB row) and the synthetic jarvis/playground partitions. Fail soft: on a
+  // listAgents error, fall back to the known-agent cache so a transient DDB
+  // blip degrades coverage rather than throwing the cost-cap precheck.
+  let dbAgentIds: string[] = [];
+  try {
+    dbAgentIds = (await listAgents()).map((a) => a.agentId);
+  } catch (err) {
+    logger.warn(
+      { errMessage: err instanceof Error ? err.message : String(err) },
+      'usageAgentPartitions: listAgents failed; falling back to known-agent cache',
+    );
+  }
+  return [
+    ...new Set([...dbAgentIds, ...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT]),
+  ];
 }
 
 export interface UsageRow {
@@ -140,7 +161,7 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   // PKs so voice cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) and
   // Playground model-comparison cost (stored under AGENT#playground#DAY#...) are
   // both included in the daily total even though neither is a registered agent.
-  const agents = usageAgentPartitions();
+  const agents = await usageAgentPartitions();
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;
@@ -235,7 +256,7 @@ export async function getUsageByDay(
         // uses, so the synthetic jarvis/playground partitions are included and
         // the "All Agents" view matches the daily total instead of reporting
         // false zeros for that spend.
-        const agents = usageAgentPartitions();
+        const agents = await usageAgentPartitions();
         for (const aid of agents) {
           let startKey: Record<string, unknown> | undefined;
           do {

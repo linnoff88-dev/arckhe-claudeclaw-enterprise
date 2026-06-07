@@ -1594,20 +1594,25 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // agents plus the synthetic jarvis/playground PKs) instead of querying a
     // literal AGENT#all#DAY#... partition that holds nothing and would report
     // false zeros. A specific agentId keeps the single-partition behavior.
+    // collectAllPages (NOT collectAcrossDays) so totals sum EVERY usage row, not
+    // a truncated first 200 per day; the displayed rows are sliced to 200 below,
+    // after the full totals are computed.
+    const USAGE_TOTALS_CAP = 10_000;
     const out: DDBRow[] = [];
     if (agentId === 'all') {
-      for (const aid of usageAgentPartitions()) {
-        const part = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
+      for (const aid of await usageAgentPartitions()) {
+        if (out.length >= USAGE_TOTALS_CAP) break;
+        const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
           KeyConditionExpression: 'PK = :pk',
           ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
-        }));
+        }), USAGE_TOTALS_CAP - out.length);
         for (const r of part) out.push(r);
       }
     } else {
-      const part = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
+      const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
         KeyConditionExpression: 'PK = :pk',
         ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-      }));
+      }), USAGE_TOTALS_CAP);
       for (const r of part) out.push(r);
     }
     interface Totals {
@@ -2754,7 +2759,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // partial file. A specific agentId keeps the single-partition export.
     const rows: DDBRow[] = [];
     if (agentId === 'all') {
-      for (const aid of usageAgentPartitions()) {
+      for (const aid of await usageAgentPartitions()) {
         if (rows.length >= 10_000) break;
         const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
           KeyConditionExpression: 'PK = :pk',
