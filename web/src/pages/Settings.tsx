@@ -91,6 +91,13 @@ export function Settings() {
   const [firstName, setFirstName] = useState('');
   const [savingName, setSavingName] = useState(false);
 
+  // Jarvis voice canary allowlist (admin-only). The backend is keyed by token
+  // hash with no list route, so this is add/remove by token hash only.
+  const [canaryHash, setCanaryHash] = useState('');
+  const [canaryLabel, setCanaryLabel] = useState('');
+  const [canaryAdding, setCanaryAdding] = useState(false);
+  const [canaryRemoving, setCanaryRemoving] = useState(false);
+
   // Named-theme library + active id come straight from the engine signals
   // (theme.ts), which are hydrated from the localStorage cache at module load so
   // the list renders without a flash. load() reconciles them from runtime-config.
@@ -256,6 +263,46 @@ export function Settings() {
     setSavingName(false);
   }
 
+  // Jarvis canary: add the entered token hash to the voice allowlist. Admin-only
+  // and re-checked server-side. The label is an optional human note stored with
+  // the entry.
+  async function addCanary() {
+    const hash = canaryHash.trim();
+    if (!hash) {
+      toast('Enter a token hash', 'error');
+      return;
+    }
+    setCanaryAdding(true);
+    try {
+      await api.jarvisCanary.add(hash, canaryLabel.trim() || undefined);
+      toast('Added to the Jarvis voice canary allowlist', 'success');
+      setCanaryHash('');
+      setCanaryLabel('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to add to allowlist', 'error');
+    }
+    setCanaryAdding(false);
+  }
+
+  // Jarvis canary: remove the entered token hash from the allowlist.
+  async function removeCanary() {
+    const hash = canaryHash.trim();
+    if (!hash) {
+      toast('Enter a token hash to remove', 'error');
+      return;
+    }
+    setCanaryRemoving(true);
+    try {
+      await api.jarvisCanary.remove(hash);
+      toast('Removed from the Jarvis voice canary allowlist', 'success');
+      setCanaryHash('');
+      setCanaryLabel('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to remove from allowlist', 'error');
+    }
+    setCanaryRemoving(false);
+  }
+
   useEffect(() => { load(); }, []);
 
   async function createToken() {
@@ -371,6 +418,48 @@ export function Settings() {
               </p>
             )}
           </div>
+
+          {isAdmin && (
+            <div class="bg-surface border border-border rounded-xl p-6">
+              <h2 class="text-heading-sm font-semibold mb-1">Jarvis voice canary</h2>
+              <p class="text-body-sm text-secondary mb-4">
+                When Jarvis canary mode is active, only allowlisted principals get voice. Add or
+                remove a principal by their token hash. Admin-only and exempt from the Jarvis kill
+                switch so the list can be bootstrapped. There is no list view; the backend is keyed
+                by token hash only.
+              </p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Token hash</label>
+                  <input
+                    value={canaryHash}
+                    onInput={(e) => setCanaryHash((e.target as HTMLInputElement).value)}
+                    placeholder="sha256 token hash"
+                    autocomplete="off"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted placeholder:font-sans outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <div>
+                  <label class="block text-caption text-secondary font-medium mb-1">Label (optional)</label>
+                  <input
+                    value={canaryLabel}
+                    onInput={(e) => setCanaryLabel((e.target as HTMLInputElement).value)}
+                    placeholder="e.g. on-call laptop"
+                    autocomplete="off"
+                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm text-primary placeholder:text-muted outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+              </div>
+              <div class="flex items-center gap-3">
+                <Button size="sm" loading={canaryAdding} disabled={!canaryHash.trim() || canaryRemoving} onClick={addCanary}>
+                  Add to allowlist
+                </Button>
+                <Button size="sm" variant="ghost" loading={canaryRemoving} disabled={!canaryHash.trim() || canaryAdding} onClick={removeCanary}>
+                  Remove
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">

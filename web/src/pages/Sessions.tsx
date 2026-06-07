@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { Select } from '../components/Select';
+import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorState } from '../components/ErrorState';
 import { EmptySessions } from '../components/Icons';
@@ -9,6 +10,7 @@ import { Badge } from '../components/Badge';
 import { Pagination } from '../components/Pagination';
 import { TldrBar } from '../components/TldrBar';
 import { DataMeta } from '../components/DataMeta';
+import { toast } from '../components/Toast';
 import { formatSessionId, formatRelativeTime, formatDuration, formatModelName } from '../lib/format';
 import { useAgentNames } from '../lib/useAgentNames';
 
@@ -46,6 +48,7 @@ export function Sessions() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
   const { nameFor } = useAgentNames();
 
   function loadSessions(signal?: AbortSignal) {
@@ -67,6 +70,22 @@ export function Sessions() {
     loadSessions(ac.signal);
     return () => ac.abort();
   }, []);
+
+  async function handleExport() {
+    // Routed through downloadFile so the bearer comes from getToken() and a
+    // 401/403 body is never written to disk as a .csv. /sessions/export takes no
+    // params; it returns the full sessions table as CSV.
+    const today = new Date().toISOString().slice(0, 10);
+    setExporting(true);
+    try {
+      await downloadFile('/sessions/export', `sessions-${today}.csv`);
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function toggleExpand(s: Session) {
     const key = `${s.agentId}:${s.chatId}`;
@@ -131,11 +150,16 @@ export function Sessions() {
             </div>
           )}
         </div>
-        <Select
-          value={filterAgent}
-          onChange={setFilterAgent}
-          options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: nameFor(a) }))]}
-        />
+        <div class="flex gap-3">
+          <Select
+            value={filterAgent}
+            onChange={setFilterAgent}
+            options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: nameFor(a) }))]}
+          />
+          <Button variant="secondary" disabled={exporting} onClick={handleExport}>
+            Download CSV
+          </Button>
+        </div>
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
@@ -143,7 +167,7 @@ export function Sessions() {
           <thead>
             <tr class="border-b border-border bg-surface-elevated">
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Preview</th>
-              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Source</th>
+              <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Channel</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Agent</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Messages</th>
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Duration</th>

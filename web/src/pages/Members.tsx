@@ -107,6 +107,10 @@ export default function Members() {
   const [disableTarget, setDisableTarget] = useState<Member | null>(null);
   const [disabling, setDisabling] = useState(false);
 
+  // Re-invite (per-row) state. Tracks the userId currently being re-invited so
+  // only that row's button shows a spinner.
+  const [reinvitingId, setReinvitingId] = useState<string | null>(null);
+
   // Custom-profile editor state.
   const [profileEditorOpen, setProfileEditorOpen] = useState(false);
   const [profileEditId, setProfileEditId] = useState('');
@@ -165,7 +169,7 @@ export default function Members() {
         .filter((p) => p.id !== 'owner')
         .map((p) => ({
           value: p.id,
-          label: `${p.id} (${p.kind}, ${p.capabilities.length} caps)`,
+          label: `${p.id} (${p.kind}, ${p.capabilities.length} permissions)`,
         })),
     [profiles],
   );
@@ -267,6 +271,33 @@ export default function Members() {
     setDisabling(false);
   }
 
+  // Re-invite a disabled member. The backend POST /members/invite route detects
+  // an existing (disabled) email, reuses the userId, flips the status back to
+  // invited, and mints a fresh accept link, so we reuse the same endpoint with
+  // the member's existing email + profile. No dedicated reinvite route exists or
+  // is needed.
+  async function reinvite(m: Member) {
+    setReinvitingId(m.userId);
+    try {
+      const res = await api.post<InviteResult>('/members/invite', {
+        email: m.email,
+        profileId: m.profileId,
+      });
+      if (res.emailSent) {
+        toast(`Invite re-sent to ${res.email}`, 'success');
+      } else {
+        toast(
+          `Member re-invited. Invite email skipped${res.emailSkipped ? ` (${res.emailSkipped})` : ''}.`,
+          'warning',
+        );
+      }
+      await loadMembers();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to re-invite member', 'error');
+    }
+    setReinvitingId(null);
+  }
+
   function openNewProfile() {
     setEditingExisting(false);
     setProfileEditId('');
@@ -357,7 +388,7 @@ export default function Members() {
                   Email
                 </th>
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">
-                  Profile
+                  Role
                 </th>
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">
                   Status
@@ -399,14 +430,22 @@ export default function Members() {
                               onClick={() => openEdit(m)}
                               class="text-caption text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                             >
-                              Change profile
+                              Change role
                             </button>
-                            {m.status !== 'disabled' && (
+                            {m.status !== 'disabled' ? (
                               <button
                                 onClick={() => setDisableTarget(m)}
                                 class="text-caption text-danger hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger rounded"
                               >
                                 Disable
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => reinvite(m)}
+                                disabled={reinvitingId === m.userId}
+                                class="text-caption text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {reinvitingId === m.userId ? 'Re-inviting…' : 'Re-invite'}
                               </button>
                             )}
                           </div>
@@ -505,7 +544,7 @@ export default function Members() {
             />
           </div>
           <div>
-            <label class="block text-caption text-secondary font-medium mb-1">Profile</label>
+            <label class="block text-caption text-secondary font-medium mb-1">Role</label>
             <Select
               value={inviteProfileId}
               onChange={setInviteProfileId}
@@ -530,15 +569,15 @@ export default function Members() {
       </Modal>
 
       {/* ── Change-profile modal ───────────────────────────────────────────── */}
-      <Modal open={editTarget !== null} onClose={() => setEditTarget(null)} title="Change profile">
+      <Modal open={editTarget !== null} onClose={() => setEditTarget(null)} title="Change role">
         {editTarget && (
           <div class="space-y-4">
             <p class="text-body-sm text-secondary">
-              Changing the profile for <span class="font-medium text-primary">{editTarget.email}</span>.
+              Changing the role for <span class="font-medium text-primary">{editTarget.email}</span>.
               A downgrade revokes their live sessions immediately.
             </p>
             <div>
-              <label class="block text-caption text-secondary font-medium mb-1">Profile</label>
+              <label class="block text-caption text-secondary font-medium mb-1">Role</label>
               <Select
                 value={editProfileId}
                 onChange={setEditProfileId}
@@ -552,7 +591,7 @@ export default function Members() {
                 Cancel
               </Button>
               <Button loading={savingProfile} onClick={submitEdit}>
-                Save profile
+                Save role
               </Button>
             </div>
           </div>

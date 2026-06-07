@@ -678,6 +678,26 @@ export const api = {
       request<SecretsPostureResponse>('/integrations/secrets-posture', {}, signal),
   },
 
+  // Jarvis voice canary allowlist. Both routes are admin-gated server-side and
+  // are EXEMPT from the fail-closed isJarvisEnabled gate (so the allowlist can be
+  // bootstrapped). The path param is the token hash that identifies the allowed
+  // principal. There is no list route (the table is keyed only by token hash),
+  // so the UI is add/remove only.
+  jarvisCanary: {
+    add: (tokenHash: string, label?: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/jarvis/canary/${encodeURIComponent(tokenHash)}`,
+        { method: 'POST', body: JSON.stringify(label ? { label } : {}) },
+        signal,
+      ),
+    remove: (tokenHash: string, signal?: AbortSignal) =>
+      request<{ ok: true }>(
+        `/jarvis/canary/${encodeURIComponent(tokenHash)}`,
+        { method: 'DELETE' },
+        signal,
+      ),
+  },
+
   // SOC 2 / HIPAA compliance gap analysis (compliance:read; operator+). summary
   // scores the control catalog against live posture evidence (read-only, cached
   // on the backend). analyze runs the read-only AI analyst for one control and

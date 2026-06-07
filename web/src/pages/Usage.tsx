@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api, type CostCap } from '../lib/api';
+import { api, downloadFile, type CostCap } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
 import { ErrorState } from '../components/ErrorState';
 import { Select } from '../components/Select';
+import { Button } from '../components/Button';
 import { Pagination } from '../components/Pagination';
 import { BarChart } from '../components/BarChart';
 import { TldrBar } from '../components/TldrBar';
+import { toast } from '../components/Toast';
 import { formatModelName } from '../lib/format';
 
 interface UsageRow {
@@ -48,6 +50,7 @@ export function Usage() {
   const [pageSize, setPageSize] = useState(25);
   const [costCap, setCostCap] = useState<CostCap | null>(null);
   const [costToday, setCostToday] = useState<number>(0);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
@@ -80,6 +83,28 @@ export function Usage() {
     loadUsage(ac.signal);
     return () => ac.abort();
   }, [agentId, days]);
+
+  async function handleExport() {
+    // Routed through downloadFile so the bearer comes from getToken() and a
+    // 401/403 body is never written to disk as a .csv. The /usage/export route
+    // queries a single agent partition (it has no all-agents mode), so when the
+    // cross-fleet "All Agents" view is selected we fall back to the default
+    // 'main' partition for the file rather than emitting an empty export.
+    const exportAgent = agentId === 'all' ? 'main' : agentId;
+    const today = new Date().toISOString().slice(0, 10);
+    setExporting(true);
+    try {
+      await downloadFile(
+        `/usage/export?agentId=${encodeURIComponent(exportAgent)}&days=${days}`,
+        `usage-${exportAgent}-${today}.csv`,
+      );
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const t = data?.totals;
   const avgCostPerSession = t && t.calls > 0 ? t.costUsd / t.calls : 0;
@@ -123,7 +148,10 @@ export function Usage() {
           <Select
             value={agentId}
             onChange={setAgentId}
-            options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
+            options={[
+              { value: 'all', label: 'All Agents' },
+              ...agents.map((a) => ({ value: a.id, label: a.displayName })),
+            ]}
           />
           <Select
             value={String(days)}
@@ -135,6 +163,9 @@ export function Usage() {
               { value: '30', label: 'Last 30 days' },
             ]}
           />
+          <Button variant="secondary" disabled={exporting} onClick={handleExport}>
+            Download CSV
+          </Button>
         </div>
       </div>
 

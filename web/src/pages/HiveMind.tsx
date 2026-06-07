@@ -1,11 +1,14 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
+import { hasRole } from '../lib/auth';
+import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorState } from '../components/ErrorState';
 import { EmptyNetwork } from '../components/Icons';
 import { Skeleton } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
 import { DataMeta } from '../components/DataMeta';
+import { toast } from '../components/Toast';
 
 // GET /hive caps at this limit and returns only count === notes.length (the
 // capped array length, NOT a true total), so the page can only honestly say
@@ -22,6 +25,114 @@ interface HiveNote {
   ts?: string;
   createdAt?: string;
   [k: string]: unknown;
+}
+
+// Auto-promote cadence lives in runtime-config category 'memory'. Reads are
+// operator-visible; writes are admin-gated server-side (every non-cost /config
+// write requires admin), so the editor only renders for admins. A read-only
+// principal sees the current values but no inputs.
+function CadenceConfig() {
+  const canWrite = hasRole('admin');
+  const [loading, setLoading] = useState(true);
+  const [cadence, setCadence] = useState('');
+  const [minConf, setMinConf] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  function load(signal?: AbortSignal) {
+    setLoading(true);
+    Promise.all([
+      api.config.get('memory', 'ingest_every_n_turns', signal).catch(() => ({ value: null })),
+      api.config.get('memory', 'hive_promote_min_confidence', signal).catch(() => ({ value: null })),
+    ])
+      .then(([a, b]) => {
+        setCadence(a.value ?? '');
+        setMinConf(b.value ?? '');
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
+  }
+
+  useEffect(() => {
+    const ac = new AbortController();
+    load(ac.signal);
+    return () => ac.abort();
+  }, []);
+
+  async function save() {
+    const cadenceNum = Number(cadence);
+    if (!Number.isInteger(cadenceNum) || cadenceNum < 1) {
+      toast('Cadence must be a positive whole number of turns', 'error');
+      return;
+    }
+    const confNum = Number(minConf);
+    if (!Number.isFinite(confNum) || confNum < 0 || confNum > 1) {
+      toast('Min confidence must be between 0 and 1', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.config.set('memory', 'ingest_every_n_turns', String(cadenceNum));
+      await api.config.set('memory', 'hive_promote_min_confidence', String(confNum));
+      toast('Auto-promote cadence saved', 'success');
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to save cadence', 'error');
+    }
+    setSaving(false);
+  }
+
+  return (
+    <div class="bg-surface border border-border rounded-xl p-5 mb-6 max-w-2xl">
+      <h2 class="text-heading-sm font-semibold text-secondary mb-1 uppercase tracking-wider">
+        Auto-promote cadence
+      </h2>
+      <p class="text-caption text-muted mb-4">
+        How often memory ingest scans for fleet-wide facts to promote into the hive, and the minimum
+        confidence a fact needs to be promoted. {canWrite ? 'Edits are admin-only.' : 'Editing requires an admin token.'}
+      </p>
+      {loading ? (
+        <Skeleton height="44px" width="100%" />
+      ) : (
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Ingest every N turns</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={cadence}
+              disabled={!canWrite}
+              onInput={(e) => setCadence((e.target as HTMLInputElement).value)}
+              placeholder="e.g. 20"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent disabled:opacity-60 disabled:cursor-not-allowed"
+            />
+            <p class="text-overline text-muted mt-1">Positive whole number of turns</p>
+          </div>
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Min confidence to promote</label>
+            <input
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={minConf}
+              disabled={!canWrite}
+              onInput={(e) => setMinConf((e.target as HTMLInputElement).value)}
+              placeholder="e.g. 0.7"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent disabled:opacity-60 disabled:cursor-not-allowed"
+            />
+            <p class="text-overline text-muted mt-1">Between 0 and 1</p>
+          </div>
+        </div>
+      )}
+      {canWrite && !loading && (
+        <div class="mt-4 flex justify-end">
+          <Button loading={saving} onClick={save}>Save cadence</Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function HiveMind() {
@@ -69,6 +180,8 @@ export function HiveMind() {
           </div>
         )}
       </div>
+
+      <CadenceConfig />
 
       {loading ? (
         <div class="space-y-3">

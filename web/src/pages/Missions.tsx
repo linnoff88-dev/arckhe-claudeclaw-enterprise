@@ -50,6 +50,13 @@ function fmtDate(iso?: string): string {
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+// Sentinel owner value for the cross-fleet "All agents" view. The board is
+// scoped to one owner server-side (GET /missions?owner=... -> listMissionsForAgent),
+// so auto-assigned missions on other agents are otherwise invisible. There is no
+// cross-agent list route, so this view aggregates each known agent's board
+// client-side. Bounded by the agent count (and 100 rows/agent server-side).
+const ALL_OWNERS = '__all__';
+
 export function Missions() {
   const [missions, setMissions] = useState<Mission[]>([]);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -80,13 +87,33 @@ export function Missions() {
   function load() {
     setLoading(true);
     setLoadError(false);
+    if (owner === ALL_OWNERS) {
+      // No cross-agent list route exists, so aggregate each known agent's
+      // per-owner board client-side into one merged board. Bounded by the agent
+      // count; each per-owner call is itself capped at 100 rows server-side.
+      // We need the agent list first; the separate /agents effect populates it,
+      // and this load re-runs when `agents` arrives (see the effect deps).
+      if (agents.length === 0) return; // wait for the agent list, keep spinner up
+      Promise.all(
+        agents.map((a) =>
+          api
+            .get<{ missions: Mission[] }>(`/missions?owner=${a.id}`)
+            .then((d) => d.missions)
+            .catch(() => [] as Mission[]),
+        ),
+      )
+        .then((lists) => setMissions(lists.flat()))
+        .catch(() => setLoadError(true))
+        .finally(() => setLoading(false));
+      return;
+    }
     api.get<{ missions: Mission[] }>(`/missions?owner=${owner}`)
       .then((d) => setMissions(d.missions))
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }
 
-  useEffect(() => { load(); }, [owner]);
+  useEffect(() => { load(); }, [owner, agents]);
 
   async function setStatus(m: Mission, status: string) {
     try {
@@ -183,7 +210,7 @@ export function Missions() {
           <Select
             value={owner}
             onChange={setOwner}
-            options={agentOptions}
+            options={[{ value: ALL_OWNERS, label: 'All agents' }, ...agentOptions]}
           />
           <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             Create Mission

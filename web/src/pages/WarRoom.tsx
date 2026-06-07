@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { getToken, api } from '../lib/api';
+import { hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
@@ -65,8 +66,14 @@ export function WarRoom() {
   const [selectedAgents, setSelectedAgents] = useState<string[]>(['main', 'ops']);
   const [availableAgents, setAvailableAgents] = useState<{ id: string; displayName: string }[]>([]);
   const [creating, setCreating] = useState(false);
+  const [ending, setEnding] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+
+  // War Room mutations (create/turn/end) require agents:write server-side, so
+  // the End Session control is hidden for principals who lack it (re-checked on
+  // the backend regardless).
+  const canWrite = hasCapability('agents:write');
 
   useEffect(() => {
     loadRooms();
@@ -277,6 +284,33 @@ export function WarRoom() {
     }
   }
 
+  // End the open room. POST /:id/end is gated agents:write server-side. On
+  // success we refresh the list (so its badge flips to "ended") and re-open the
+  // same room so the stream's meeting_ended note + the now-disabled composer
+  // reflect the new state.
+  async function endRoom() {
+    if (!selectedRoom) return;
+    setEnding(true);
+    try {
+      const res = await fetch(`/api/warroom/${selectedRoom}/end`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+      });
+      if (res.ok) {
+        toast('Session ended', 'success');
+        const ended = selectedRoom;
+        await loadRooms();
+        openRoom(ended);
+      } else {
+        const msg = await responseError(res, 'Could not end session');
+        toast(msg, 'error');
+      }
+    } catch {
+      toast('Could not end session. Network error', 'error');
+    }
+    setEnding(false);
+  }
+
   return (
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
       <div class="mb-4">
@@ -348,6 +382,23 @@ export function WarRoom() {
                   return agents.length > 0
                     ? <span class="text-caption text-muted truncate">· {agents.join(', ')}</span>
                     : null;
+                })()}
+                {(() => {
+                  // End Session: only for principals with agents:write, and only
+                  // while the room is still live (an ended room has nothing to end).
+                  const room = rooms.find((r) => r.id === selectedRoom);
+                  if (!canWrite || !room || room.status !== 'live') return null;
+                  return (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="ml-auto"
+                      loading={ending}
+                      onClick={endRoom}
+                    >
+                      End Session
+                    </Button>
+                  );
                 })()}
               </div>
               <div class="flex-1 overflow-y-auto p-4 space-y-3">
