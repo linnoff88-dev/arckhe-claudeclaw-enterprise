@@ -74,6 +74,42 @@ export function isRemembered(): boolean {
   return localStorage.getItem(TOKEN_KEY) !== null;
 }
 
+/**
+ * Authenticated file download for export endpoints that stream a CSV/blob rather
+ * than JSON. Every export button must go through this, NOT a hand-rolled fetch:
+ * it sources the bearer from getToken() (sessionStorage-first, so it works on
+ * the default non-remembered and magic-link logins where the token is NOT in
+ * localStorage) and it checks res.ok BEFORE saving, so a 401/403 error body is
+ * never written to disk as a .csv. Throws on non-2xx with the backend's reason
+ * so the caller can surface a real error toast.
+ */
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const token = getToken();
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  const who = getDashboardUser();
+  if (who) headers['X-Dashboard-User'] = who;
+  const res = await fetch(`/api${path}`, { headers });
+  if (res.status === 401) {
+    clearToken();
+    window.location.reload();
+    throw new Error('unauthorized');
+  }
+  if (!res.ok) {
+    const msg = await res
+      .json()
+      .then((b: { error?: string; detail?: string }) => b.detail || b.error || `HTTP ${res.status}`)
+      .catch(() => `HTTP ${res.status}`);
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // ── Read-through cache (stale-while-revalidate) for GET requests ──────
 // Every tab refetches its data on mount, so without this each revisit flashes
 // a skeleton even for a page you just left. We serve the last response

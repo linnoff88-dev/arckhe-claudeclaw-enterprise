@@ -87,7 +87,7 @@ import {
   getSession,
   type SessionEnrichment,
 } from '../../lib/state/sessions-repo.js';
-import { listMemoriesForChat } from '../../lib/state/memories-repo.js';
+import { listMemoriesForChat, listMemoriesForAgent } from '../../lib/state/memories-repo.js';
 import { ingestDocument, removeDocument, detectFormat, type IngestFormat } from '../../lib/vectors/ingest.js';
 import {
   listDocuments,
@@ -1415,14 +1415,49 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (!(await hasCapability(c, 'sessions:read'))) {
       return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
     }
-    const out = await ddb().send(
-      new ScanCommand({
-        TableName: TABLE_SESSIONS,
-        ProjectionExpression: 'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId',
-        Limit: 100,
-      }),
-    );
-    const rows = (out.Items ?? []).map((i) => ({
+    const projection =
+      'PK, SK, updatedAt, modelOverride, messageCount, firstMessage, createdAt, surface, userId';
+    const agentId = c.req.query('agentId')?.trim();
+
+    let items: Record<string, unknown>[] = [];
+    if (agentId) {
+      // Per-agent view (e.g. the Agent detail Sessions tab). The cross-agent
+      // path below scans only 100 rows then slices 50, so a busy agent whose
+      // sessions sort below that window shows "No sessions". When an agentId is
+      // given we run a paginated Scan with a FilterExpression on the agent
+      // partition key so that agent's sessions actually surface, without needing
+      // a new GSI (which we cannot deploy here). Bounded to keep the read sane.
+      const pk = `AGENT#${agentId}`;
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      let pages = 0;
+      do {
+        const out = await ddb().send(
+          new ScanCommand({
+            TableName: TABLE_SESSIONS,
+            ProjectionExpression: projection,
+            FilterExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': pk },
+            ExclusiveStartKey: exclusiveStartKey,
+          }),
+        );
+        for (const item of out.Items ?? []) items.push(item);
+        exclusiveStartKey = out.LastEvaluatedKey;
+        pages += 1;
+        // Stop once we have a full page worth for this agent or hit the page cap.
+      } while (exclusiveStartKey && pages < 10 && items.length < 50);
+    } else {
+      // Cross-agent recent view (unchanged): a single 100-row scan, slice 50.
+      const out = await ddb().send(
+        new ScanCommand({
+          TableName: TABLE_SESSIONS,
+          ProjectionExpression: projection,
+          Limit: 100,
+        }),
+      );
+      items = out.Items ?? [];
+    }
+
+    const rows = items.map((i) => ({
       agentId: String(i.PK ?? '').replace(/^AGENT#/, ''),
       chatId: String(i.SK ?? '').replace(/^CHAT#/, ''),
       updatedAt: i.updatedAt as number,
@@ -1611,11 +1646,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
-    if (!chatId) {
-      return c.json({ error: 'chatId_required' }, 400);
+    // With a chatId we return that conversation's memories (existing behavior).
+    // Without one we return the agent's memories across all chats, which the
+    // per-agent Memories tab needs (it has no single chat to scope to).
+    if (chatId) {
+      const rows = await listMemoriesForChat(agentId, chatId, 50);
+      return c.json({ agentId, chatId, memories: rows });
     }
-    const rows = await listMemoriesForChat(agentId, chatId, 50);
-    return c.json({ agentId, chatId, memories: rows });
+    const rows = await listMemoriesForAgent(agentId, 50);
+    return c.json({ agentId, chatId: null, memories: rows });
   });
 
   router.get('/tier', async (c) => {
@@ -2143,7 +2182,30 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     return c.json({ agentId, count: rows.length, inbox: rows });
   });
 
+  // Session transcript for the Sessions tab row-expand. Returns the actual turn
+  // array. The GDPR /export route below returns session.turns as a COUNT (it is
+  // also an agent tool, so its shape is frozen), which is why the Sessions page
+  // could never render a transcript from it. Gated on sessions:read like the
+  // list route so the read boundary is consistent.
+  router.get('/sessions/transcript', async (c) => {
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
+    const agentId = c.req.query('agentId') ?? 'main';
+    const chatId = c.req.query('chatId');
+    if (!chatId) return c.json({ error: 'chatId_required' }, 400);
+    const session = await getSession(agentId, chatId);
+    return c.json({ turns: session?.turns ?? [] });
+  });
+
   router.get('/export', async (c) => {
+    // Full chat-data export (session count + memories + tasks + inbox +
+    // missions). Carries the same per-chat data the Sessions tab reads, so gate
+    // it on sessions:read; previously this GET had only the legacy viewer role
+    // gate, letting any authenticated principal pull a full per-chat dump.
+    if (!(await hasCapability(c, 'sessions:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'sessions:read' }, 403);
+    }
     const agentId = c.req.query('agentId') ?? 'main';
     const chatId = c.req.query('chatId');
     if (!chatId) return c.json({ error: 'chatId_required' }, 400);

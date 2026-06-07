@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api, type CostCap } from '../lib/api';
+import { api, downloadFile, type CostCap } from '../lib/api';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
@@ -85,8 +85,7 @@ export function Settings() {
   const [costCap, setCostCap] = useState<CostCap | null>(null);
   const [capInput, setCapInput] = useState('');
   const [savingCap, setSavingCap] = useState(false);
-  const [idleInput, setIdleInput] = useState('');
-  const [savingIdle, setSavingIdle] = useState(false);
+  const [exporting, setExporting] = useState(false);
   // Jarvis reads profile/first_name from runtime-config to address the user by
   // name; this field is the single writer for it.
   const [firstName, setFirstName] = useState('');
@@ -121,13 +120,12 @@ export function Settings() {
       api.get<{ role: Role }>('/whoami'),
       api.get<{ tokens: TokenInfo[] }>('/tokens'),
       api.costCap.get(),
-      api.config.get('session', 'idle_minutes'),
       api.config.get('profile', 'first_name'),
       // Reconcile the theme library + active id with the authoritative backend
       // config. The engine already applied the cached active theme at boot, so
       // this only refreshes (and re-skins if the server differs).
       reconcileThemes(),
-    ]).then(([t, c, who, tk, cap, idle, name, th]) => {
+    ]).then(([t, c, who, tk, cap, name, th]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -135,9 +133,6 @@ export function Settings() {
       if (cap.status === 'fulfilled') {
         setCostCap(cap.value);
         setCapInput(String(cap.value.dailyCapUsd));
-      }
-      if (idle.status === 'fulfilled' && idle.value.value != null) {
-        setIdleInput(idle.value.value);
       }
       if (name.status === 'fulfilled' && name.value.value != null) {
         setFirstName(name.value.value);
@@ -246,22 +241,6 @@ export function Settings() {
     setSavingCap(false);
   }
 
-  async function saveIdleTimeout() {
-    const next = Number(idleInput);
-    if (!Number.isInteger(next) || next <= 0) {
-      toast('Enter an idle timeout in whole minutes', 'error');
-      return;
-    }
-    setSavingIdle(true);
-    try {
-      await api.config.set('session', 'idle_minutes', String(next));
-      toast('Session idle timeout updated', 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed', 'error');
-    }
-    setSavingIdle(false);
-  }
-
   async function saveFirstName() {
     const next = firstName.trim();
     setSavingName(true);
@@ -307,19 +286,22 @@ export function Settings() {
     }
   }
 
-  function handleExport(endpoint: string, filename: string) {
-    const token = localStorage.getItem('cce_token') ?? '';
-    window.open(`/api/${endpoint}?format=csv`, '_blank');
-    void fetch(`/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => r.blob())
-      .then((b) => {
-        const url = URL.createObjectURL(b);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
-      });
+  async function handleExport(endpoint: string, filename: string) {
+    // Routed through downloadFile: bearer from getToken() (sessionStorage-first,
+    // so it works on the default login), res.ok checked before saving so an
+    // error body is never written to disk as a .csv, and no spurious window.open
+    // tab. `endpoint` may already carry a query string (e.g. "audit/export?days=7"),
+    // so append format=csv with the right separator.
+    const sep = endpoint.includes('?') ? '&' : '?';
+    setExporting(true);
+    try {
+      await downloadFile(`/${endpoint}${sep}format=csv`, filename);
+      toast('Export ready', 'success');
+    } catch (err) {
+      toast(`Export failed. ${err instanceof Error ? err.message : 'unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
   }
 
   // Prefer the effective cap from the runtime-config backed /cost-cap endpoint;
@@ -432,27 +414,12 @@ export function Settings() {
             )}
           </div>
 
-          {isAdmin && (
-            <div class="bg-surface border border-border rounded-xl p-6">
-              <h2 class="text-heading-sm font-semibold mb-4">Session Idle Timeout</h2>
-              <p class="text-body-sm text-secondary mb-4">Minutes a session can stay idle before it is closed. Applies fleet-wide within ~30 seconds.</p>
-              <div class="flex items-end gap-3">
-                <div class="max-w-[200px]">
-                  <label class="block text-caption text-secondary font-medium mb-1">Idle timeout (minutes)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={idleInput}
-                    onInput={(e) => setIdleInput((e.target as HTMLInputElement).value)}
-                    placeholder="e.g. 30"
-                    class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                </div>
-                <Button size="sm" loading={savingIdle} onClick={saveIdleTimeout}>Save</Button>
-              </div>
-            </div>
-          )}
+          {/* Session Idle Timeout control removed: it wrote session/idle_minutes
+              to runtime-config, but NO backend code reads that key, so the save
+              confirmed "updated" with zero effect (a facade). Real idle-timeout
+              enforcement requires last-activity tracking on the dashboard auth
+              path (src/lib/auth/dashboard-auth.ts) and is tracked as a backlog
+              feature; do not re-add this control until that exists. */}
 
           <div class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
@@ -600,13 +567,13 @@ export function Settings() {
           <div class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Data Export</h2>
             <div class="flex gap-3">
-              <Button variant="secondary" size="sm" onClick={() => handleExport('audit/export?days=7', `audit-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('audit/export?days=7', `audit-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Audit Log
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleExport('usage/export?days=7', `usage-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('usage/export?days=7', `usage-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Usage
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleExport('sessions/export', `sessions-${new Date().toISOString().slice(0, 10)}.csv`)}>
+              <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('sessions/export', `sessions-${new Date().toISOString().slice(0, 10)}.csv`)}>
                 Export Sessions
               </Button>
             </div>

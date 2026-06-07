@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'preact/hooks';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
+import { toast } from '../components/Toast';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { Select } from '../components/Select';
 import { Pagination } from '../components/Pagination';
@@ -143,23 +144,28 @@ export function AuditLog() {
     return true;
   });
 
+  const [exporting, setExporting] = useState(false);
+
   async function handleExport() {
     // The backend GET /audit/export only reads `days` (handler.ts:1217); it does
     // not accept the action/search filters, so the export respects the active
     // time window but not the in-page action/search filters. Surfacing those in
     // the export needs a backend change (see deferred), so we don't fake it here.
+    // Routed through downloadFile so the bearer is read with getToken()
+    // (sessionStorage-first) and a non-2xx is surfaced instead of being written
+    // to disk as a .csv error body.
+    setExporting(true);
     try {
-      const resp = await fetch(`/api/audit/export?days=${days}&format=csv`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('cce_token') ?? ''}` },
-      });
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch { /* */ }
+      await downloadFile(
+        `/audit/export?days=${days}&format=csv`,
+        `audit-log-${new Date().toISOString().slice(0, 10)}.csv`,
+      );
+      toast('Audit log exported', 'success');
+    } catch (e) {
+      toast(`Export failed. ${(e as Error).message}`, 'error');
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
@@ -188,9 +194,9 @@ export function AuditLog() {
               { value: '7', label: 'Last 7 days' },
             ]}
           />
-          <Button variant="secondary" size="sm" onClick={handleExport}>
+          <Button variant="secondary" size="sm" onClick={handleExport} disabled={exporting}>
             <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" /></svg>
-            Export CSV
+            {exporting ? 'Exporting...' : 'Export CSV'}
           </Button>
         </div>
       </div>

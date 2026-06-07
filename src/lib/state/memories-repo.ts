@@ -127,6 +127,35 @@ export async function listMemoriesForChat(
 }
 
 /**
+ * List an agent's memories across ALL of its chats. Memories partition by
+ * AGENT#<agentId> with SK MEM#<chatId>#<isoTime>#<id>, so a begins_with(SK,
+ * 'MEM#') query (no chat scope) returns the agent's whole memory namespace.
+ * The SK sorts by chatId first, so we re-sort by createdAt for a true
+ * newest-first list. Used by the per-agent Memories tab, which has no single
+ * chat to scope to.
+ */
+export async function listMemoriesForAgent(
+  agentId: string,
+  limit = 50,
+): Promise<Memory[]> {
+  const out = await ddb().send(
+    new QueryCommand({
+      TableName: TABLE,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': `AGENT#${agentId}`,
+        ':sk': 'MEM#',
+      },
+      ScanIndexForward: false,
+      Limit: limit,
+    }),
+  );
+  return (out.Items ?? [])
+    .map((i) => toMemory(agentId, i as MemoryItem))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
  * Half-life (days) for read-time importance decay. A memory's *stored*
  * importance is never mutated; we only down-weight it for ranking as it ages
  * so stale facts stop sitting permanently at the top of the prompt window.

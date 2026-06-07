@@ -266,3 +266,47 @@ export async function unsubscribe(
   if (email) await unpersistByEmail(email, opts?.updatedBy);
   return { ok: true };
 }
+
+/**
+ * Remove a recipient by email. Resolves the email to its live SNS
+ * subscription ARN (via listSubscriptions) and unsubscribes by ARN. A
+ * still-pending recipient has no ARN to unsubscribe, so removal just prunes
+ * the durable record and reports success (nothing was ever subscribed at
+ * SNS). Fail-soft: an SNS error logs and returns { ok: false }.
+ *
+ * This is the email-keyed entry point the dashboard DELETE route uses; the
+ * page never has a subscription ARN for pending rows, so it cannot key on one.
+ */
+export async function removeRecipientByEmail(
+  email: string,
+  opts?: { updatedBy?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const target = email.trim().toLowerCase();
+  if (!target) return { ok: false, error: 'an email is required' };
+
+  // Resolve email -> confirmed subscription ARN from live SNS state (join
+  // already includes pending/persisted-only recipients with no ARN).
+  let arn: string | undefined;
+  try {
+    const subs = await listSubscriptions();
+    arn = subs.find((s) => s.email.toLowerCase() === target)?.subscriptionArn;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn({ err: msg }, 'removeRecipientByEmail: list failed — treating as not subscribed');
+  }
+
+  if (arn) {
+    // Confirmed subscription: unsubscribe by ARN (also prunes the record).
+    return unsubscribe(arn, opts);
+  }
+
+  // No ARN (pending confirmation, or SNS unreadable). Nothing to unsubscribe;
+  // just drop the durable intent record so the row disappears from the list.
+  await unpersistByEmail(email, opts?.updatedBy);
+  return { ok: true };
+}
+
+/** The configured ops-alerts topic ARN (CCE_ALERT_TOPIC_ARN), or null. */
+export function getAlertTopicArn(): string | null {
+  return topicArn() ?? null;
+}

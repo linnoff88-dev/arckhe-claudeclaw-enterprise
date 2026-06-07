@@ -29,6 +29,7 @@ export function Sessions() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [turnsLoading, setTurnsLoading] = useState(false);
+  const [turnsError, setTurnsError] = useState(false);
   const [filterAgent, setFilterAgent] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
@@ -50,10 +51,16 @@ export function Sessions() {
     }
     setExpandedId(key);
     setTurnsLoading(true);
+    setTurnsError(false);
     try {
-      const data = await api.get<{ turns?: Turn[] }>(`/export?agentId=${s.agentId}&chatId=${encodeURIComponent(s.chatId)}`);
+      // /sessions/transcript returns the real turn ARRAY. (The old /export route
+      // returns session.turns as a COUNT, which is why this panel was always empty.)
+      const data = await api.get<{ turns?: Turn[] }>(`/sessions/transcript?agentId=${encodeURIComponent(s.agentId)}&chatId=${encodeURIComponent(s.chatId)}`);
       setTurns(data.turns ?? []);
-    } catch { setTurns([]); }
+    } catch {
+      setTurns([]);
+      setTurnsError(true);
+    }
     setTurnsLoading(false);
   }
 
@@ -147,6 +154,8 @@ export function Sessions() {
                                 <Skeleton height="40px" />
                                 <Skeleton height="40px" />
                               </div>
+                            ) : turnsError ? (
+                              <p class="text-body-sm text-danger text-center py-4">Could not load transcript. Try again.</p>
                             ) : turns.length === 0 ? (
                               <p class="text-body-sm text-muted text-center py-4">No turns recorded</p>
                             ) : (

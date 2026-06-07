@@ -89,27 +89,41 @@ export async function updateAgent(
   const names: Record<string, string> = {};
   const values: Record<string, unknown> = {};
   const setParts: string[] = [];
+  const removeParts: string[] = [];
 
   let idx = 0;
   for (const [key, val] of Object.entries(fields)) {
     if (key === 'agentId') continue; // never update the primary id
     const nameAlias = `#f${idx}`;
-    const valAlias = `:v${idx}`;
     names[nameAlias] = key;
-    values[valAlias] = val;
-    setParts.push(`${nameAlias} = ${valAlias}`);
+    if (val === undefined) {
+      // Clearing a field MUST use REMOVE. The doc client is configured with
+      // removeUndefinedValues:true (ddb.ts), so a SET with an undefined value
+      // strips the :v alias and leaves a dangling reference -> DynamoDB
+      // ValidationException. That is exactly what made Telegram/Slack Disconnect
+      // silently fail and leave bot credentials in the row.
+      removeParts.push(nameAlias);
+    } else {
+      const valAlias = `:v${idx}`;
+      values[valAlias] = val;
+      setParts.push(`${nameAlias} = ${valAlias}`);
+    }
     idx++;
   }
 
-  if (setParts.length === 0) return;
+  if (setParts.length === 0 && removeParts.length === 0) return;
+
+  const clauses: string[] = [];
+  if (setParts.length) clauses.push(`SET ${setParts.join(', ')}`);
+  if (removeParts.length) clauses.push(`REMOVE ${removeParts.join(', ')}`);
 
   await ddb().send(
     new UpdateCommand({
       TableName: TABLE(),
       Key: { PK: pk(agentId), SK },
-      UpdateExpression: `SET ${setParts.join(', ')}`,
+      UpdateExpression: clauses.join(' '),
       ExpressionAttributeNames: names,
-      ExpressionAttributeValues: values,
+      ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
     }),
   );
   logger.info({ agentId, updatedFields: Object.keys(updates) }, 'agent updated');
