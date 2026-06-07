@@ -208,7 +208,13 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/profiles' || subPath.startsWith('/profiles/')) return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
   if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
-  // Runtime config: reads stay viewer/operator; writes are admin-only.
+  // Runtime config: reads stay viewer/operator. The COST category write (the
+  // daily cost-watch toggle) is operator-tier and is gated on the config:write
+  // CAPABILITY inside the route, so the legacy role gate is relaxed to viewer for
+  // /config/cost/* writes (the capability check is the single gate, like /members
+  // does). Every other config write (sessions, rate_limits, …) stays admin-only
+  // here — Rate Limits backend gating is intentionally left unchanged.
+  if (subPath.startsWith('/config/cost/') && method !== 'GET') return 'viewer';
   if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
@@ -1708,6 +1714,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   router.post('/config/:category/:key', async (c) => {
     const category = c.req.param('category');
     const key = c.req.param('key');
+    // The COST category config write (the daily cost-watch toggle) is operator-
+    // tier: requiredRole was relaxed to viewer for /config/cost/* so the
+    // config:write CAPABILITY (operator+) is the single gate here. Every other
+    // category still required admin via requiredRole, so no further check is
+    // needed for them (Rate Limits backend gating is left unchanged).
+    if (category === 'cost' && !(await hasCapability(c, 'config:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'config:write' }, 403);
+    }
     const body = await c.req
       .json<{ value?: string; reason?: string }>()
       .catch(() => null);
@@ -2170,6 +2184,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.delete('/scheduled/:agentId/:taskId', async (c) => {
+    // Cancelling a scheduled task is a routine agent mutation — gated on
+    // agents:write (operator-tier). Previously this relied ONLY on the legacy
+    // operator ROLE_RANK gate in the router-wide middleware; the explicit
+    // capability check makes the documented operator authority the enforced one
+    // (a custom operator-rank profile with agents:write stripped is now denied).
+    //
+    // BY DESIGN: this single-control-plane deployment has no per-user agent
+    // ownership, so operator+ (agents:write) may cancel ANY agent's scheduled
+    // tasks. That is documented operator-wide authority, not an authorization
+    // gap — there is intentionally no per-task / per-owner scoping to enforce.
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const agentId = c.req.param('agentId');
     const taskId = c.req.param('taskId');
     const ok = await cancelScheduledTask(agentId, taskId);
@@ -2609,6 +2636,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.post('/kill-switches', async (c) => {
+    // Tripping a kill switch is a security-critical control: enforce the
+    // documented security:write capability (admin/owner-only) explicitly here so
+    // a custom admin-rank profile with security:write STRIPPED cannot trip
+    // switches. The router-wide requiredRole gate still returns 'admin' for this
+    // path (defense in depth); this capability check is the precise gate.
+    if (!(await hasCapability(c, 'security:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'security:write' }, 403);
+    }
     const body = await c.req.json<{
       name: KillSwitchName;
       active: boolean;

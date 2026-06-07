@@ -16,6 +16,7 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { getSecurityPosture } from '../../lib/security/posture-repo.js';
 
 type SecurityPostureEnv = { Variables: { principal: TokenPrincipal } };
@@ -23,13 +24,18 @@ type SecurityPostureEnv = { Variables: { principal: TokenPrincipal } };
 export function buildSecurityPostureRouter(): Hono<SecurityPostureEnv> {
   const router = new Hono<SecurityPostureEnv>();
 
-  // Authenticate every request. Posture reads are viewer+ (any role), so
-  // there is no per-route role gating beyond a valid token.
+  // Authenticate every request, then gate on posture:read (operator-tier).
+  // This surfaces LIVE AWS posture data, so it is NOT viewer-readable: viewer/
+  // analyst lack posture:read and are denied. Mirrors the warroom capability +
+  // custom-profile resolution (the env break-glass / owner token always passes).
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     c.set('principal', principal);
+    if (!(await principalHasRouteCapability(principal, 'posture:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'posture:read' }, 403);
+    }
     await next();
   });
 

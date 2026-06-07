@@ -15,10 +15,19 @@ function principalFor(raw: string): TokenPrincipal | null {
   return { tokenHash: `hash-${role}`, label: role, hashPrefix16: role, role };
 }
 
-vi.mock('../../lib/auth/dashboard-auth.js', () => ({
-  extractBearerToken: (authHeader?: string) => (authHeader ?? '').replace(/^Bearer\s+/i, ''),
-  authenticateDashboardToken: (raw: string) => Promise.resolve(principalFor(raw)),
-}));
+vi.mock('../../lib/auth/dashboard-auth.js', async (importActual) => {
+  // Keep the real capability resolution (principalHasCapability /
+  // profileIdForPrincipal) — the POST gate now resolves cost:write through
+  // route-capability.ts, which imports those from here. Only the
+  // token-extraction / authentication entrypoints are stubbed so we drive auth
+  // by role string.
+  const actual = await importActual<typeof import('../../lib/auth/dashboard-auth.js')>();
+  return {
+    ...actual,
+    extractBearerToken: (authHeader?: string) => (authHeader ?? '').replace(/^Bearer\s+/i, ''),
+    authenticateDashboardToken: (raw: string) => Promise.resolve(principalFor(raw)),
+  };
+});
 
 // State layer mocked so no DDB / AWS is touched. getConfig drives the
 // GET source flag; getEffectiveCostCap drives the dailyCapUsd value.
@@ -124,12 +133,16 @@ describe('cost-cap router contract', () => {
     expect(setDailyCostCap).not.toHaveBeenCalled();
   });
 
-  it('enforces roles: GET needs operator+, POST needs admin', async () => {
+  it('enforces caps: GET needs operator+, POST needs cost:write (operator+)', async () => {
     getConfig.mockResolvedValue(undefined);
     getEffectiveCostCap.mockResolvedValue(100);
+    setDailyCostCap.mockResolvedValue(undefined);
 
     expect((await req('GET', undefined)).status).toBe(401); // no token
     expect((await req('GET', 'viewer')).status).toBe(403); // below operator
-    expect((await req('POST', 'operator', { dailyCapUsd: 10 })).status).toBe(403); // below admin
+    // POST loosened to cost:write (operator-tier, product-approved): a viewer is
+    // denied, but an operator is now ALLOWED (was admin-only before).
+    expect((await req('POST', 'viewer', { dailyCapUsd: 10 })).status).toBe(403);
+    expect((await req('POST', 'operator', { dailyCapUsd: 10 })).status).toBe(200);
   });
 });

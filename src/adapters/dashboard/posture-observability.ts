@@ -27,6 +27,7 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import {
   assembleStatusData,
   type StatusData,
@@ -169,13 +170,19 @@ function xrayCard(): PostureCard {
 export function buildObservabilityPostureRouter(): Hono<ObservabilityEnv> {
   const router = new Hono<ObservabilityEnv>();
 
-  // Authenticate every request. Posture reads are viewer+; any
-  // authenticated principal may read, so no per-route role gating.
+  // Authenticate every request, then gate on posture:read (operator-tier).
+  // This surfaces LIVE AWS observability posture data, so it is NOT viewer-
+  // readable: viewer/analyst lack posture:read and are denied. Mirrors the
+  // warroom capability + custom-profile resolution (env break-glass / owner
+  // always passes).
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     c.set('principal', principal);
+    if (!(await principalHasRouteCapability(principal, 'posture:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'posture:read' }, 403);
+    }
     await next();
   });
 

@@ -71,6 +71,24 @@ async function hasWarroomRead(p: TokenPrincipal): Promise<boolean> {
   return principalHasCapability(p, 'warroom:read', custom);
 }
 
+/**
+ * War Room WRITE gate. War Room mutations (create / turn / participants / end)
+ * orchestrate agents, so they require agents:write — the operator-tier "routine
+ * mutations" capability. Mirrors hasWarroomRead exactly: the env break-glass
+ * token resolves to owner (all capabilities), templated ids resolve in-memory,
+ * and a custom profile is resolved through its stored def (fail closed when the
+ * def is missing/unreadable).
+ */
+async function hasWarroomWrite(p: TokenPrincipal): Promise<boolean> {
+  const profileId = profileIdForPrincipal(p);
+  // Env root (owner) + templated ids resolve with no storage read.
+  if (p.label === 'Root token' || profileId === 'owner' || isTemplatedProfileId(profileId)) {
+    return principalHasCapability(p, 'agents:write');
+  }
+  const custom = await readCustomProfile(profileId);
+  return principalHasCapability(p, 'agents:write', custom);
+}
+
 export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrincipal } }> {
   const router = new Hono<{ Variables: { principal: TokenPrincipal } }>();
 
@@ -80,9 +98,11 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     const disabled = await isKillSwitchActive('warroom_disabled').catch(() => ({ active: false }));
     if (disabled.active) return c.json({ error: 'war room disabled' }, 503);
-    // Wave 5: every War Room READ (GET) requires warroom:read. Mutations keep
-    // their prior behaviour (authenticated principal) — this gate only tightens
-    // reads and never widens beyond the pre-Wave-5 authenticated baseline.
+    // Every War Room READ (GET) requires warroom:read. War Room MUTATIONS
+    // (create/turn/participants/end) require agents:write — enforced per-route
+    // below via hasWarroomWrite (they orchestrate agents, so the operator-tier
+    // "routine mutations" cap applies). The principal is set for all methods so
+    // those per-route write gates can resolve it.
     if (c.req.method === 'GET' && !(await hasWarroomRead(principal))) {
       return c.json({ error: 'forbidden', requiredCapability: 'warroom:read' }, 403);
     }
@@ -91,6 +111,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const body = await c.req.json<{
       title?: string;
       createdBy?: string;
@@ -132,6 +155,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/turn', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
@@ -217,6 +243,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/participants', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     const body = await c.req.json<{ action?: 'add' | 'remove'; userId?: string }>();
     if (!body.userId) return c.json({ error: 'userId required' }, 400);
@@ -236,6 +265,9 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
   });
 
   router.post('/:id/end', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const meetingId = c.req.param('id');
     await endMeeting(meetingId);
     const channel = getChannel(meetingId);

@@ -22,6 +22,7 @@ import {
   extractBearerToken,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { logger } from '../../observability/logger.js';
 import { readWafPosture } from '../../lib/aws/waf-reader.js';
 import { readNetworkPosture } from '../../lib/aws/network-reader.js';
@@ -78,13 +79,18 @@ async function safeRead(
 export function buildNetworkPostureRouter(): Hono<PostureEnv> {
   const router = new Hono<PostureEnv>();
 
-  // Authenticate every request. Posture reads are viewer+ (any
-  // authenticated principal); no per-route role gating beyond auth.
+  // Authenticate every request, then gate on posture:read (operator-tier).
+  // This surfaces LIVE AWS posture data, so it is NOT viewer-readable: viewer/
+  // analyst lack posture:read and are denied. Mirrors the warroom capability +
+  // custom-profile resolution (the env break-glass / owner token always passes).
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
     c.set('principal', principal);
+    if (!(await principalHasRouteCapability(principal, 'posture:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'posture:read' }, 403);
+    }
     await next();
   });
 
