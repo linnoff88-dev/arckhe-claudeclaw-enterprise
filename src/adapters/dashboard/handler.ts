@@ -2278,24 +2278,25 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (killed.active) {
       return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
     }
-    const costCap = await isKillSwitchActive('cost_cap_per_day');
-    if (costCap.active) {
-      const capUsd = await getEffectiveCostCap();
-      if (Number.isFinite(capUsd)) {
-        // Strict read: an indeterminate spend total fails CLOSED (503) instead
-        // of admitting a paid call on an understated partial.
-        let spendUsd: number;
-        try {
-          spendUsd = await getDailyCostUsd({ strict: true });
-        } catch (err) {
-          if (err instanceof SpendIndeterminateError) {
-            return c.json({ error: 'cost_cap_unverifiable' }, 503);
-          }
-          throw err;
+    // Always enforce the cap before paid work (mirrors /playground/run), NOT
+    // only while the cost_cap_per_day kill switch is on, so this paid route can
+    // never run past the cap unobserved. (The bedrock_global kill switch is
+    // still honored above.)
+    const capUsd = await getEffectiveCostCap();
+    if (Number.isFinite(capUsd)) {
+      // Strict read: an indeterminate spend total fails CLOSED (503) instead of
+      // admitting a paid call on an understated partial.
+      let spendUsd: number;
+      try {
+        spendUsd = await getDailyCostUsd({ strict: true });
+      } catch (err) {
+        if (err instanceof SpendIndeterminateError) {
+          return c.json({ error: 'cost_cap_unverifiable' }, 503);
         }
-        if (spendUsd >= capUsd) {
-          return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
-        }
+        throw err;
+      }
+      if (spendUsd >= capUsd) {
+        return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
       }
     }
 

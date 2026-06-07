@@ -117,6 +117,19 @@ describe('POST /vectors/answer meters its paid Bedrock spend', () => {
     expect(recorded.costUsd).toBeGreaterThan(0); // conservative fallback, not zero
   });
 
+  it('enforces the daily cap even when the cost_cap_per_day kill switch is OFF (zero models invoked over cap)', async () => {
+    isKillSwitchActive.mockResolvedValue({ active: false }); // switch OFF
+    getEffectiveCostCap.mockResolvedValue(50);
+    getDailyCostUsd.mockResolvedValue(60); // already over cap
+
+    const res = await post({ query: 'what is x?', modelId: TEST_MODEL_ID, scope: 'default' });
+
+    expect(res.status).toBe(503);
+    expect(await readJson(res)).toMatchObject({ error: 'cost_cap_exceeded', spendUsd: 60, capUsd: 50 });
+    expect(converseTurn).not.toHaveBeenCalled();
+    expect(recordUsage).not.toHaveBeenCalled();
+  });
+
   it('audits a metering failure when the usage write is not confirmed', async () => {
     recordUsage.mockResolvedValue(false);
     const res = await post({ query: 'what is x?', modelId: TEST_MODEL_ID, scope: 'default' });
