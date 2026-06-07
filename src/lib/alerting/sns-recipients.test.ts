@@ -117,6 +117,37 @@ describe('removeRecipientByEmail', () => {
     expect(sentUnsub).toBe(false);
   });
 
+  it('refuses to remove a LIVE pending SNS subscription and does not unpersist', async () => {
+    // Regression (Codex round 3): SNS read SUCCEEDS and returns a real pending
+    // email subscription for the target (confirmation link sent, not yet clicked
+    // -> SubscriptionArn is the literal "PendingConfirmation", no real ARN). AWS
+    // cannot cancel a pending subscription, and unpersisting our intent would not
+    // stop a later confirmation, so removal must REFUSE rather than report a
+    // false success that could silently confirm later.
+    getConfig.mockResolvedValue(JSON.stringify([{ email: 'pendingsns@example.com' }]));
+    snsSend.mockImplementation((cmd) => {
+      if (cmd instanceof ListSubscriptionsByTopicCommand) {
+        return Promise.resolve({
+          Subscriptions: [
+            { Protocol: 'email', Endpoint: 'pendingsns@example.com', SubscriptionArn: 'PendingConfirmation' },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const result = await removeRecipientByEmail('pendingsns@example.com', { updatedBy: 'tester' });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeTruthy();
+    // Must NOT unpersist: the live pending row can still confirm.
+    expect(setConfig).not.toHaveBeenCalled();
+    // Must NOT attempt Unsubscribe: there is no real ARN and AWS cannot cancel a
+    // pending email subscription.
+    const sentUnsub = snsSend.mock.calls.some((c) => c[0] instanceof UnsubscribeCommand);
+    expect(sentUnsub).toBe(false);
+  });
+
   it('never sends a SubscribeCommand', async () => {
     snsSend.mockResolvedValue({ Subscriptions: [] });
     await removeRecipientByEmail('someone@example.com');

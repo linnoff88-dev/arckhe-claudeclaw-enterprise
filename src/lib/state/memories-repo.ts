@@ -127,23 +127,27 @@ export async function listMemoriesForChat(
 }
 
 /**
- * Hard cap on how many MEM# rows listMemoriesForAgent will page through before
- * sorting. The agent partition is small (a few hundred memories at most), so a
- * cap of 500 covers it while protecting against an unbounded scan.
+ * Runaway backstop for listMemoriesForAgent. It pages through ALL of an agent's
+ * memories (see below) to find the true newest; this cap only guards a
+ * pathological agent from an unbounded scan. Set well above any realistic
+ * per-agent memory count, and a warning is logged if it is ever hit.
  */
-const AGENT_MEMORY_SCAN_CAP = 500;
+const AGENT_MEMORY_SCAN_CAP = 5000;
 
 /**
  * List an agent's memories across ALL of its chats. Memories partition by
  * AGENT#<agentId> with SK MEM#<chatId>#<isoTime>#<id>, so a begins_with(SK,
  * 'MEM#') query (no chat scope) returns the agent's whole memory namespace.
  *
- * The SK sorts by chatId first, so a DDB-side `Limit` would slice by chatId
- * order BEFORE recency is considered, dropping recent memories that live under
- * lexicographically-lower chatIds. To return the true newest `limit` across
- * all chats we page through every matching MEM# row (bounded by a sane cap),
- * THEN sort by createdAt desc and slice. Used by the per-agent Memories tab,
- * which has no single chat to scope to.
+ * The SK sorts by chatId first, so a DDB-side `Limit` (or stopping early) would
+ * slice by chatId order BEFORE recency is considered, dropping recent memories
+ * that live under lexicographically-lower chatIds. There is no GSI keyed on
+ * createdAt across all chats, so to return the true newest `limit` we page
+ * through EVERY matching MEM# row, THEN sort by createdAt desc and slice. The
+ * AGENT_MEMORY_SCAN_CAP backstop only trips for a pathological agent (far above
+ * realistic volumes); if it does, we log a warning and the result is the newest
+ * within the scanned prefix rather than guaranteed global-newest. Used by the
+ * per-agent Memories tab, which has no single chat to scope to.
  */
 export async function listMemoriesForAgent(
   agentId: string,
@@ -167,6 +171,15 @@ export async function listMemoriesForAgent(
     items.push(...((out.Items ?? []) as MemoryItem[]));
     exclusiveStartKey = out.LastEvaluatedKey;
   } while (exclusiveStartKey && items.length < AGENT_MEMORY_SCAN_CAP);
+
+  if (exclusiveStartKey) {
+    // The backstop tripped before we exhausted the partition: the returned list
+    // is the newest within the scanned prefix, not guaranteed global-newest.
+    logger.warn(
+      { agentId, scanned: items.length, cap: AGENT_MEMORY_SCAN_CAP },
+      'listMemoriesForAgent hit the scan cap; result may omit memories beyond the cap',
+    );
+  }
 
   return items
     .map((i) => toMemory(agentId, i))
