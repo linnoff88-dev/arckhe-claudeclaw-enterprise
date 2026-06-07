@@ -18,9 +18,9 @@ import { Hono } from 'hono';
 import {
   authenticateDashboardToken,
   extractBearerToken,
-  principalHasCapability,
   type TokenPrincipal,
 } from '../../lib/auth/dashboard-auth.js';
+import { principalHasRouteCapability } from '../../lib/auth/route-capability.js';
 import { logger } from '../../observability/logger.js';
 import { collectComplianceEvidence } from '../../lib/compliance/evidence.js';
 import {
@@ -42,7 +42,7 @@ export function buildComplianceRouter(): Hono<ComplianceEnv> {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    if (!principalHasCapability(principal, 'compliance:read')) {
+    if (!(await principalHasRouteCapability(principal, 'compliance:read'))) {
       return c.json(
         { error: 'forbidden', requiredCapability: 'compliance:read' },
         403,
@@ -91,9 +91,8 @@ export function buildComplianceRouter(): Hono<ComplianceEnv> {
   // Per-control AI analysis (latest guidance + remediation). Read-only but it
   // invokes Bedrock, so a model/parse failure returns 502.
   router.post('/analyze', async (c) => {
-    const body = await c.req
-      .json<{ controlId?: string }>()
-      .catch(() => ({}) as { controlId?: string });
+    const parsed = await c.req.json<{ controlId?: string }>().catch(() => null);
+    const body = (parsed && typeof parsed === 'object' ? parsed : {}) as { controlId?: string };
     const controlId = (body.controlId ?? '').trim();
     if (!controlId) return c.json({ error: 'controlId is required' }, 400);
 

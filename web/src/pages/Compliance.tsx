@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import {
   api,
+  clearApiCache,
   type ComplianceSummary,
   type FrameworkResult,
   type EvaluatedControl,
@@ -466,10 +467,15 @@ export function Compliance() {
 
   // Brief state.
   const [brief, setBrief] = useState<BriefState | null>(null);
+  const briefAbortRef = useRef<AbortController | null>(null);
 
   function runScan() {
     abortRef.current?.abort();
     if (dismissRef.current) { clearTimeout(dismissRef.current); dismissRef.current = null; }
+    // Drop the read-through GET cache so a re-scan always hits the backend fresh
+    // (compliance summary + brief are GETs; without this a re-scan within the
+    // cache TTL could serve stale posture, breaking the scan->fix->re-scan loop).
+    clearApiCache();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setScanError(null);
@@ -516,11 +522,16 @@ export function Compliance() {
   }
 
   async function generateBrief() {
+    briefAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    briefAbortRef.current = ctrl;
     setBrief({ kind: 'loading' });
     try {
-      const data = await api.compliance.brief();
+      const data = await api.compliance.brief(ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setBrief({ kind: 'done', data });
     } catch (e) {
+      if (ctrl.signal.aborted) return;
       const message = e instanceof Error ? e.message : 'Could not generate brief';
       setBrief({ kind: 'error', message });
       toast(message, 'error');
@@ -562,7 +573,7 @@ export function Compliance() {
         </div>
       </div>
 
-      {brief && <BriefPanel state={brief} onClose={() => setBrief(null)} />}
+      {brief && <BriefPanel state={brief} onClose={() => { briefAbortRef.current?.abort(); setBrief(null); }} />}
 
       {summary?.disclaimer && (
         <div class="mb-6 rounded-lg border border-border bg-surface-elevated px-4 py-2.5">

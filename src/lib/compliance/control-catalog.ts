@@ -190,7 +190,7 @@ const SOC2_CONTROLS: ControlDef[] = [
     category: 'System Operations (CC7)',
     intent:
       'Detect and alert on operational anomalies and failures (CloudWatch alarms, synthetic canary) so issues are caught proactively.',
-    requires: ['monitoring-alerting', 'availability'],
+    requires: ['monitoring-alerting', 'service-uptime'],
     quickFix:
       'Configure CloudWatch alarms for error/latency and confirm the synthetic canary is firing on schedule.',
   },
@@ -351,7 +351,7 @@ const HIPAA_CONTROLS: ControlDef[] = [
     category: 'Administrative Safeguards §164.308',
     intent:
       'Establish data backup and disaster-recovery so ePHI can be restored — point-in-time recovery on the data tables plus a tested restore.',
-    requires: ['backup-recovery', 'availability'],
+    requires: ['backup-recovery'],
     quickFix:
       'Enable PITR on all ePHI tables and run a documented restore test; the 2025 NPRM proposes a 72-hour restoration target.',
   },

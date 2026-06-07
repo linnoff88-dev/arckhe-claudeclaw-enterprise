@@ -17,9 +17,14 @@ function principalFor(raw: string): TokenPrincipal | null {
 vi.mock('../../lib/auth/dashboard-auth.js', () => ({
   extractBearerToken: (authHeader?: string) => (authHeader ?? '').replace(/^Bearer\s+/i, ''),
   authenticateDashboardToken: (raw: string) => Promise.resolve(principalFor(raw)),
+}));
+
+vi.mock('../../lib/auth/route-capability.js', () => ({
   // compliance:read is operator-tier: operator/admin hold it, viewer does not.
-  principalHasCapability: (p: TokenPrincipal, required: string) =>
-    required === 'compliance:read' && (p.role === 'operator' || p.role === 'admin'),
+  // The router gates on principalHasRouteCapability (custom-profile aware); here
+  // we drive auth by role so the suite stays role-based.
+  principalHasRouteCapability: (p: TokenPrincipal, required: string) =>
+    Promise.resolve(required === 'compliance:read' && (p.role === 'operator' || p.role === 'admin')),
 }));
 
 const collectComplianceEvidence = vi.fn();
