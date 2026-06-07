@@ -77,7 +77,7 @@ import {
   KILL_SWITCH_META,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
-import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
+import { runAgentTurn, KillSwitchActiveError, CostCapExceededError } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
@@ -1527,10 +1527,20 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
         await stream.writeSSE({ event: 'done', data: 'ok' });
       } catch (err) {
-        await stream.writeSSE({
-          event: 'error',
-          data: err instanceof Error ? err.message : String(err),
-        });
+        // Emit a clean code for an enforcement refusal rather than the raw
+        // message (which for the indeterminate strict block would read
+        // "$NaN >= $50.00"). The Chat SSE consumer renders this error text.
+        const data =
+          err instanceof CostCapExceededError
+            ? Number.isNaN(err.spendUsd)
+              ? 'cost_cap_unverifiable'
+              : 'cost_cap_exceeded'
+            : err instanceof KillSwitchActiveError
+              ? `kill_switch_active: ${err.reason}`
+              : err instanceof Error
+                ? err.message
+                : String(err);
+        await stream.writeSSE({ event: 'error', data });
       }
     });
   });
@@ -1798,6 +1808,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     } catch (err) {
       if (err instanceof KillSwitchActiveError) {
         return c.json({ error: 'kill_switch_active', reason: err.reason }, 503);
+      }
+      if (err instanceof CostCapExceededError) {
+        // An intended enforcement refusal, NOT an internal failure, so it must
+        // not surface as a 500 (which would invite clients to retry). A NaN
+        // spend means the daily total was indeterminate (strict fail-closed);
+        // a real number means spend is over the cap.
+        return Number.isNaN(err.spendUsd)
+          ? c.json({ error: 'cost_cap_unverifiable', capUsd: err.capUsd }, 503)
+          : c.json({ error: 'cost_cap_exceeded', spendUsd: err.spendUsd, capUsd: err.capUsd }, 503);
       }
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(
