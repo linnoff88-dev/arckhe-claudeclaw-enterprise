@@ -32,7 +32,7 @@ const {
 } = vi.hoisted(() => ({
   converseTurn: vi.fn(),
   checkAndConsume: vi.fn(),
-  recordUsage: vi.fn(async () => true),
+  recordUsage: vi.fn(async (_usage: unknown) => true),
   getDailyCostUsd: vi.fn(async () => 0),
   getEffectiveCostCap: vi.fn(async () => 50),
   isKillSwitchActive: vi.fn(async (_name: string) => ({ active: false })),
@@ -183,6 +183,20 @@ describe('POST /playground/run — spend / abuse controls', () => {
         outputTokens: 7,
       }),
     );
+  });
+
+  it('records a CONSERVATIVE non-zero cost for an unpriced model so the cap is never blind', async () => {
+    // TEST_MODEL_ID has no verified price, so playgroundCost() is null. Before
+    // the fix it recorded costUsd:0 and stayed invisible to the cap. It must now
+    // record a conservative fallback estimate (> 0) from the token counts.
+    const res = await runReq({ prompt: 'price me', modelId: TEST_MODEL_ID });
+    expect(res.status).toBe(200);
+    // The UI still gets the honest null price.
+    expect(await readJson(res)).toMatchObject({ ok: true, costUsd: null });
+    // But the metered usage row carries a real, positive cost.
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    const recorded = recordUsage.mock.calls[0][0] as { costUsd: number };
+    expect(recorded.costUsd).toBeGreaterThan(0);
   });
 
   it('returns 503 cost_cap_exceeded and invokes ZERO models when already over the daily cap', async () => {

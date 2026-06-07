@@ -124,41 +124,23 @@ export function WarRoom() {
     setMessages([]);
     const token = getToken();
 
-    // Load the existing transcript first, so re-opening a room shows its
-    // history instead of a blank pane. NOTE: /history is keyed by the persisted
-    // TURN seq, which is a DIFFERENT counter from the channel's in-memory EVENT
-    // seq that the SSE stream filters on. We must NOT feed a turn seq into the
-    // stream's resume cursor (that was the resume bug: a turn seq pushed into an
-    // event-seq filter dropped, duplicated, or injected phantom partial text).
-    try {
-      const res = await fetch(`/api/warroom/${roomId}/history`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
-        setMessages(
-          turns.map((t) => ({
-            id: `s${t.seq}`,
-            from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
-            type: t.type,
-            text: t.content,
-            ts: Date.parse(t.ts ?? '') || Date.now(),
-          })),
-        );
-      } else if (res.status !== 404) {
-        toast('Could not load the room transcript', 'error');
-      }
-    } catch { toast('Could not load the room transcript', 'error'); }
-
+    // ORDER MATTERS: attach the live stream FIRST, then load history. If we
+    // loaded history first and attached the stream after, any turn emitted in
+    // the gap between the history snapshot and the stream attaching would be
+    // absent from history AND skipped by the stream (a no-cursor open resumes
+    // from the current event tip), so it would vanish until a full reload.
+    // Attaching first means the stream captures everything from the tip onward;
+    // history below then fills in the past, merged by message id so nothing is
+    // dropped or duplicated.
+    //
     // Stream lives at /api/warroom/:id/stream and accepts the token as a query
     // param (EventSource cannot set an Authorization header). We open with NO
-    // event cursor: the server starts a fresh open from the current event tip,
-    // so we only receive NEW live events (history above already covers the
-    // past). On a transient drop, EventSource transparently reconnects and the
-    // browser sends the Last-Event-ID header (the last EVENT seq it saw); the
-    // server resumes from exactly that event seq, so no event is dropped,
-    // duplicated, or partially replayed.
+    // event cursor: the server starts from the current event tip. On a transient
+    // drop, EventSource transparently reconnects and the browser sends the
+    // Last-Event-ID header (the last EVENT seq it saw); the server resumes from
+    // exactly that event seq. NOTE: /history is keyed by the persisted TURN seq,
+    // a DIFFERENT counter from the channel EVENT seq, so we never feed a turn seq
+    // into the stream cursor.
     const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
     es.onmessage = (e) => {
       try {
@@ -234,6 +216,39 @@ export function WarRoom() {
     es.onerror = () => { setConnected(false); };
     es.onopen = () => { setConnected(true); };
     eventSourceRef.current = es;
+
+    // Now load the past transcript and MERGE it under whatever live events the
+    // stream may already have delivered (by message id, so a turn present in both
+    // history and the live stream is never duplicated, and a live turn that
+    // arrived during this fetch is never clobbered). Sorted by timestamp so the
+    // merged transcript reads in order.
+    try {
+      const res = await fetch(`/api/warroom/${roomId}/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
+        setMessages((prev) => {
+          const byId = new Map(prev.map((m) => [m.id, m]));
+          for (const t of turns) {
+            const id = `s${t.seq}`;
+            if (!byId.has(id)) {
+              byId.set(id, {
+                id,
+                from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
+                type: t.type,
+                text: t.content,
+                ts: Date.parse(t.ts ?? '') || Date.now(),
+              });
+            }
+          }
+          return [...byId.values()].sort((a, b) => a.ts - b.ts);
+        });
+      } else if (res.status !== 404) {
+        toast('Could not load the room transcript', 'error');
+      }
+    } catch { toast('Could not load the room transcript', 'error'); }
   }
 
   async function createRoom() {

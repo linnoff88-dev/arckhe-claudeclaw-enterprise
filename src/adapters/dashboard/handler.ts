@@ -81,7 +81,7 @@ import { runAgentTurn, KillSwitchActiveError } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
-import { listPlaygroundModels, playgroundCost } from '../../lib/bedrock/playground-catalog.js';
+import { listPlaygroundModels, playgroundCost, playgroundMeteredCost } from '../../lib/bedrock/playground-catalog.js';
 import { InFlightGate } from '../../lib/concurrency/bounded.js';
 import {
   appendTurns,
@@ -213,10 +213,12 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   // Runtime config: reads stay viewer/operator. The COST category write (the
   // daily cost-watch toggle) is operator-tier and is gated on the config:write
   // CAPABILITY inside the route, so the legacy role gate is relaxed to viewer for
-  // /config/cost/* writes (the capability check is the single gate, like /members
-  // does). Every other config write (sessions, rate_limits, …) stays admin-only
-  // here — Rate Limits backend gating is intentionally left unchanged.
-  if (subPath.startsWith('/config/cost/') && method !== 'GET') return 'viewer';
+  // ONLY the operator-tier cost-watch toggle (the config:write check is then the
+  // single gate, like /members does). It is the EXACT key, not the whole cost
+  // category: daily_cap_usd must go through POST /cost-cap (validation + AWS
+  // Budget sync + audit) and cost-watch bookkeeping keys are server-only, so
+  // every other /config/cost/* write still requires admin via the rule below.
+  if (subPath === '/config/cost/watch_enabled' && method !== 'GET') return 'viewer';
   if (subPath.startsWith('/config') && method !== 'GET') return 'admin';
   // Irreversible GDPR erasure is admin-only; the export (GET) stays operator.
   if (subPath.startsWith('/export') && method === 'DELETE') return 'admin';
@@ -1365,24 +1367,35 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         omitTemperature: true, // some models (opus-4.7) reject it; compare on each model's default
         maxTokens: 1024,
       });
+      // costUsd (number | null) is the HONEST price returned to the UI: null for
+      // a model with no verified price, so the UI shows a dash rather than a
+      // guess. meteredCost is what feeds the cost cap: it falls back to a
+      // conservative estimate for unpriced models so an unpriced paid call is
+      // never recorded as zero and left invisible to getDailyCostUsd() (and thus
+      // the pre-invocation cap check above on the next call).
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
-      // Meter the call so Playground spend feeds getDailyCostUsd() and therefore
-      // the cost-cap pre-check above on the next call — the same recordUsage path
-      // a normal agent turn uses. costUsd is null for models with no verified
-      // price; record 0 in that case so the row still lands (token counts are
-      // always real). Stored under a synthetic 'playground' agentId so the daily
-      // aggregation sees it. Fire-and-forget, mirroring the agent loop.
-      void recordUsage({
-        agentId: PLAYGROUND_USAGE_AGENT,
-        chatId: `dashboard:playground:${dashboardIdentity(c)}`,
-        surface: 'dashboard',
-        modelId,
-        inputTokens: out.inputTokens,
-        outputTokens: out.outputTokens,
-        costUsd: costUsd ?? 0,
-        latencyMs: out.latencyMs,
-        userId: dashboardIdentity(c),
-      });
+      const meteredCost = playgroundMeteredCost(model, out.inputTokens, out.outputTokens);
+      // AWAITED (not fire-and-forget): a failed usage write must be loud, not
+      // silently drop spend from the cap. We cannot un-spend the call, so we log
+      // loudly rather than fail the response (the money is already spent).
+      try {
+        await recordUsage({
+          agentId: PLAYGROUND_USAGE_AGENT,
+          chatId: `dashboard:playground:${dashboardIdentity(c)}`,
+          surface: 'dashboard',
+          modelId,
+          inputTokens: out.inputTokens,
+          outputTokens: out.outputTokens,
+          costUsd: meteredCost,
+          latencyMs: out.latencyMs,
+          userId: dashboardIdentity(c),
+        });
+      } catch (err) {
+        logger.error(
+          { modelId, errMessage: err instanceof Error ? err.message : String(err) },
+          'playground: usage write failed; this spend is NOT reflected in the daily cost cap',
+        );
+      }
       void writeAudit({
         action: 'playground_run',
         surface: 'dashboard',
@@ -1787,13 +1800,33 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   router.post('/config/:category/:key', async (c) => {
     const category = c.req.param('category');
     const key = c.req.param('key');
-    // The COST category config write (the daily cost-watch toggle) is operator-
-    // tier: requiredRole was relaxed to viewer for /config/cost/* so the
-    // config:write CAPABILITY (operator+) is the single gate here. Every other
-    // category still required admin via requiredRole, so no further check is
-    // needed for them (Rate Limits backend gating is left unchanged).
-    if (category === 'cost' && !(await hasCapability(c, 'config:write'))) {
-      return c.json({ error: 'forbidden', requiredCapability: 'config:write' }, 403);
+    // The COST category has ONE operator-writable key via this generic endpoint:
+    // the cost-watch toggle (watch_enabled), gated on config:write. Everything
+    // else under cost is locked down here so this endpoint cannot be used to
+    // bypass the dedicated, validated paths:
+    //   - daily_cap_usd MUST go through POST /cost-cap (numeric validation + AWS
+    //     Budget sync + cost_cap_updated audit), so it is rejected here.
+    //   - cost-watch bookkeeping keys (watch_last_run, watch_last_risk_total, …)
+    //     are written by the cost-watch worker, never the dashboard.
+    // (requiredRole already forces admin for any cost key other than
+    // watch_enabled; this is the in-route allowlist that makes the intent
+    // explicit and rejects even an admin from cap/bookkeeping writes here.)
+    if (category === 'cost') {
+      if (key !== 'watch_enabled') {
+        return c.json(
+          {
+            error: 'forbidden_key',
+            detail:
+              key === 'daily_cap_usd'
+                ? 'Use POST /cost-cap to change the daily cost cap.'
+                : 'This cost key is managed by the system and is not writable here.',
+          },
+          403,
+        );
+      }
+      if (!(await hasCapability(c, 'config:write'))) {
+        return c.json({ error: 'forbidden', requiredCapability: 'config:write' }, 403);
+      }
     }
     const body = await c.req
       .json<{ value?: string; reason?: string }>()

@@ -35,8 +35,6 @@ import { runCostWatchOnce } from '../../workers/cost-watch.js';
 
 type CostEnv = { Variables: { principal: TokenPrincipal } };
 
-const ROLE_RANK: Record<TokenPrincipal['role'], number> = { viewer: 0, operator: 1, admin: 2 };
-
 const SUMMARY_TTL_MS = 60 * 60 * 1000; // 1h: CE settles ~daily
 const RISKS_TTL_MS = 30 * 60 * 1000; // 30m: resource topology changes slowly
 
@@ -62,19 +60,23 @@ async function cachedRisks(): Promise<CostRisksResult> {
 export function buildCostRouter(): Hono<CostEnv> {
   const router = new Hono<CostEnv>();
 
-  // Authenticate every request; reads are operator+.
+  // Authenticate every request. Authorization is per-route on the CAPABILITY,
+  // not the legacy role rank: a custom profile that holds cost:read / cost:write
+  // is minted with a low role rank, so a coarse ROLE_RANK >= operator gate here
+  // would deny it before the capability check ran. Reads gate on cost:read,
+  // /evaluate gates on cost:write (both held by the templated operator tier).
   router.use('*', async (c, next) => {
     const raw = extractBearerToken(c.req.header('authorization'));
     const principal = await authenticateDashboardToken(raw);
     if (!principal) return c.json({ error: 'unauthorized' }, 401);
-    if (ROLE_RANK[principal.role] < ROLE_RANK.operator) {
-      return c.json({ error: 'forbidden', requiredRole: 'operator', yourRole: principal.role }, 403);
-    }
     c.set('principal', principal);
     await next();
   });
 
   router.get('/summary', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
     try {
       return c.json(await cachedSummary());
     } catch (err) {
@@ -85,6 +87,9 @@ export function buildCostRouter(): Hono<CostEnv> {
   });
 
   router.get('/risks', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
     try {
       return c.json(await cachedRisks());
     } catch (err) {

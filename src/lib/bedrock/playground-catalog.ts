@@ -109,3 +109,30 @@ export function playgroundCost(
     (outputTokens / 1_000_000) * model.outputPricePer1M
   );
 }
+
+// Conservative per-1M fallback for models with no verified price. Used ONLY for
+// cost-cap accounting (never shown as a real price in the UI). Set above the
+// priciest known tier so an unpriced paid call is OVER-counted toward the daily
+// cap rather than left invisible, which is the safe direction for a spend limit.
+const FALLBACK_INPUT_PRICE_PER_1M = 25;
+const FALLBACK_OUTPUT_PRICE_PER_1M = 80;
+
+/**
+ * USD for one Playground turn for CAP METERING. Returns the verified price when
+ * known, otherwise a conservative fallback so an unpriced model still counts
+ * toward the daily cost cap (it must never record as zero and stay invisible).
+ * Use playgroundCost() for the UI, which honestly shows null when unpriced; use
+ * this only when recording spend that gates the cap.
+ */
+export function playgroundMeteredCost(
+  model: PlaygroundModel,
+  inputTokens: number,
+  outputTokens: number,
+): number {
+  const verified = playgroundCost(model, inputTokens, outputTokens);
+  if (verified !== null) return verified;
+  return (
+    (inputTokens / 1_000_000) * FALLBACK_INPUT_PRICE_PER_1M +
+    (outputTokens / 1_000_000) * FALLBACK_OUTPUT_PRICE_PER_1M
+  );
+}
