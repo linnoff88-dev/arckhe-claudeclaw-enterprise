@@ -36,6 +36,20 @@ export const JARVIS_USAGE_AGENT = 'jarvis';
  * Playground is not a registered agent, so it needs its own PK in the walk. */
 export const PLAYGROUND_USAGE_AGENT = 'playground';
 
+/**
+ * The authoritative set of usage PK partitions to walk for any cross-agent
+ * aggregation: every registered agent plus the synthetic `jarvis` and
+ * `playground` partitions, deduped. Jarvis voice cost (stored under
+ * AGENT#jarvis#DAY#...) and Playground model-comparison cost (stored under
+ * AGENT#playground#DAY#...) live under synthetic PKs because neither is a
+ * registered agent, so any "all agents" walk that only iterates
+ * listKnownAgents() silently omits them. Use this helper everywhere a daily
+ * total or an "all agents" view is computed so the two stay in lockstep.
+ */
+export function usageAgentPartitions(): string[] {
+  return [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT])];
+}
+
 export interface UsageRow {
   agentId: string;
   chatId: string;
@@ -126,7 +140,7 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   // PKs so voice cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) and
   // Playground model-comparison cost (stored under AGENT#playground#DAY#...) are
   // both included in the daily total even though neither is a registered agent.
-  const agents = [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT])];
+  const agents = usageAgentPartitions();
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;
@@ -217,7 +231,11 @@ export async function getUsageByDay(
           exclusiveStartKey = out.LastEvaluatedKey;
         } while (exclusiveStartKey);
       } else {
-        const agents = listKnownAgents();
+        // 'all' walks the same authoritative partition set getDailyCostUsd
+        // uses, so the synthetic jarvis/playground partitions are included and
+        // the "All Agents" view matches the daily total instead of reporting
+        // false zeros for that spend.
+        const agents = usageAgentPartitions();
         for (const aid of agents) {
           let startKey: Record<string, unknown> | undefined;
           do {

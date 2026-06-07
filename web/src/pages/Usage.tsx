@@ -87,10 +87,10 @@ export function Usage() {
   async function handleExport() {
     // Routed through downloadFile so the bearer comes from getToken() and a
     // 401/403 body is never written to disk as a .csv. The /usage/export route
-    // queries a single agent partition (it has no all-agents mode), so when the
-    // cross-fleet "All Agents" view is selected we fall back to the default
-    // 'main' partition for the file rather than emitting an empty export.
-    const exportAgent = agentId === 'all' ? 'main' : agentId;
+    // now handles the cross-fleet "All Agents" mode server-side (it aggregates
+    // across every usage partition), so 'all' passes straight through instead of
+    // falling back to a single 'main' partition that would emit a partial file.
+    const exportAgent = agentId;
     const today = new Date().toISOString().slice(0, 10);
     setExporting(true);
     try {

@@ -127,32 +127,51 @@ export async function listMemoriesForChat(
 }
 
 /**
+ * Hard cap on how many MEM# rows listMemoriesForAgent will page through before
+ * sorting. The agent partition is small (a few hundred memories at most), so a
+ * cap of 500 covers it while protecting against an unbounded scan.
+ */
+const AGENT_MEMORY_SCAN_CAP = 500;
+
+/**
  * List an agent's memories across ALL of its chats. Memories partition by
  * AGENT#<agentId> with SK MEM#<chatId>#<isoTime>#<id>, so a begins_with(SK,
  * 'MEM#') query (no chat scope) returns the agent's whole memory namespace.
- * The SK sorts by chatId first, so we re-sort by createdAt for a true
- * newest-first list. Used by the per-agent Memories tab, which has no single
- * chat to scope to.
+ *
+ * The SK sorts by chatId first, so a DDB-side `Limit` would slice by chatId
+ * order BEFORE recency is considered, dropping recent memories that live under
+ * lexicographically-lower chatIds. To return the true newest `limit` across
+ * all chats we page through every matching MEM# row (bounded by a sane cap),
+ * THEN sort by createdAt desc and slice. Used by the per-agent Memories tab,
+ * which has no single chat to scope to.
  */
 export async function listMemoriesForAgent(
   agentId: string,
   limit = 50,
 ): Promise<Memory[]> {
-  const out = await ddb().send(
-    new QueryCommand({
-      TableName: TABLE,
-      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-      ExpressionAttributeValues: {
-        ':pk': `AGENT#${agentId}`,
-        ':sk': 'MEM#',
-      },
-      ScanIndexForward: false,
-      Limit: limit,
-    }),
-  );
-  return (out.Items ?? [])
-    .map((i) => toMemory(agentId, i as MemoryItem))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const items: MemoryItem[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const out = await ddb().send(
+      new QueryCommand({
+        TableName: TABLE,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
+        ExpressionAttributeValues: {
+          ':pk': `AGENT#${agentId}`,
+          ':sk': 'MEM#',
+        },
+        ScanIndexForward: false,
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    items.push(...((out.Items ?? []) as MemoryItem[]));
+    exclusiveStartKey = out.LastEvaluatedKey;
+  } while (exclusiveStartKey && items.length < AGENT_MEMORY_SCAN_CAP);
+
+  return items
+    .map((i) => toMemory(agentId, i))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
 }
 
 /**

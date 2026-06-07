@@ -67,7 +67,7 @@ import { verifyMagicToken } from '../../lib/auth/magic-link.js';
 import { checkAndConsume, checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
 import { sendInviteEmail, sendLoginEmail } from '../../lib/email/invite-email.js';
 import { ddb } from '../../lib/state/ddb.js';
-import { writeAudit } from '../../lib/audit/audit-writer.js';
+import { writeAudit, type AuditEvent } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
 import {
@@ -108,7 +108,7 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd, getUsageByDay, recordUsage, PLAYGROUND_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
 import {
   createMission,
   listMissionsForAgent,
@@ -1378,8 +1378,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       // AWAITED (not fire-and-forget): a failed usage write must be loud, not
       // silently drop spend from the cap. We cannot un-spend the call, so we log
       // loudly rather than fail the response (the money is already spent).
+      // recordUsage returns FALSE on a caught DDB write failure (it does NOT
+      // throw), so capture the boolean: a false return means the spend was NOT
+      // metered and the cap is now blind to it. The surrounding try/catch stays
+      // as a defensive backstop for an unexpected throw. A full per-process
+      // circuit breaker is out of scope here; the per-principal rate limit plus
+      // the concurrency cap already bound the blast radius during a usage-table
+      // outage.
       try {
-        await recordUsage({
+        const metered = await recordUsage({
           agentId: PLAYGROUND_USAGE_AGENT,
           chatId: `dashboard:playground:${dashboardIdentity(c)}`,
           surface: 'dashboard',
@@ -1390,6 +1397,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           latencyMs: out.latencyMs,
           userId: dashboardIdentity(c),
         });
+        if (!metered) {
+          logger.error(
+            { modelId },
+            'playground: usage write returned false; spend NOT reflected in the daily cost cap',
+          );
+          void writeAudit({
+            action: 'playground_meter_failed' as AuditEvent['action'],
+            surface: 'dashboard',
+            userId: dashboardIdentity(c),
+            detail: { modelId },
+            result: 'error',
+          });
+        }
       } catch (err) {
         logger.error(
           { modelId, errMessage: err instanceof Error ? err.message : String(err) },
@@ -1570,10 +1590,26 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
-    const out = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-    }));
+    // For 'all', aggregate across every authoritative usage partition (registered
+    // agents plus the synthetic jarvis/playground PKs) instead of querying a
+    // literal AGENT#all#DAY#... partition that holds nothing and would report
+    // false zeros. A specific agentId keeps the single-partition behavior.
+    const out: DDBRow[] = [];
+    if (agentId === 'all') {
+      for (const aid of usageAgentPartitions()) {
+        const part = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+        }));
+        for (const r of part) out.push(r);
+      }
+    } else {
+      const part = await collectAcrossDays(TABLE_TOKEN_USAGE, days, (day) => ({
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+      }));
+      for (const r of part) out.push(r);
+    }
     interface Totals {
       inputTokens: number;
       outputTokens: number;
@@ -2712,10 +2748,27 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
-    const rows = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-    }), 10_000);
+    // 'all' exports across every authoritative usage partition (registered
+    // agents plus the synthetic jarvis/playground PKs), the same set GET /usage
+    // aggregates over, instead of falling back to a single agent and emitting a
+    // partial file. A specific agentId keeps the single-partition export.
+    const rows: DDBRow[] = [];
+    if (agentId === 'all') {
+      for (const aid of usageAgentPartitions()) {
+        if (rows.length >= 10_000) break;
+        const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+        }), 10_000 - rows.length);
+        for (const r of part) rows.push(r);
+      }
+    } else {
+      const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
+      }), 10_000);
+      for (const r of part) rows.push(r);
+    }
     const today = new Date().toISOString().slice(0, 10);
     const truncated = rows.length >= 10_000;
     const headers = ['timestamp', 'agentId', 'chatId', 'surface', 'modelId', 'inputTokens', 'outputTokens', 'costUsd', 'latencyMs', 'userId'];

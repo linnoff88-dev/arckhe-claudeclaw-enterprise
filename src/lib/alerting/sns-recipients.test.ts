@@ -90,6 +90,33 @@ describe('removeRecipientByEmail', () => {
     expect(setConfig).toHaveBeenCalled();
   });
 
+  it('does not report success or unpersist when the SNS read fails for a confirmed recipient', async () => {
+    // Regression: ListSubscriptionsByTopic REJECTS (SNS unreadable) while a
+    // confirmed subscription for this email is actually still active. Resolving
+    // by listSubscriptions() degrades to a no-ARN persisted fallback, which used
+    // to look exactly like a pending recipient — so removal claimed success and
+    // pruned the durable record while the live subscription stayed armed. The
+    // fix must surface the read failure: no success, no unpersist, no unsubscribe.
+    getConfig.mockResolvedValue(JSON.stringify([{ email: 'confirmed@example.com' }]));
+    snsSend.mockImplementation((cmd) => {
+      if (cmd instanceof ListSubscriptionsByTopicCommand) {
+        return Promise.reject(new Error('AccessDenied: sns:ListSubscriptionsByTopic'));
+      }
+      return Promise.resolve({});
+    });
+
+    const result = await removeRecipientByEmail('confirmed@example.com', { updatedBy: 'tester' });
+
+    // Removal must NOT report success when SNS could not be read.
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeTruthy();
+    // The durable record must NOT be rewritten (no unpersist).
+    expect(setConfig).not.toHaveBeenCalled();
+    // No Unsubscribe should be attempted either.
+    const sentUnsub = snsSend.mock.calls.some((c) => c[0] instanceof UnsubscribeCommand);
+    expect(sentUnsub).toBe(false);
+  });
+
   it('never sends a SubscribeCommand', async () => {
     snsSend.mockResolvedValue({ Subscriptions: [] });
     await removeRecipientByEmail('someone@example.com');

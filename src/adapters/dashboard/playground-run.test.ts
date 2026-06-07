@@ -224,6 +224,32 @@ describe('POST /playground/run — spend / abuse controls', () => {
     expect(converseTurn).not.toHaveBeenCalled();
   });
 
+  it('audits a meter failure (and still returns 200) when recordUsage returns false', async () => {
+    // recordUsage returns FALSE on a caught DDB write failure (it does NOT
+    // throw). The model already ran and the money is spent, so the response is
+    // still 200, but the failed/unconfirmed write must be loud: an audit event
+    // is emitted so the blind-spend is visible rather than silently succeeding.
+    recordUsage.mockResolvedValue(false);
+
+    const res = await runReq({ prompt: 'hello', modelId: TEST_MODEL_ID });
+
+    // The model ran, so the response is success even though metering failed.
+    expect(res.status).toBe(200);
+    expect(await readJson(res)).toMatchObject({ ok: true, modelId: TEST_MODEL_ID });
+    expect(converseTurn).toHaveBeenCalledTimes(1);
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+
+    // The meter failure was audited with the dedicated action.
+    expect(writeAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'playground_meter_failed',
+        surface: 'dashboard',
+        result: 'error',
+        detail: expect.objectContaining({ modelId: TEST_MODEL_ID }),
+      }),
+    );
+  });
+
   it('does NOT record usage when the model call throws (no tokens billed)', async () => {
     converseTurn.mockRejectedValue(Object.assign(new Error('AccessDenied'), { name: 'AccessDeniedException' }));
 
