@@ -108,7 +108,7 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT, KNOWLEDGE_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
 import {
   createMission,
   listMissionsForAgent,
@@ -2338,7 +2338,39 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         omitTemperature: true,
         maxTokens: 1024,
       });
+      // costUsd is the HONEST price for the UI (null when the model has no
+      // verified price). meteredCost feeds the cost cap: it falls back to a
+      // conservative estimate for unpriced models so this paid call is never
+      // recorded as zero. This route runs a paid converseTurn, so it MUST meter
+      // its spend under the synthetic 'knowledge' partition (folded into
+      // getDailyCostUsd via usageAgentPartitions); otherwise its Bedrock cost is
+      // invisible to the cost cap even though the precheck above reads that cap.
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      const meteredCost = playgroundMeteredCost(model, out.inputTokens, out.outputTokens);
+      const metered = await recordUsage({
+        agentId: KNOWLEDGE_USAGE_AGENT,
+        chatId: `dashboard:knowledge:${dashboardIdentity(c)}`,
+        surface: 'dashboard',
+        modelId,
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        costUsd: meteredCost,
+        latencyMs: out.latencyMs,
+        userId: dashboardIdentity(c),
+      });
+      if (!metered) {
+        logger.error(
+          { modelId, scope },
+          'knowledge answer: usage write returned false; this spend is NOT reflected in the daily cost cap',
+        );
+        void writeAudit({
+          action: 'knowledge_meter_failed' as AuditEvent['action'],
+          surface: 'dashboard',
+          userId: dashboardIdentity(c),
+          detail: { modelId, scope },
+          result: 'error',
+        });
+      }
       void writeAudit({
         action: 'knowledge_answer',
         surface: 'dashboard',

@@ -37,6 +37,11 @@ export const JARVIS_USAGE_AGENT = 'jarvis';
  * Playground is not a registered agent, so it needs its own PK in the walk. */
 export const PLAYGROUND_USAGE_AGENT = 'playground';
 
+/** Synthetic agentId the grounded Knowledge model test (POST /vectors/answer)
+ * records its paid Bedrock spend under, so getDailyCostUsd() folds it into the
+ * daily total and the cost cap. Like Playground, it is not a registered agent. */
+export const KNOWLEDGE_USAGE_AGENT = 'knowledge';
+
 /**
  * Thrown by getDailyCostUsd({ strict: true }) when the day's spend total cannot
  * be computed completely (the agent partition set could not be enumerated, or a
@@ -88,7 +93,13 @@ export async function usageAgentPartitions(): Promise<{
   }
   return {
     partitions: [
-      ...new Set([...dbAgentIds, ...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT]),
+      ...new Set([
+        ...dbAgentIds,
+        ...listKnownAgents(),
+        JARVIS_USAGE_AGENT,
+        PLAYGROUND_USAGE_AGENT,
+        KNOWLEDGE_USAGE_AGENT,
+      ]),
     ],
     complete,
   };
