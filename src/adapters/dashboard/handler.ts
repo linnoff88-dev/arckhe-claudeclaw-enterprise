@@ -746,6 +746,22 @@ export function buildAuthRouter(): Hono {
   return auth;
 }
 
+/**
+ * Map a cost-cap enforcement refusal to a clean HTTP response (always 503, never
+ * a generic 500). A NaN spendUsd means the daily total was indeterminate (the
+ * strict fail-closed path); a real number means spend is over the cap. Exported
+ * as a pure function so the mapping is unit-tested directly, without having to
+ * mock the whole agent-turn machinery at the route level.
+ */
+export function costCapResponse(err: CostCapExceededError): {
+  body: Record<string, unknown>;
+  status: 503;
+} {
+  return Number.isNaN(err.spendUsd)
+    ? { body: { error: 'cost_cap_unverifiable', capUsd: err.capUsd }, status: 503 }
+    : { body: { error: 'cost_cap_exceeded', spendUsd: err.spendUsd, capUsd: err.capUsd }, status: 503 };
+}
+
 export function buildDashboardRouter(): Hono<DashboardEnv> {
   const router = new Hono<DashboardEnv>();
 
@@ -1811,12 +1827,10 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       }
       if (err instanceof CostCapExceededError) {
         // An intended enforcement refusal, NOT an internal failure, so it must
-        // not surface as a 500 (which would invite clients to retry). A NaN
-        // spend means the daily total was indeterminate (strict fail-closed);
-        // a real number means spend is over the cap.
-        return Number.isNaN(err.spendUsd)
-          ? c.json({ error: 'cost_cap_unverifiable', capUsd: err.capUsd }, 503)
-          : c.json({ error: 'cost_cap_exceeded', spendUsd: err.spendUsd, capUsd: err.capUsd }, 503);
+        // not surface as a 500 (which would invite clients to retry). Mapping
+        // lives in the pure costCapResponse() helper (unit-tested).
+        const mapped = costCapResponse(err);
+        return c.json(mapped.body, mapped.status);
       }
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(
