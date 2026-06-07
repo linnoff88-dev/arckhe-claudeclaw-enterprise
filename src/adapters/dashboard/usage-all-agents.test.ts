@@ -195,11 +195,14 @@ describe('GET /usage?agentId=all aggregates across all partitions', () => {
 
     const res = await runReq('/api/usage?agentId=main&days=7');
     expect(res.status).toBe(200);
-    const totals = (await readJson(res)).totals as Record<string, number>;
+    const json = await readJson(res);
+    const totals = json.totals as Record<string, number>;
 
-    // 250 rows summed, not truncated at 200.
+    // 250 rows summed, not truncated at 200, and the response is NOT flagged
+    // truncated (the 200k scan guard is far above this).
     expect(totals.calls).toBe(250);
     expect(totals.inputTokens).toBe(250);
     expect(totals.costUsd).toBeCloseTo(2.5, 6);
+    expect(json.truncated).toBe(false);
   });
 });

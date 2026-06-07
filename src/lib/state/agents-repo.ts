@@ -31,16 +31,29 @@ function toAgent(item: Record<string, unknown>): AgentMetadata {
   return rest as unknown as AgentMetadata;
 }
 
-/** List every agent in the table. */
+/**
+ * List every agent in the table. Pages through ALL Scan pages: a single Scan
+ * returns at most ~1MB, so without following LastEvaluatedKey a large fleet
+ * would silently drop agents past the first page. Several callers depend on a
+ * COMPLETE list (the usage/cost-cap accounting walk in token-tracker, the
+ * agents list UI), so completeness matters here.
+ */
 export async function listAgents(): Promise<AgentMetadata[]> {
-  const out = await ddb().send(
-    new ScanCommand({
-      TableName: TABLE(),
-      FilterExpression: 'SK = :sk',
-      ExpressionAttributeValues: { ':sk': SK },
-    }),
-  );
-  return (out.Items ?? []).map((i) => toAgent(i as Record<string, unknown>));
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const out = await ddb().send(
+      new ScanCommand({
+        TableName: TABLE(),
+        FilterExpression: 'SK = :sk',
+        ExpressionAttributeValues: { ':sk': SK },
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    for (const i of out.Items ?? []) items.push(i as Record<string, unknown>);
+    exclusiveStartKey = out.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return items.map((i) => toAgent(i));
 }
 
 /** Fetch a single agent by id. Returns null when not found. */

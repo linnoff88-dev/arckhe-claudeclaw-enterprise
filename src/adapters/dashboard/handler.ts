@@ -1590,59 +1590,70 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const days = Math.max(1, Math.min(30, Number(c.req.query('days') ?? 7)));
     const agentId = c.req.query('agentId') ?? 'main';
-    // For 'all', aggregate across every authoritative usage partition (registered
-    // agents plus the synthetic jarvis/playground PKs) instead of querying a
-    // literal AGENT#all#DAY#... partition that holds nothing and would report
-    // false zeros. A specific agentId keeps the single-partition behavior.
-    // collectAllPages (NOT collectAcrossDays) so totals sum EVERY usage row, not
-    // a truncated first 200 per day; the displayed rows are sliced to 200 below,
-    // after the full totals are computed.
-    const USAGE_TOTALS_CAP = 10_000;
-    const out: DDBRow[] = [];
-    if (agentId === 'all') {
-      for (const aid of await usageAgentPartitions()) {
-        if (out.length >= USAGE_TOTALS_CAP) break;
-        const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
-          KeyConditionExpression: 'PK = :pk',
-          ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
-        }), USAGE_TOTALS_CAP - out.length);
-        for (const r of part) out.push(r);
+    // For 'all', aggregate across every authoritative usage partition (every
+    // stored agent plus the synthetic jarvis/playground PKs); a specific agentId
+    // is a single partition. We SUM totals while paging each partition/day to
+    // completion, so the figures are accurate rather than capped to a row window,
+    // while keeping only the first 200 rows for display (bounded memory). A high
+    // scan guard backstops a pathological volume and, if ever hit, flips
+    // `truncated` so the totals are never silently presented as complete.
+    const USAGE_TOTALS_SCAN_GUARD = 200_000;
+    const partitions = agentId === 'all' ? await usageAgentPartitions() : [agentId];
+    const totals = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      costUsd: 0,
+      calls: 0,
+    };
+    const displayRows: DDBRow[] = [];
+    let scanned = 0;
+    let truncated = false;
+    const usageToday = new Date();
+    outer: for (const aid of partitions) {
+      for (let i = 0; i < days; i++) {
+        const d = new Date(usageToday);
+        d.setUTCDate(usageToday.getUTCDate() - i);
+        const day = d.toISOString().slice(0, 10);
+        let startKey: Record<string, unknown> | undefined;
+        try {
+          do {
+            const resp = await ddb().send(
+              new QueryCommand({
+                TableName: TABLE_TOKEN_USAGE,
+                KeyConditionExpression: 'PK = :pk',
+                ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
+                ScanIndexForward: false,
+                ExclusiveStartKey: startKey,
+              }),
+            );
+            for (const r of (resp.Items ?? []) as DDBRow[]) {
+              totals.inputTokens += Number(r.inputTokens ?? 0);
+              totals.outputTokens += Number(r.outputTokens ?? 0);
+              totals.cacheReadInputTokens += Number(r.cacheReadInputTokens ?? 0);
+              totals.cacheWriteInputTokens += Number(r.cacheWriteInputTokens ?? 0);
+              totals.costUsd += Number(r.costUsd ?? 0);
+              totals.calls += 1;
+              if (displayRows.length < 200) displayRows.push(r);
+              scanned += 1;
+              if (scanned >= USAGE_TOTALS_SCAN_GUARD) {
+                truncated = true;
+                break outer;
+              }
+            }
+            startKey = resp.LastEvaluatedKey;
+          } while (startKey);
+        } catch (err) {
+          // Fail soft per partition/day so one bad read does not 500 the page.
+          logger.warn(
+            { agentId: aid, day, errMessage: err instanceof Error ? err.message : String(err) },
+            'usage aggregation failed for a day — skipping it',
+          );
+        }
       }
-    } else {
-      const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
-        KeyConditionExpression: 'PK = :pk',
-        ExpressionAttributeValues: { ':pk': `AGENT#${agentId}#DAY#${day}` },
-      }), USAGE_TOTALS_CAP);
-      for (const r of part) out.push(r);
     }
-    interface Totals {
-      inputTokens: number;
-      outputTokens: number;
-      cacheReadInputTokens: number;
-      cacheWriteInputTokens: number;
-      costUsd: number;
-      calls: number;
-    }
-    const totals: Totals = out.reduce<Totals>(
-      (acc, r) => {
-        acc.inputTokens += Number(r.inputTokens ?? 0);
-        acc.outputTokens += Number(r.outputTokens ?? 0);
-        acc.cacheReadInputTokens += Number(r.cacheReadInputTokens ?? 0);
-        acc.cacheWriteInputTokens += Number(r.cacheWriteInputTokens ?? 0);
-        acc.costUsd += Number(r.costUsd ?? 0);
-        acc.calls += 1;
-        return acc;
-      },
-      {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadInputTokens: 0,
-        cacheWriteInputTokens: 0,
-        costUsd: 0,
-        calls: 0,
-      },
-    );
-    return c.json({ days, agentId, totals, rows: out.slice(0, 200) });
+    return c.json({ days, agentId, totals, rows: displayRows, truncated });
   });
 
   router.get('/usage/daily', async (c) => {

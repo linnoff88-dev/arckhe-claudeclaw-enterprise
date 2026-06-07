@@ -30,6 +30,9 @@ interface UsageData {
     calls: number;
   };
   rows: UsageRow[];
+  // True only if the backend hit its very high scan guard (an extreme volume),
+  // meaning the totals are a lower bound rather than complete.
+  truncated?: boolean;
 }
 
 interface AgentSummary { id: string; displayName: string }
@@ -192,6 +195,11 @@ export function Usage() {
                 </div>
               ))}
         </div>
+      )}
+      {!loading && !loadError && data?.truncated && (
+        <p class="text-caption text-warning -mt-4 mb-8">
+          These totals are a lower bound. The usage volume for this window exceeded the scan limit, so figures and the monthly projection may understate actual spend.
+        </p>
       )}
 
       {costCap && (

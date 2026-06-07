@@ -6,11 +6,33 @@ vi.mock('../../observability/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { updateAgent } from './agents-repo.js';
+import { updateAgent, listAgents } from './agents-repo.js';
 
 beforeEach(() => {
   send.mockReset();
   send.mockResolvedValue({});
+});
+
+describe('agents-repo listAgents', () => {
+  it('pages through ALL Scan pages (does not stop at the first LastEvaluatedKey)', async () => {
+    // First Scan page returns one agent plus a LastEvaluatedKey; the second page
+    // returns another agent and no cursor. Both must come back, and the second
+    // Scan must carry the first page's ExclusiveStartKey.
+    send
+      .mockResolvedValueOnce({
+        Items: [{ PK: 'AGENT#main', SK: 'META', agentId: 'main' }],
+        LastEvaluatedKey: { PK: 'AGENT#main', SK: 'META' },
+      })
+      .mockResolvedValueOnce({
+        Items: [{ PK: 'AGENT#late', SK: 'META', agentId: 'late' }],
+      });
+
+    const agents = await listAgents();
+
+    expect(agents.map((a) => a.agentId)).toEqual(['main', 'late']);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][0].input.ExclusiveStartKey).toEqual({ PK: 'AGENT#main', SK: 'META' });
+  });
 });
 
 describe('agents-repo updateAgent', () => {
