@@ -6,6 +6,7 @@ import { Badge } from '../components/Badge';
 import { Select } from '../components/Select';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { Modal, ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 
@@ -138,12 +139,21 @@ export default function Members() {
       });
   }
 
+  // Runs both the members and profiles fetches together. Clears any prior error
+  // at the start so a successful retry wipes the ErrorState. Also used as the
+  // ErrorState retry handler (with no signal, so it cannot be aborted by an
+  // unmount that already happened).
+  function reloadAll(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError('');
+    Promise.all([loadMembers(signal), loadProfiles(signal)]).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }
+
   useEffect(() => {
     const ac = new AbortController();
-    setLoading(true);
-    Promise.all([loadMembers(ac.signal), loadProfiles(ac.signal)]).finally(() => {
-      if (!ac.signal.aborted) setLoading(false);
-    });
+    reloadAll(ac.signal);
     return () => ac.abort();
   }, []);
 
@@ -320,12 +330,20 @@ export default function Members() {
         )}
       </div>
 
-      {loadError && (
-        <div class="bg-danger/10 text-danger text-body-sm px-4 py-3 rounded-lg border border-danger/20 mb-6">
-          {loadError}
-        </div>
+      {!loading && loadError && (
+        <ErrorState
+          title="Could not load team"
+          message={`${loadError}. This is an error, not an empty team. Check your connection or permissions and try again.`}
+          onRetry={() => reloadAll()}
+          class="mb-6"
+        />
       )}
 
+      {/* The members table + profiles are hidden while the load is errored so the
+          ErrorState above is the only thing shown for a real failure (not an
+          empty table that reads like "no members"). */}
+      {!loadError && (
+        <>
       {/* ── Members table ──────────────────────────────────────────────────── */}
       <section class="mb-10">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">
@@ -468,6 +486,8 @@ export default function Members() {
           capabilities you yourself hold, enforced by the server.
         </p>
       </section>
+        </>
+      )}
 
       {/* ── Invite modal ───────────────────────────────────────────────────── */}
       <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Invite member">

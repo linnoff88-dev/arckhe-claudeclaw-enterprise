@@ -1,9 +1,16 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { EmptyNetwork } from '../components/Icons';
 import { Skeleton } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
+import { DataMeta } from '../components/DataMeta';
+
+// GET /hive caps at this limit and returns only count === notes.length (the
+// capped array length, NOT a true total), so the page can only honestly say
+// "first N". Keep in sync with the limit on the /hive request below.
+const HIVE_CAP = 50;
 
 interface HiveNote {
   PK?: string;
@@ -20,12 +27,29 @@ interface HiveNote {
 export function HiveMind() {
   const [notes, setNotes] = useState<HiveNote[]>([]);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the /hive fetch so a 403/500/network failure shows
+  // ErrorState instead of the "No hive entries yet" empty state. Cleared on load.
+  const [loadError, setLoadError] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+
+  function load(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError(false);
+    api.get<{ notes: HiveNote[] }>(`/hive?limit=${HIVE_CAP}`, signal)
+      .then((d) => { setNotes(d.notes); setUpdatedAt(Date.now()); })
+      .catch((err) => {
+        if ((err as Error)?.name === 'AbortError') return;
+        setLoadError(true);
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
+  }
 
   useEffect(() => {
-    api.get<{ notes: HiveNote[] }>('/hive?limit=50')
-      .then((d) => setNotes(d.notes))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    const ac = new AbortController();
+    load(ac.signal);
+    return () => ac.abort();
   }, []);
 
   return (
@@ -33,6 +57,17 @@ export function HiveMind() {
       <div class="mb-6">
         <h1 class="text-display-sm text-primary font-bold">Hive Mind</h1>
         <p class="text-body-sm text-secondary mt-1">Cross-agent knowledge sharing</p>
+        {!loading && !loadError && notes.length > 0 && (
+          <div class="mt-1">
+            <DataMeta
+              updatedAt={updatedAt ?? undefined}
+              // No true total from the backend; capped at HIVE_CAP, so "first N"
+              // only once the cap is hit.
+              note={notes.length >= HIVE_CAP ? `Showing first ${HIVE_CAP}` : undefined}
+              onRefresh={() => load()}
+            />
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -44,6 +79,12 @@ export function HiveMind() {
             </div>
           ))}
         </div>
+      ) : loadError ? (
+        <ErrorState
+          title="Could not load hive entries"
+          message="The hive mind failed to load. This is an error, not an empty hive. Check your connection or permissions and try again."
+          onRetry={() => load()}
+        />
       ) : notes.length === 0 ? (
         <div class="bg-surface border border-border rounded-xl p-8">
           <EmptyState icon={<EmptyNetwork />} title="No hive entries yet" description="When agents discover information relevant to other agents, they share it here. Knowledge entries are tagged with source, confidence, and topic so any agent can search the collective memory." />

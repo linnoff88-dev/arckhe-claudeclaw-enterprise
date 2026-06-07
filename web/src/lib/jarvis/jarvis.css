@@ -254,6 +254,51 @@
   display: flex; gap: 16px; align-items: center; justify-content: center; flex-wrap: wrap;
 }
 
+/* Onboarding header above the orb: a clear title, a one-line subtitle, and the
+   read-only disclaimer. Quiet enough not to fight the orb for attention. */
+.jarvis-hero-head { text-align: center; max-width: 620px; display: flex; flex-direction: column; gap: 6px; }
+.jarvis-hero-title {
+  margin: 0;
+  font: 700 26px/1.1 ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  color: var(--jarvis-text);
+  text-shadow: 0 0 18px rgba(43, 210, 255, 0.3);
+}
+.jarvis-hero-subtitle { margin: 0; font-size: 14px; line-height: 1.5; color: #9fc3d6; }
+.jarvis-hero-readonly {
+  margin: 2px auto 0;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 12px; line-height: 1.4;
+  color: var(--jarvis-text-mono);
+  background: var(--jarvis-glass);
+  border: 1px solid var(--jarvis-glass-border);
+}
+
+/* Example-prompt pills. Their own full-width row above the input so they read as
+   "try one of these". Clicking one submits through the normal text path. */
+.jarvis-hero-pills {
+  flex-basis: 100%;
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+  margin-bottom: 4px;
+}
+.jarvis-hero-pill {
+  padding: 6px 14px;
+  border-radius: 9999px;
+  font-size: 13px; line-height: 1.2;
+  color: var(--jarvis-text-mono);
+  background: rgba(43, 210, 255, 0.1);
+  border: 1px solid rgba(43, 210, 255, 0.28);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.jarvis-hero-pill:hover:not(:disabled) {
+  background: rgba(43, 210, 255, 0.2);
+  border-color: rgba(43, 210, 255, 0.5);
+}
+.jarvis-hero-pill:disabled { opacity: 0.4; cursor: default; }
+
 @media (prefers-reduced-motion: reduce) {
   .jarvis-orb { animation: none !important; transition: none; }
   .jarvis-orb::before { animation: none; }

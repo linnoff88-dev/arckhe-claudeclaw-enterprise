@@ -1,11 +1,14 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
+import { ErrorState } from '../components/ErrorState';
 import { Select } from '../components/Select';
 import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Modal } from '../components/Modal';
 import { toast } from '../components/Toast';
+import { statusLabel } from '../lib/glossary';
+import { useAgentNames } from '../lib/useAgentNames';
 
 // Mirrors the Mission row the missions repo returns (see
 // src/lib/state/mission-tasks-repo.ts -> toMission). The owner agent is
@@ -52,6 +55,9 @@ export function Missions() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [owner, setOwner] = useState('main');
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the missions board fetch so a 403/500/network
+  // failure shows ErrorState instead of an empty board. Cleared on each load.
+  const [loadError, setLoadError] = useState(false);
 
   // Create-mission modal state.
   const [createOpen, setCreateOpen] = useState(false);
@@ -65,15 +71,18 @@ export function Missions() {
   const [reassignTo, setReassignTo] = useState('');
   const [reassigning, setReassigning] = useState(false);
 
+  const { nameFor } = useAgentNames();
+
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
   }, []);
 
   function load() {
     setLoading(true);
+    setLoadError(false);
     api.get<{ missions: Mission[] }>(`/missions?owner=${owner}`)
       .then((d) => setMissions(d.missions))
-      .catch(() => {})
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }
 
@@ -192,6 +201,12 @@ export function Missions() {
             </div>
           ))}
         </div>
+      ) : loadError ? (
+        <ErrorState
+          title="Could not load missions"
+          message="The mission board failed to load. This is an error, not an empty board. Check your connection or permissions and try again."
+          onRetry={load}
+        />
       ) : (
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {COLUMNS.map((col) => {
@@ -214,7 +229,9 @@ export function Missions() {
                       <p class="text-caption text-muted italic line-clamp-2">{m.assignmentReason}</p>
                     )}
                     <div class="flex items-center gap-2 flex-wrap">
-                      <Badge variant={statusBadgeVariant(m.status)}>{m.status}</Badge>
+                      <span title={m.status}>
+                        <Badge variant={statusBadgeVariant(m.status)}>{statusLabel(m.status)}</Badge>
+                      </span>
                       {m.priority != null && <Badge variant="warning">P{m.priority}</Badge>}
                       {m.dueAt && <Badge variant="info">Due {fmtDate(m.dueAt)}</Badge>}
                     </div>
@@ -292,7 +309,9 @@ export function Missions() {
         {detail && (
           <div class="space-y-4">
             <div class="flex items-center gap-2 flex-wrap">
-              <Badge variant={statusBadgeVariant(detail.status)}>{detail.status}</Badge>
+              <span title={detail.status}>
+                <Badge variant={statusBadgeVariant(detail.status)}>{statusLabel(detail.status)}</Badge>
+              </span>
               {detail.priority != null && <Badge variant="warning">P{detail.priority}</Badge>}
               {detail.dueAt && <Badge variant="info">Due {fmtDate(detail.dueAt)}</Badge>}
             </div>
@@ -307,12 +326,12 @@ export function Missions() {
             <div class="grid grid-cols-2 gap-4">
               <div>
                 <p class="text-caption text-secondary font-medium mb-1">Owner</p>
-                <p class="text-body-sm text-primary">{detail.ownerAgent}</p>
+                <p class="text-body-sm text-primary" title={detail.ownerAgent}>{nameFor(detail.ownerAgent)}</p>
               </div>
               {detail.createdByAgent && (
                 <div>
                   <p class="text-caption text-secondary font-medium mb-1">Created by</p>
-                  <p class="text-body-sm text-primary">{detail.createdByAgent}</p>
+                  <p class="text-body-sm text-primary" title={detail.createdByAgent}>{nameFor(detail.createdByAgent)}</p>
                 </div>
               )}
               {detail.createdAt && (

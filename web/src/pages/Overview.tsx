@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'preact/hooks';
+import { useState, useEffect, useCallback } from 'preact/hooks';
 import { Link } from 'wouter-preact';
 import { api, type AgentsHealthResponse, type AgentHealth } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
@@ -7,8 +7,10 @@ import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Sparkline } from '../components/Sparkline';
 import { TldrBar } from '../components/TldrBar';
+import { DataMeta } from '../components/DataMeta';
 import { formatSessionId, formatRelativeTime } from '../lib/format';
 import { hasCapability } from '../lib/auth';
+import { useAgentNames } from '../lib/useAgentNames';
 
 // Per-agent status -> StatusDot status. Matches the backend healthy|idle|
 // degraded|error enum (no down/unknown — the backend never returns those).
@@ -68,10 +70,15 @@ export function Overview() {
   const [costToday, setCostToday] = useState<number | null>(null);
   const [dailyData, setDailyData] = useState<DailyData[]>([]);
   const [health, setHealth] = useState<AgentsHealthResponse | null>(null);
+  const { nameFor } = useAgentNames();
   const [loading, setLoading] = useState(true);
+  // Freshness stamp for the cached stat cards (15s client cache + server cost
+  // cache), set once the core loads settle. Lets a reader tell how fresh the
+  // numbers are and refresh on demand, since there is no auto-refresh here.
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
-  useEffect(() => {
-    const ac = new AbortController();
+  const load = useCallback((signal: AbortSignal) => {
+    setLoading(true);
 
     // Wave 5 RBAC: each summary card fetches INDEPENDENTLY and fails SOFT. A
     // profile that lacks one card's capability (a 403 on that endpoint) sees the
@@ -87,7 +94,7 @@ export function Overview() {
     // so a real backend problem is still visible in the console. An aborted
     // request (unmount) is ignored — it is not a real error.
     const failSoft = (card: string, err: unknown) => {
-      if (ac.signal.aborted) return;
+      if (signal.aborted) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'forbidden' || msg === 'unauthorized') return; // 403 → hide card
       console.error(`Overview card "${card}" failed to load:`, err);
@@ -95,40 +102,47 @@ export function Overview() {
 
     const loads = [
       api
-        .get<{ agents: AgentSummary[] }>('/agents', ac.signal)
+        .get<{ agents: AgentSummary[] }>('/agents', signal)
         .then((a) => setAgents(a.agents))
         .catch((e) => failSoft('agents', e)),
       api
-        .get<{ sessions: Session[] }>('/sessions', ac.signal)
+        .get<{ sessions: Session[] }>('/sessions', signal)
         .then((s) => setSessions(s.sessions))
         .catch((e) => failSoft('sessions', e)),
       api
-        .get<{ switches: KillSwitch[] }>('/kill-switches', ac.signal)
+        .get<{ switches: KillSwitch[] }>('/kill-switches', signal)
         .then((k) => setKillSwitches(k.switches))
         .catch((e) => failSoft('kill-switches', e)),
       api
-        .get<{ costUsd: number }>('/cost-today', ac.signal)
+        .get<{ costUsd: number }>('/cost-today', signal)
         .then((c) => setCostToday(c.costUsd))
         .catch((e) => failSoft('cost-today', e)),
       api
-        .get<{ days: DailyData[] }>('/usage/daily?agentId=all&days=7', ac.signal)
+        .get<{ days: DailyData[] }>('/usage/daily?agentId=all&days=7', signal)
         .then((d) => setDailyData(d.days ?? []))
         .catch((e) => failSoft('usage-daily', e)),
     ];
 
     Promise.allSettled(loads).finally(() => {
-      if (!ac.signal.aborted) setLoading(false);
+      if (!signal.aborted) {
+        setUpdatedAt(Date.now());
+        setLoading(false);
+      }
     });
 
     // Health rollup loads independently so it never blocks the core stats and
     // fails soft if the profile lacks access or the backend degrades.
     api
-      .agentsHealth(ac.signal)
+      .agentsHealth(signal)
       .then((h) => setHealth(h))
       .catch((e) => failSoft('agent-health', e));
-
-    return () => ac.abort();
   }, []);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    load(ac.signal);
+    return () => ac.abort();
+  }, [load]);
 
   const activeAgents = agents.filter((a) => a.status === 'active').length;
   const trippedSwitches = killSwitches.filter((k) => k.active).length;
@@ -201,6 +215,14 @@ export function Overview() {
       <div class="mb-8">
         <h1 class="text-display-sm text-primary font-bold">Overview</h1>
         <p class="text-body-sm text-secondary mt-1">System health at a glance</p>
+        {!loading && (
+          <div class="mt-1">
+            <DataMeta
+              updatedAt={updatedAt ?? undefined}
+              onRefresh={() => { const ac = new AbortController(); load(ac.signal); }}
+            />
+          </div>
+        )}
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
@@ -324,7 +346,7 @@ export function Overview() {
                         <p class="text-body-sm font-medium text-primary truncate" title={s.chatId}>
                           {s.firstMessage ? s.firstMessage.slice(0, 60) + (s.firstMessage.length > 60 ? '...' : '') : formatSessionId(s.chatId, s.surface)}
                         </p>
-                        <p class="text-overline text-muted">{s.agentId}</p>
+                        <p class="text-overline text-muted" title={s.agentId}>{nameFor(s.agentId)}</p>
                       </div>
                       <span class="text-caption text-muted shrink-0">
                         {s.updatedAt ? formatRelativeTime(s.updatedAt) : '--'}
@@ -354,7 +376,7 @@ export function Overview() {
                 <div key={a?.agentId} class="px-5 py-3 flex items-center gap-3">
                   <StatusDot status={HEALTH_DOT[a?.status] ?? 'idle'} />
                   <div class="flex-1 min-w-0">
-                    <p class="text-body-sm font-medium text-primary truncate font-mono">{a?.agentId ?? 'unknown'}</p>
+                    <p class="text-body-sm font-medium text-primary truncate" title={a?.agentId ?? undefined}>{a?.agentId ? nameFor(a.agentId) : 'unknown'}</p>
                     <p class="text-overline text-muted">
                       {(a?.messagesLast24h ?? 0).toLocaleString()} msg · {(a?.errorsLast24h ?? 0).toLocaleString()} err · {Math.round(a?.avgLatencyMs ?? 0)}ms avg
                     </p>

@@ -8,6 +8,7 @@ import { EmptyBook } from '../components/Icons';
 import { ConfirmDialog } from '../components/Modal';
 import { toast } from '../components/Toast';
 import { KnowledgeModelTest } from '../components/KnowledgeModelTest';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 // Mirrors the GET /vectors `docs[]` shape (Doc in src/lib/vectors/store.ts).
 interface Doc { docId: string; title?: string; source?: string; chunkCount?: number; createdAt?: string }
@@ -331,15 +332,24 @@ export function Vectors() {
     <div>
       <div class="flex items-start justify-between gap-4 mb-6 flex-wrap">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Knowledge Base</h1>
-          <p class="text-body-sm text-secondary mt-1">
-            {loading ? 'Documents for RAG retrieval'
-              : `${docs.length} document${docs.length === 1 ? '' : 's'} · ${totalChunks} chunk${totalChunks === 1 ? '' : 's'} in ${scopeLabel}`}
+          <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
+            Knowledge Base
+            <InfoTooltip term="rag" />
+          </h1>
+          <p class="text-body-sm text-secondary mt-1 inline-flex items-center gap-1">
+            <span>
+              {loading ? 'Documents for RAG retrieval'
+                : `${docs.length} document${docs.length === 1 ? '' : 's'} · ${totalChunks} chunk${totalChunks === 1 ? '' : 's'} in ${scopeLabel}`}
+            </span>
+            {!loading && <InfoTooltip term="chunks" />}
           </p>
         </div>
         <div class="flex items-end gap-3">
           <div class="flex flex-col">
-            <label class="text-overline text-muted uppercase tracking-wider font-semibold mb-1">Knowledge scope</label>
+            <label class="text-overline text-muted uppercase tracking-wider font-semibold mb-1 inline-flex items-center gap-1">
+              Knowledge scope
+              <InfoTooltip term="scope" />
+            </label>
             <Select value={scope} onChange={setScope} options={scopeOptions} />
           </div>
         </div>
@@ -379,8 +389,11 @@ export function Vectors() {
 
       {/* Retrieval test panel */}
       <div class="bg-surface border border-border rounded-xl p-5 mb-6">
-        <h2 class="text-heading-sm font-semibold text-primary mb-1">Test retrieval</h2>
-        <p class="text-caption text-muted mb-3">Ask a question to see exactly what your agents would pull from <span class="font-medium">{scopeLabel}</span>.</p>
+        <h2 class="text-heading-sm font-semibold text-primary mb-1 inline-flex items-center gap-1.5">
+          Test retrieval
+          <InfoTooltip term="cosine" />
+        </h2>
+        <p class="text-caption text-muted mb-3">Ask a question to see exactly what your agents would pull from <span class="font-medium">{scopeLabel}</span>. Each match shows a similarity score.</p>
         <form class="flex gap-2" onSubmit={(e) => { e.preventDefault(); runTest(); }}>
           <input
             value={query}

@@ -7,10 +7,13 @@ import { Pagination } from '../components/Pagination';
 import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { EmptyAudit } from '../components/Icons';
 import { RawJsonBlock, type RawJsonField } from '../components/RawJsonBlock';
 import { InfoTooltip } from '../components/InfoTooltip';
+import { DataMeta } from '../components/DataMeta';
 import { hasDefinition } from '../lib/glossary';
+import { useAgentNames } from '../lib/useAgentNames';
 
 interface AuditRow {
   PK?: string;
@@ -107,7 +110,15 @@ const ACTION_FILTER_OPTIONS = [
 
 export function AuditLog() {
   const [rows, setRows] = useState<AuditRow[]>([]);
+  // The backend's TRUE pre-cap count (GET /audit returns { count, rows }, where
+  // rows is sliced to the most recent 200). count lets us be honest when the
+  // window holds more events than the 200 we render.
+  const [total, setTotal] = useState<number | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the /audit fetch so a 403/500/network failure shows
+  // ErrorState instead of the "No audit events" empty state. Cleared on each load.
+  const [loadError, setLoadError] = useState(false);
   const [days, setDays] = useState(7);
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(false);
@@ -115,12 +126,18 @@ export function AuditLog() {
   const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState('');
+  const { nameFor } = useAgentNames();
 
   function load() {
     setLoading(true);
-    api.get<{ rows: AuditRow[] }>(`/audit?days=${days}`)
-      .then((d) => setRows(d.rows))
-      .catch(() => {})
+    setLoadError(false);
+    api.get<{ rows: AuditRow[]; count?: number }>(`/audit?days=${days}`)
+      .then((d) => {
+        setRows(d.rows);
+        setTotal(d.count ?? null);
+        setUpdatedAt(Date.now());
+      })
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }
 
@@ -174,6 +191,18 @@ export function AuditLog() {
         <div>
           <h1 class="text-display-sm text-primary font-bold">Audit Log</h1>
           <p class="text-body-sm text-secondary mt-1">{filtered.length} events in last {days} day{days > 1 ? 's' : ''}</p>
+          {!loading && !loadError && (
+            <div class="mt-1">
+              <DataMeta
+                updatedAt={updatedAt ?? undefined}
+                // The backend slices to the most recent 200; when the window
+                // holds more, say so honestly against the true count.
+                note={total != null && total > rows.length
+                  ? `Showing the most recent ${rows.length.toLocaleString()} of ${total.toLocaleString()}`
+                  : undefined}
+              />
+            </div>
+          )}
         </div>
         <div class="flex items-center gap-3">
           <label class="flex items-center gap-2 text-body-sm text-secondary cursor-pointer">
@@ -232,6 +261,8 @@ export function AuditLog() {
             <tbody class="divide-y divide-border">
               {loading
                 ? Array.from({ length: 8 }).map((_, i) => <SkeletonTableRow key={i} cols={6} />)
+                : loadError
+                ? null
                 : filtered.slice(page * pageSize, (page + 1) * pageSize).map((r, i) => {
                     const idx = page * pageSize + i;
                     const ts = String(r.SK ?? '').replace(/^TS#/, '');
@@ -257,7 +288,7 @@ export function AuditLog() {
                               )}
                             </span>
                           </td>
-                          <td class="px-4 py-2.5 text-body-sm text-secondary font-mono">{r.agentId ?? '--'}</td>
+                          <td class="px-4 py-2.5 text-body-sm text-secondary" title={r.agentId ?? undefined}>{r.agentId ? nameFor(r.agentId) : '--'}</td>
                           <td class="px-4 py-2.5 text-body-sm text-secondary">{r.surface ?? '--'}</td>
                           <td class="px-4 py-2.5 text-body-sm text-muted truncate max-w-[200px]">
                             {r.costUsd ? `$${Number(r.costUsd).toFixed(4)}` : r.detail ? Object.keys(r.detail).join(', ') : ''}
@@ -276,10 +307,17 @@ export function AuditLog() {
             </tbody>
           </table>
         </div>
-        {!loading && filtered.length === 0 && (
+        {!loading && loadError && (
+          <ErrorState
+            title="Could not load audit log"
+            message="The audit events failed to load. This is an error, not an empty log. Check your connection or permissions and try again."
+            onRetry={load}
+          />
+        )}
+        {!loading && !loadError && filtered.length === 0 && (
           <EmptyState icon={<EmptyAudit />} title="No audit events" description="Events will appear as actions are taken in the system." />
         )}
-        {!loading && filtered.length > 0 && (
+        {!loading && !loadError && filtered.length > 0 && (
           <Pagination page={page} pageSize={pageSize} total={filtered.length} onPageChange={setPage} onPageSizeChange={setPageSize} />
         )}
       </div>

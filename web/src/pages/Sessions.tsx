@@ -3,11 +3,19 @@ import { api } from '../lib/api';
 import { Skeleton, SkeletonTableRow } from '../components/Skeleton';
 import { Select } from '../components/Select';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { EmptySessions } from '../components/Icons';
 import { Badge } from '../components/Badge';
 import { Pagination } from '../components/Pagination';
 import { TldrBar } from '../components/TldrBar';
+import { DataMeta } from '../components/DataMeta';
 import { formatSessionId, formatRelativeTime, formatDuration, formatModelName } from '../lib/format';
+import { useAgentNames } from '../lib/useAgentNames';
+
+// The backend (GET /sessions) caps the cross-agent list at this many rows and
+// returns NO true total, so the page can only honestly say "first N" once the
+// cap is hit. Keep this in sync with handler.ts rows.slice(0, 50).
+const SESSIONS_CAP = 50;
 
 interface Session {
   agentId: string;
@@ -26,6 +34,10 @@ interface Turn { role: string; text: string; ts: number }
 export function Sessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the LIST fetch (separate from turnsError, which
+  // covers the transcript). When set, the page shows ErrorState instead of the
+  // empty state so a 403/500/network failure is not mistaken for "no sessions".
+  const [loadError, setLoadError] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [turnsLoading, setTurnsLoading] = useState(false);
@@ -33,13 +45,26 @@ export function Sessions() {
   const [filterAgent, setFilterAgent] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const { nameFor } = useAgentNames();
+
+  function loadSessions(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError(false);
+    api.get<{ sessions: Session[] }>('/sessions', signal)
+      .then((d) => { setSessions(d.sessions); setUpdatedAt(Date.now()); })
+      .catch((err) => {
+        if ((err as Error)?.name === 'AbortError') return;
+        setLoadError(true);
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
+  }
 
   useEffect(() => {
     const ac = new AbortController();
-    api.get<{ sessions: Session[] }>('/sessions', ac.signal)
-      .then((d) => setSessions(d.sessions))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    loadSessions(ac.signal);
     return () => ac.abort();
   }, []);
 
@@ -94,11 +119,22 @@ export function Sessions() {
         <div>
           <h1 class="text-display-sm text-primary font-bold">Sessions</h1>
           <p class="text-body-sm text-secondary mt-1">{sessions.length} conversations</p>
+          {!loading && !loadError && (
+            <div class="mt-1">
+              <DataMeta
+                updatedAt={updatedAt ?? undefined}
+                // No true total from the backend; the list is capped server-side,
+                // so be honest with "first N" only once the cap is hit.
+                note={sessions.length >= SESSIONS_CAP ? `Showing first ${SESSIONS_CAP}` : undefined}
+                onRefresh={() => loadSessions()}
+              />
+            </div>
+          )}
         </div>
         <Select
           value={filterAgent}
           onChange={setFilterAgent}
-          options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: a }))]}
+          options={[{ value: '', label: 'All agents' }, ...uniqueAgents.map((a) => ({ value: a, label: nameFor(a) }))]}
         />
       </div>
 
@@ -118,6 +154,8 @@ export function Sessions() {
           <tbody class="divide-y divide-border">
             {loading
               ? Array.from({ length: 5 }).map((_, i) => <SkeletonTableRow key={i} cols={7} />)
+              : loadError
+              ? null
               : paginated.map((s) => {
                   const key = `${s.agentId}:${s.chatId}`;
                   const expanded = expandedId === key;
@@ -132,7 +170,7 @@ export function Sessions() {
                           {s.firstMessage ? s.firstMessage.slice(0, 80) + (s.firstMessage.length > 80 ? '...' : '') : formatSessionId(s.chatId, s.surface)}
                         </td>
                         <td class="px-4 py-3">{surfaceBadge(s.surface)}</td>
-                        <td class="px-4 py-3 text-body-sm font-medium text-primary">{s.agentId}</td>
+                        <td class="px-4 py-3 text-body-sm font-medium text-primary" title={s.agentId}>{nameFor(s.agentId)}</td>
                         <td class="px-4 py-3 text-body-sm text-secondary">{s.messageCount ?? '--'}</td>
                         <td class="px-4 py-3 text-body-sm text-secondary">
                           {s.createdAt && s.updatedAt ? formatDuration(s.createdAt, s.updatedAt) : '--'}
@@ -176,10 +214,17 @@ export function Sessions() {
                 })}
           </tbody>
         </table>
-        {!loading && filtered.length === 0 && (
+        {!loading && loadError && (
+          <ErrorState
+            title="Could not load sessions"
+            message="The sessions list failed to load. This is an error, not an empty result. Check your connection or permissions and try again."
+            onRetry={() => loadSessions()}
+          />
+        )}
+        {!loading && !loadError && filtered.length === 0 && (
           <EmptyState icon={<EmptySessions />} title="No sessions" description="Conversations will appear here when agents are used." />
         )}
-        {!loading && filtered.length > 0 && (
+        {!loading && !loadError && filtered.length > 0 && (
           <Pagination
             page={page}
             pageSize={pageSize}

@@ -38,6 +38,16 @@ const STATUS: Record<JarvisSessionState, string> = {
   disabled: 'Disabled',
 };
 
+// Starter prompts so a first-time user knows what Jarvis can answer. Clicking one
+// runs it through the SAME text path as the input box (runJarvisTextTurn), so a
+// pill is just a pre-filled question, not a separate code path.
+const EXAMPLE_PROMPTS = [
+  "What's my spend today?",
+  'Which agents are unhealthy?',
+  'Summarize the latest audit events',
+  'Are any kill switches tripped?',
+];
+
 export function Jarvis() {
   const [, setLocation] = useLocation();
   const clientRef = useRef<VoiceClient | null>(null);
@@ -80,12 +90,18 @@ export function Jarvis() {
     else c.disconnect();
   }
 
-  async function submitText(e: Event) {
-    e.preventDefault();
-    const t = input.trim();
-    if (!t || state === 'thinking') return;
+  // Single send path for both the input form and the example pills, so a pill
+  // submits exactly like typing the question and pressing Send.
+  async function sendPrompt(text: string) {
+    const t = text.trim();
+    if (!t || !enabled || state === 'thinking') return;
     setInput('');
     await runJarvisTextTurn(t);
+  }
+
+  async function submitText(e: Event) {
+    e.preventDefault();
+    await sendPrompt(input);
   }
 
   const who = state === 'listening' ? 'YOU' : state === 'speaking' ? 'JARVIS' : '';
@@ -100,6 +116,16 @@ export function Jarvis() {
   return (
     <div data-testid="jarvis-console" class="jarvis-stage">
       <div class="jarvis-hero">
+        <header class="jarvis-hero-head">
+          <h1 class="jarvis-hero-title" data-testid="jarvis-title">Jarvis</h1>
+          <p class="jarvis-hero-subtitle">
+            Your voice and text co-pilot for the dashboard. Ask about spend, agent health, audit events, and kill switches.
+          </p>
+          <p class="jarvis-hero-readonly" data-testid="jarvis-readonly">
+            Jarvis can look things up and report, but cannot make changes. It is a read-only co-pilot.
+          </p>
+        </header>
+
         <button
           class="jarvis-hero-orb"
           data-testid="mic-button"
@@ -146,6 +172,19 @@ export function Jarvis() {
       </div>
 
       <div class="jarvis-hero-foot">
+        <div class="jarvis-hero-pills" data-testid="jarvis-pills">
+          {EXAMPLE_PROMPTS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              class="jarvis-hero-pill"
+              disabled={!enabled || state === 'thinking'}
+              onClick={() => void sendPrompt(p)}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
         <form onSubmit={submitText} class="flex gap-2 w-full max-w-md">
           <input
             data-testid="jarvis-input"

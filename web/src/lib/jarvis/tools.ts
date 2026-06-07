@@ -111,6 +111,36 @@ function uid(): string {
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+// ── Friendly errors ─────────────────────────────────────────────────
+// The server speaks in raw codes (the SSE `error` event data and the voice
+// `error` message both carry one of these), but a code is meaningless to a
+// user. Map each known code to plain English plus a next step, centralized here
+// so the text path, the voice path, and the console all render the same wording.
+// Unknown codes fall back to a generic line. The raw code is kept available for
+// support via console.debug at the call site and a title attribute on the row.
+const JARVIS_ERROR_COPY: Record<string, string> = {
+  rate_limited: 'Too many requests right now. Wait a few seconds and try again.',
+  usage_unconfirmed: 'Could not confirm usage limits. Try again in a moment.',
+  model_error: 'The assistant model had a problem. Try again.',
+  no_model_configured: 'No assistant model is configured yet. Ask an administrator to set one.',
+  cost_cap: 'The daily spend cap has been reached. Try again later or raise the cap.',
+  bedrock_disabled: 'The assistant is paused by a kill switch. An administrator controls this.',
+  internal_error: 'Something went wrong on our side. Try again in a moment.',
+  connection_lost: 'Connection lost. Reconnecting…',
+  connection_failed: 'Could not reach the assistant. Check your connection and try again.',
+};
+
+/**
+ * Plain-English text for a raw Jarvis error code, with a next step. Unknown
+ * codes get a generic fallback so the user never sees a bare token. The raw
+ * code stays available to callers (they log it via console.debug and set it as
+ * a title attribute) so support can still see exactly what fired.
+ */
+export function friendlyJarvisError(code: string): string {
+  const key = (code || '').trim();
+  return JARVIS_ERROR_COPY[key] ?? 'Something went wrong. Try again.';
+}
+
 // ── Manifest ────────────────────────────────────────────────────────
 import { getToken } from '../api';
 
@@ -127,6 +157,11 @@ export async function loadJarvisManifest(): Promise<JarvisManifest | null> {
     const m = (await res.json()) as JarvisManifest;
     jarvisManifest.value = m;
     jarvisEnabled.value = m.jarvisEnabled;
+    // Seed voice-enabled from the manifest on mount so the "Voice is off" hint
+    // shows proactively when voice is disabled, instead of only appearing after
+    // a failed orb click. The voice client still flips this to false on a live
+    // 503/4012 if voice is pulled mid-session.
+    jarvisVoiceEnabled.value = m.voiceEnabled;
     return m;
   } catch {
     jarvisEnabled.value = false;

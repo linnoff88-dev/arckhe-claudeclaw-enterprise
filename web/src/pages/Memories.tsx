@@ -1,11 +1,19 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api } from '../lib/api';
 import { EmptyState } from '../components/EmptyState';
+import { ErrorState } from '../components/ErrorState';
 import { EmptyBrain } from '../components/Icons';
 import { Select } from '../components/Select';
 import { Skeleton } from '../components/Skeleton';
 import { Badge } from '../components/Badge';
+import { DataMeta } from '../components/DataMeta';
 import { formatSessionId, formatRelativeTime } from '../lib/format';
+import { useAgentNames } from '../lib/useAgentNames';
+
+// GET /memories caps a conversation's memories at this many rows and returns NO
+// true total, so the page can only honestly say "first N". Keep in sync with
+// handler.ts listMemoriesForChat(agentId, chatId, 50).
+const MEMORIES_CAP = 50;
 
 interface Memory {
   agentId: string;
@@ -32,7 +40,12 @@ export function Memories() {
   const [agentId, setAgentId] = useState('main');
   const [chatId, setChatId] = useState('');
   const [loading, setLoading] = useState(false);
+  // Distinct error state for the per-session memories fetch so a 403/500/network
+  // failure shows ErrorState instead of collapsing into "No memories found".
+  const [loadError, setLoadError] = useState(false);
   const [showManual, setShowManual] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const { nameFor } = useAgentNames();
 
   useEffect(() => {
     Promise.all([
@@ -49,9 +62,13 @@ export function Memories() {
     if (!target) return;
     setChatId(target);
     setLoading(true);
+    setLoadError(false);
     api.get<{ memories: Memory[] }>(`/memories?agentId=${agentId}&chatId=${encodeURIComponent(target)}`)
-      .then((d) => setMemories(d.memories))
-      .catch(() => setMemories([]))
+      .then((d) => { setMemories(d.memories); setUpdatedAt(Date.now()); })
+      .catch(() => {
+        setMemories([]);
+        setLoadError(true);
+      })
       .finally(() => setLoading(false));
   }
 
@@ -118,7 +135,7 @@ export function Memories() {
                 <p class="text-body-sm font-medium text-primary truncate">
                   {s.firstMessage ? s.firstMessage.slice(0, 60) : formatSessionId(s.chatId, s.surface)}
                 </p>
-                <p class="text-overline text-muted font-mono mt-0.5">{s.agentId}</p>
+                <p class="text-overline text-muted mt-0.5" title={s.agentId}>{nameFor(s.agentId)}</p>
               </button>
             ))}
           </div>
@@ -130,10 +147,21 @@ export function Memories() {
 
       {chatId && (
         <div class="mb-4 flex items-center gap-3">
-          <button onClick={() => { setChatId(''); setMemories([]); }} class="text-caption text-accent hover:underline">
+          <button onClick={() => { setChatId(''); setMemories([]); setLoadError(false); }} class="text-caption text-accent hover:underline">
             Back to sessions
           </button>
           <span class="text-caption text-muted font-mono">{chatId}</span>
+          {!loading && !loadError && memories.length > 0 && (
+            <div class="ml-auto">
+              <DataMeta
+                updatedAt={updatedAt ?? undefined}
+                // No true total from the backend; capped at 50, so "first 50"
+                // only once the cap is hit.
+                note={memories.length >= MEMORIES_CAP ? `Showing first ${MEMORIES_CAP}` : undefined}
+                onRefresh={() => load(chatId)}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -146,12 +174,20 @@ export function Memories() {
             </div>
           ))}
         </div>
+      ) : chatId && loadError ? (
+        <ErrorState
+          title="Could not load memories"
+          message="The memories for this conversation failed to load. This is an error, not an empty result. Check your connection or permissions and try again."
+          onRetry={() => load(chatId)}
+        />
       ) : chatId && memories.length > 0 ? (
         <div class="space-y-3">
           {memories.map((m, i) => (
             <div key={i} class="bg-surface border border-border rounded-xl p-5">
               <div class="flex items-center gap-2 mb-2">
-                <Badge variant="info">{m.agentId}</Badge>
+                <span title={m.agentId}>
+                  <Badge variant="info">{nameFor(m.agentId)}</Badge>
+                </span>
                 {m.importance != null && <Badge variant="warning">importance: {m.importance}</Badge>}
                 {m.createdAt && <span class="text-caption text-muted">{new Date(m.createdAt).toLocaleString()}</span>}
               </div>

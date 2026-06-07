@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api, type CostCap } from '../lib/api';
 import { Skeleton } from '../components/Skeleton';
+import { ErrorState } from '../components/ErrorState';
 import { Select } from '../components/Select';
 import { Pagination } from '../components/Pagination';
 import { BarChart } from '../components/BarChart';
@@ -39,6 +40,10 @@ export function Usage() {
   const [agentId, setAgentId] = useState('main');
   const [days, setDays] = useState(7);
   const [loading, setLoading] = useState(true);
+  // Distinct error state for the metrics fetch so a 403/500/network failure
+  // shows ErrorState instead of four "--" cards that look like genuinely-zero
+  // usage. Cleared at the start of every load.
+  const [loadError, setLoadError] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
   const [costCap, setCostCap] = useState<CostCap | null>(null);
@@ -52,17 +57,27 @@ export function Usage() {
     api.get<{ costUsd: number }>('/cost-today').then((d) => setCostToday(d.costUsd)).catch(() => {});
   }, []);
 
-  useEffect(() => {
+  function loadUsage(signal?: AbortSignal) {
     setLoading(true);
-    const ac = new AbortController();
+    setLoadError(false);
     setPage(0);
     Promise.all([
-      api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, ac.signal),
-      api.get<{ days: DailyData[] }>(`/usage/daily?agentId=${agentId}&days=${days}`, ac.signal),
+      api.get<UsageData>(`/usage?agentId=${agentId}&days=${days}`, signal),
+      api.get<{ days: DailyData[] }>(`/usage/daily?agentId=${agentId}&days=${days}`, signal),
     ]).then(([u, d]) => {
       setData(u);
       setDailyData(d.days ?? []);
-    }).catch(() => {}).finally(() => setLoading(false));
+    }).catch((err) => {
+      if ((err as Error)?.name === 'AbortError') return;
+      setLoadError(true);
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }
+
+  useEffect(() => {
+    const ac = new AbortController();
+    loadUsage(ac.signal);
     return () => ac.abort();
   }, [agentId, days]);
 
@@ -123,21 +138,30 @@ export function Usage() {
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        {loading
-          ? Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} class="bg-surface border border-border rounded-xl p-5">
-                <Skeleton height="12px" width="60%" class="mb-3" />
-                <Skeleton height="28px" width="40%" />
-              </div>
-            ))
-          : stats.map((s) => (
-              <div key={s.label} class="bg-surface border border-border rounded-xl p-5">
-                <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
-                <p class="text-heading-lg font-bold text-primary">{s.value}</p>
-              </div>
-            ))}
-      </div>
+      {!loading && loadError ? (
+        <ErrorState
+          title="Could not load usage"
+          message="The usage metrics failed to load. This is an error, not zero usage. Check your connection or permissions and try again."
+          onRetry={() => loadUsage()}
+          class="mb-8"
+        />
+      ) : (
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          {loading
+            ? Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} class="bg-surface border border-border rounded-xl p-5">
+                  <Skeleton height="12px" width="60%" class="mb-3" />
+                  <Skeleton height="28px" width="40%" />
+                </div>
+              ))
+            : stats.map((s) => (
+                <div key={s.label} class="bg-surface border border-border rounded-xl p-5">
+                  <p class="text-caption text-muted uppercase tracking-wider mb-1">{s.label}</p>
+                  <p class="text-heading-lg font-bold text-primary">{s.value}</p>
+                </div>
+              ))}
+        </div>
+      )}
 
       {costCap && (
         <div class="bg-surface border border-border rounded-xl p-5 mb-8">
