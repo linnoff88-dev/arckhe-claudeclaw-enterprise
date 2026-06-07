@@ -4,6 +4,17 @@ import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
 import { Badge } from '../components/Badge';
+import { toast } from '../components/Toast';
+
+// Pull a human-readable error out of a non-2xx fetch Response. Prefers the
+// JSON { error } body the war room routes return, falls back to the status line.
+async function responseError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.clone().json();
+    if (data && typeof data.error === 'string' && data.error) return data.error;
+  } catch { /* not JSON */ }
+  return res.statusText ? `${fallback} (${res.status} ${res.statusText})` : `${fallback} (${res.status})`;
+}
 
 interface Room {
   id: string;
@@ -80,8 +91,12 @@ export function WarRoom() {
         const data = await res.json();
         const meetings: Meeting[] = data.meetings ?? [];
         setRooms(meetings.map(meetingToRoom));
+      } else if (res.status !== 404) {
+        // 404 = endpoint genuinely absent (stay quiet); anything else is a real
+        // failure the operator should see rather than an empty room list.
+        toast('Could not load war rooms', 'error');
       }
-    } catch { /* war room might not have meetings endpoint yet */ }
+    } catch { toast('Could not load war rooms', 'error'); }
   }
 
   // Insert or replace a message by id, so a streamed reply finalised by
@@ -103,9 +118,11 @@ export function WarRoom() {
     const token = getToken();
 
     // Load the existing transcript first, so re-opening a room shows its
-    // history instead of a blank pane, then stream only events after the last
-    // seq to avoid replaying what we already have.
-    let sinceSeq = 0;
+    // history instead of a blank pane. NOTE: /history is keyed by the persisted
+    // TURN seq, which is a DIFFERENT counter from the channel's in-memory EVENT
+    // seq that the SSE stream filters on. We must NOT feed a turn seq into the
+    // stream's resume cursor (that was the resume bug: a turn seq pushed into an
+    // event-seq filter dropped, duplicated, or injected phantom partial text).
     try {
       const res = await fetch(`/api/warroom/${roomId}/history`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -122,13 +139,20 @@ export function WarRoom() {
             ts: Date.parse(t.ts ?? '') || Date.now(),
           })),
         );
-        sinceSeq = turns.reduce((mx, t) => Math.max(mx, t.seq), 0);
+      } else if (res.status !== 404) {
+        toast('Could not load the room transcript', 'error');
       }
-    } catch { /* fall back to empty history + live stream */ }
+    } catch { toast('Could not load the room transcript', 'error'); }
 
     // Stream lives at /api/warroom/:id/stream and accepts the token as a query
-    // param (EventSource cannot set an Authorization header).
-    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}&sinceSeq=${sinceSeq}`);
+    // param (EventSource cannot set an Authorization header). We open with NO
+    // event cursor: the server starts a fresh open from the current event tip,
+    // so we only receive NEW live events (history above already covers the
+    // past). On a transient drop, EventSource transparently reconnects and the
+    // browser sends the Last-Event-ID header (the last EVENT seq it saw); the
+    // server resumes from exactly that event seq, so no event is dropped,
+    // duplicated, or partially replayed.
+    const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
     es.onmessage = (e) => {
       try {
         const event = JSON.parse(e.data);
@@ -220,22 +244,37 @@ export function WarRoom() {
         const meeting: Meeting = await res.json();
         await loadRooms();
         if (meeting.meetingId) openRoom(meeting.meetingId);
+      } else {
+        const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
+        toast(`Could not create room. ${msg}`, 'error');
       }
-    } catch { /* ignore */ }
+    } catch { toast('Could not create room. Network error', 'error'); }
     setCreating(false);
   }
 
   async function sendMessage() {
     if (!input.trim() || !selectedRoom) return;
     const token = getToken();
+    const text = input.trim();
     // Turns are posted to /api/warroom/:id/turn with { speaker, content }. The
     // server echoes the turn back over the SSE stream, so we don't append here.
-    await fetch(`/api/warroom/${selectedRoom}/turn`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ speaker: 'dashboard', content: input.trim() }),
-    }).catch(() => {});
-    setInput('');
+    // Surface failures (e.g. posting to an ended room 409s) instead of silently
+    // dropping the message, and keep the input so the user can retry.
+    try {
+      const res = await fetch(`/api/warroom/${selectedRoom}/turn`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speaker: 'dashboard', content: text }),
+      });
+      if (!res.ok) {
+        const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
+        toast(`Message not sent. ${msg}`, 'error');
+        return;
+      }
+      setInput('');
+    } catch {
+      toast('Message not sent. Network error', 'error');
+    }
   }
 
   return (

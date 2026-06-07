@@ -60,7 +60,14 @@ export interface IngestRequest {
 export interface IngestResult {
   docId: string;
   scope: string;
+  /** Chunks actually embedded AND stored — the true searchable count. */
   chunks: number;
+  /**
+   * Chunks whose embedding call failed and were therefore NOT indexed. > 0
+   * means the ingest is partial: those passages are not retrievable. Re-run
+   * the ingest once Bedrock recovers to capture them.
+   */
+  failed: number;
   uploadedAt: string;
 }
 
@@ -142,6 +149,7 @@ export async function ingestDocument(
       docId,
       scope,
       chunks: 0,
+      failed: 0,
       uploadedAt: new Date().toISOString(),
     };
   }
@@ -149,9 +157,15 @@ export async function ingestDocument(
     chunks.map((c) => c.text),
     (done, total) => onProgress?.({ stage: 'embed', done, total }),
   );
-  onProgress?.({ stage: 'index', chunks: chunks.length });
+  // Drop any chunk whose embedding failed (null). A zero/garbage vector is
+  // never written: it would be permanently unretrievable (cosine similarity
+  // against it is 0) yet counted as indexed. We index only the chunks that
+  // truly embedded and report how many were dropped.
   const uploadedAt = new Date().toISOString();
-  const rows: VectorRow[] = chunks.map((c, i) => {
+  const rows: VectorRow[] = [];
+  chunks.forEach((c, i) => {
+    const embedding = embeddings[i];
+    if (!embedding) return; // failed embed — skip, do not index
     const metadata: VectorMetadata = {
       docId,
       scope,
@@ -164,24 +178,34 @@ export async function ingestDocument(
       ...(req.source ? { source: req.source } : {}),
       ...(req.tags && req.tags.length > 0 ? { tags: req.tags } : {}),
     };
-    return {
-      chunkId: `${docId}:${i}`,
+    rows.push({
+      chunkId: `${docId}:${c.index}`,
       text: c.text,
-      embedding: embeddings[i],
+      embedding,
       metadata,
-    };
+    });
   });
+  const failed = chunks.length - rows.length;
+  // Every chunk failed to embed — nothing is searchable, so do not pretend the
+  // ingest succeeded. Surface a hard error the caller can show and retry.
+  if (rows.length === 0) {
+    throw new Error(
+      `embedding failed for all ${chunks.length} chunks; nothing indexed (Bedrock embed unavailable?)`,
+    );
+  }
+  onProgress?.({ stage: 'index', chunks: rows.length });
   await putDocument(scope, docId, rows);
   logger.info(
     {
       docId,
       scope,
       chunks: rows.length,
+      failed,
       title: req.docTitle ?? null,
     },
-    'vector ingest stored',
+    failed > 0 ? 'vector ingest stored (partial: some chunks failed)' : 'vector ingest stored',
   );
-  return { docId, scope, chunks: rows.length, uploadedAt };
+  return { docId, scope, chunks: rows.length, failed, uploadedAt };
 }
 
 export async function removeDocument(

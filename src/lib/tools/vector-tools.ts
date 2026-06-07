@@ -208,8 +208,12 @@ tools.register('ingest_document', {
       ...(typeof args.scope === 'string' && args.scope ? { scope: args.scope } : {}),
       ...(Array.isArray(args.tags) ? { tags: args.tags as string[] } : {}),
     });
+    const note =
+      result.failed > 0
+        ? ` (${result.failed} chunk${result.failed === 1 ? '' : 's'} failed to embed and were NOT indexed — re-run to capture them)`
+        : '';
     return {
-      text: `Ingested ${result.chunks} chunks as doc ${result.docId} in scope '${result.scope}'.`,
+      text: `Ingested ${result.chunks} chunks as doc ${result.docId} in scope '${result.scope}'${note}.`,
     };
   },
 });

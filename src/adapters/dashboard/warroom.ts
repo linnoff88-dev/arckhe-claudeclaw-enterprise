@@ -202,8 +202,35 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     const meeting = await getMeeting(meetingId);
     if (!meeting) return c.json({ error: 'not found' }, 404);
 
-    const sinceSeq = Number(c.req.query('sinceSeq') ?? '0');
     const channel = getChannel(meetingId);
+
+    // Resume cursor — ALWAYS the channel's in-memory EVENT seq (the same counter
+    // channel.since() / channel.latestSeq operate on, and the same value we emit
+    // as each SSE `id:`). It is NOT the persisted TURN seq used by /history.
+    // Precedence:
+    //   1. Last-Event-ID header — the browser auto-sends the last `id:` it saw
+    //      (an event seq) when EventSource transparently reconnects after a drop.
+    //   2. ?cursor= — an explicit event-seq cursor (e.g. for non-browser clients).
+    //   3. ?sinceSeq= — legacy event-seq param (the static warroom.html passes
+    //      sinceSeq=0 to replay the whole buffer); honoured for back-compat.
+    //   4. No cursor at all — a fresh open: start from the current tip so we
+    //      stream only NEW events. The transcript's past is loaded via /history
+    //      (turn seq), so replaying the whole event buffer here would re-stream
+    //      stale partial chunks on top of already-loaded history.
+    const headerId = c.req.header('last-event-id');
+    const cursorQ = c.req.query('cursor');
+    const sinceQ = c.req.query('sinceSeq');
+    let resumeFrom: number;
+    if (headerId !== undefined && headerId !== '' && Number.isFinite(Number(headerId))) {
+      resumeFrom = Number(headerId);
+    } else if (cursorQ !== undefined && Number.isFinite(Number(cursorQ))) {
+      resumeFrom = Number(cursorQ);
+    } else if (sinceQ !== undefined && Number.isFinite(Number(sinceQ))) {
+      resumeFrom = Number(sinceQ);
+    } else {
+      // Fresh open with no cursor: only deliver events after the current tip.
+      resumeFrom = channel.latestSeq;
+    }
 
     const body = new ReadableStream({
       start(controller) {
@@ -212,7 +239,7 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
           try { controller.enqueue(enc.encode(`id: ${id}\ndata: ${data}\n\n`)); } catch {}
         };
 
-        for (const entry of channel.since(sinceSeq)) {
+        for (const entry of channel.since(resumeFrom)) {
           send(JSON.stringify(entry.event), String(entry.seq));
         }
 

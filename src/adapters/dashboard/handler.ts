@@ -114,6 +114,7 @@ import {
   listMissionsForAgent,
   updateMissionStatus,
   reassignMission,
+  MISSION_STATUSES,
   type MissionStatus,
 } from '../../lib/state/mission-tasks-repo.js';
 import { autoAssign } from '../../lib/tools/mission-tools.js';
@@ -1911,6 +1912,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           docId: result.docId,
           scope: result.scope,
           chunks: result.chunks,
+          failed: result.failed,
           ...(body.docTitle ? { docTitle: body.docTitle } : {}),
           ...(body.source ? { source: body.source } : {}),
           ...(body.format ? { format: body.format } : {}),
@@ -2048,7 +2050,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             },
             (ev) => send(ev),
           );
-          send({ stage: 'done', docId: result.docId, chunks: result.chunks });
+          send({ stage: 'done', docId: result.docId, chunks: result.chunks, failed: result.failed });
           void writeAudit({
             action: 'knowledge_ingest',
             surface: 'dashboard',
@@ -2057,10 +2059,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
               docId: result.docId,
               scope: result.scope,
               chunks: result.chunks,
+              failed: result.failed,
               ...(body.docTitle ? { docTitle: body.docTitle } : {}),
               ...(body.source ? { source: body.source } : {}),
               format: fmt,
             },
+            // The doc was stored, so the audit result is 'ok'; the `failed`
+            // count in detail above records when an ingest was only partial
+            // (some chunks dropped on embed failure).
             result: 'ok',
           });
           // Clean up the staging object once it's safely indexed.
@@ -2271,8 +2277,23 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     }
     const agentId = c.req.param('agentId');
     const taskId = c.req.param('taskId');
+    // Resolve the target first so a no-op cancel reports an honest status
+    // instead of 200 {ok:false}. Missing task -> 404; an already-cancelled
+    // task -> 409; only a real active->cancelled transition is 200 {ok:true}.
+    const tasks = await listScheduledTasksForAgent(agentId, 200);
+    const target = tasks.find((t) => t.id === taskId || t.id.startsWith(taskId));
+    if (!target) {
+      return c.json({ error: 'not_found', agentId, taskId }, 404);
+    }
+    if (target.status === 'cancelled') {
+      return c.json({ error: 'already_cancelled', agentId, taskId }, 409);
+    }
     const ok = await cancelScheduledTask(agentId, taskId);
-    return c.json({ ok, agentId, taskId });
+    if (!ok) {
+      // Lost a race with another cancel/fire between the lookup and write.
+      return c.json({ error: 'not_found', agentId, taskId }, 404);
+    }
+    return c.json({ ok: true, agentId, taskId });
   });
 
   router.get('/inbox', async (c) => {
@@ -2410,8 +2431,21 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (!body || !body.status) {
       return c.json({ error: 'missing_status' }, 400);
     }
+    // Reject anything that is not a real MissionStatus before it reaches the
+    // repo. An arbitrary string was previously persisted into the status field
+    // and the GSI1PK partition key, corrupting the board (the row dropped out
+    // of every known status lane). 400 keeps garbage out of the index.
+    if (!MISSION_STATUSES.includes(body.status)) {
+      return c.json(
+        { error: 'invalid_status', status: body.status, valid: MISSION_STATUSES },
+        400,
+      );
+    }
     const ok = await updateMissionStatus(owner, id, body.status);
-    return c.json({ ok, owner, id, status: body.status });
+    if (!ok) {
+      return c.json({ error: 'not_found', owner, id }, 404);
+    }
+    return c.json({ ok: true, owner, id, status: body.status });
   });
 
   // Reassign a mission to a different owner agent. Owner is part of the
