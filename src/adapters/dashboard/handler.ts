@@ -64,7 +64,7 @@ import {
   type UserProfile,
 } from '../../lib/state/users-repo.js';
 import { verifyMagicToken } from '../../lib/auth/magic-link.js';
-import { checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
+import { checkAndConsume, checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
 import { sendInviteEmail, sendLoginEmail } from '../../lib/email/invite-email.js';
 import { ddb } from '../../lib/state/ddb.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
@@ -82,6 +82,7 @@ import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
 import { listPlaygroundModels, playgroundCost } from '../../lib/bedrock/playground-catalog.js';
+import { InFlightGate } from '../../lib/concurrency/bounded.js';
 import {
   appendTurns,
   getSession,
@@ -107,7 +108,7 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd, getUsageByDay } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, PLAYGROUND_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
 import {
   createMission,
   listMissionsForAgent,
@@ -238,6 +239,21 @@ function safeDashboardChatId(input: string | undefined): string {
 }
 const TABLE_TOKEN_USAGE = process.env.TABLE_TOKEN_USAGE ?? 'claudeclaw-token-usage';
 const TABLE_AUDIT_LOG = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
+
+// Process-wide ceiling on concurrent PAID Playground model calls. The SPA fans
+// out one /playground/run per selected model in parallel, so the fan-out is
+// spread across independent HTTP requests, not inside one handler — a chunked
+// Promise.all cannot bound it. This gate caps how many of those paid calls run
+// at the same time on this task; callers that lose the race get 429 (and spend
+// nothing) instead of all firing at once before the cost cap can see them.
+// Per-request rate limiting + the per-call cost-cap pre-check are the other two
+// layers; this one stops a single burst from racing past the cap window.
+const PLAYGROUND_MAX_CONCURRENT = Number(process.env.PLAYGROUND_MAX_CONCURRENT ?? 3);
+const playgroundGate = new InFlightGate(
+  Number.isFinite(PLAYGROUND_MAX_CONCURRENT) && PLAYGROUND_MAX_CONCURRENT > 0
+    ? PLAYGROUND_MAX_CONCURRENT
+    : 3,
+);
 
 const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   main: 'Your daily AI assistant. General chat, memory, scheduling, web search, and tool use across Telegram and Slack.',
@@ -1288,18 +1304,53 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       return c.json({ error: 'unknown_model' }, 400);
     }
 
+    // Per-principal (and per-IP) rate limit. The SPA fans this out one call per
+    // selected model, so a single "run" already costs N paid invocations; a
+    // tight ticking of the run button can multiply that without bound. We
+    // consume one token from the caller's quota AND the source IP's quota under
+    // the shared 'playground' scope BEFORE any Bedrock spend. checkAndConsume is
+    // opt-in (unlimited until an operator seeds POLICY#playground) and fails
+    // open on a DDB blip, so this never bricks the surface; when a policy is
+    // configured, exceeding it returns 429 and invokes ZERO models.
+    const principalKey = dashboardIdentity(c);
+    const ip = sourceIp(c);
+    const limitChecks = [checkAndConsume(`playground#${principalKey}`, 'playground')];
+    if (ip && ip !== 'unknown') {
+      limitChecks.push(checkAndConsume(`playground_ip#${ip}`, 'playground'));
+    }
+    const limitResults = await Promise.all(limitChecks);
+    const limited = limitResults.find((r) => !r.allowed);
+    if (limited) {
+      return c.json(
+        { error: 'rate_limited', remaining: limited.remaining, resetAt: limited.resetAt },
+        429,
+      );
+    }
+
     // Same safety gates the agent loop honors before spending Bedrock money.
     const killed = await isKillSwitchActive('bedrock_global');
     if (killed.active) {
       return c.json({ error: 'kill_switch_active', reason: killed.reason ?? null }, 503);
     }
-    const costCap = await isKillSwitchActive('cost_cap_per_day');
-    if (costCap.active) {
-      const capUsd = await getEffectiveCostCap();
+    // Cost-cap pre-check. Always compare the day's spend to the effective cap
+    // BEFORE invoking a model — not only when the cost_cap_per_day kill switch
+    // is toggled on — so Playground fan-out can never push spend past the cap
+    // unobserved. (Previously this only fired while the switch was active, which
+    // left the cap structurally blind here.) Admit the call only while under cap.
+    const capUsd = await getEffectiveCostCap();
+    if (Number.isFinite(capUsd)) {
       const spendUsd = await getDailyCostUsd();
-      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
+      if (spendUsd >= capUsd) {
         return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
       }
+    }
+
+    // Concurrency cap: admit at most PLAYGROUND_MAX_CONCURRENT paid calls in
+    // flight across all parallel /playground/run requests on this task. A
+    // caller that loses the race is rejected (429) and spends nothing rather
+    // than firing alongside the rest before the cap window can catch up.
+    if (!playgroundGate.tryAcquire()) {
+      return c.json({ error: 'rate_limited', reason: 'too_many_concurrent' }, 429);
     }
 
     try {
@@ -1314,6 +1365,23 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         maxTokens: 1024,
       });
       const costUsd = playgroundCost(model, out.inputTokens, out.outputTokens);
+      // Meter the call so Playground spend feeds getDailyCostUsd() and therefore
+      // the cost-cap pre-check above on the next call — the same recordUsage path
+      // a normal agent turn uses. costUsd is null for models with no verified
+      // price; record 0 in that case so the row still lands (token counts are
+      // always real). Stored under a synthetic 'playground' agentId so the daily
+      // aggregation sees it. Fire-and-forget, mirroring the agent loop.
+      void recordUsage({
+        agentId: PLAYGROUND_USAGE_AGENT,
+        chatId: `dashboard:playground:${dashboardIdentity(c)}`,
+        surface: 'dashboard',
+        modelId,
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        costUsd: costUsd ?? 0,
+        latencyMs: out.latencyMs,
+        userId: dashboardIdentity(c),
+      });
       void writeAudit({
         action: 'playground_run',
         surface: 'dashboard',
@@ -1336,11 +1404,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     } catch (err) {
       // Model-level failure (AccessDenied, ValidationException, throttle, …).
       // 200 with ok:false so the SPA renders it in that model's column rather
-      // than treating it as a transport error for the whole comparison.
+      // than treating it as a transport error for the whole comparison. No
+      // usage is recorded for a failed call (no tokens were billed).
       const msg = err instanceof Error ? err.message : String(err);
       const errName = (err as { name?: string }).name ?? 'Error';
       logger.warn({ modelId, errName, errMessage: truncateForLog(msg, 200) }, 'playground run failed');
       return c.json({ ok: false, modelId, provider: model.provider, name: model.name, error: errName, detail: msg });
+    } finally {
+      // Always release the concurrency slot, on success OR failure.
+      playgroundGate.release();
     }
   });
 

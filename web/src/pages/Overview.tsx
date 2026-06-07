@@ -8,6 +8,7 @@ import { Button } from '../components/Button';
 import { Sparkline } from '../components/Sparkline';
 import { TldrBar } from '../components/TldrBar';
 import { formatSessionId, formatRelativeTime } from '../lib/format';
+import { hasCapability } from '../lib/auth';
 
 // Per-agent status -> StatusDot status. Matches the backend healthy|idle|
 // degraded|error enum (no down/unknown — the backend never returns those).
@@ -250,7 +251,9 @@ export function Overview() {
           <span class="text-caption text-muted">
             {(health.totalMessages24h ?? 0).toLocaleString()} msg / {(health.totalErrors24h ?? 0).toLocaleString()} err (24h)
           </span>
-          <Link href="/alerting" class="text-caption text-primary hover:underline ml-1">Configure alerts</Link>
+          {hasCapability('security:write') && (
+            <Link href="/alerting" class="text-caption text-primary hover:underline ml-1">Configure alerts</Link>
+          )}
         </div>
       )}
 
@@ -340,7 +343,9 @@ export function Overview() {
         <div class="mt-6 bg-surface border border-border rounded-xl">
           <div class="px-5 py-4 border-b border-border flex items-center justify-between">
             <h2 class="text-heading-sm font-semibold">Agent Health</h2>
-            <Link href="/integrations" class="text-caption text-primary hover:underline">Integrations</Link>
+            {hasCapability('integrations:read') && (
+              <Link href="/integrations" class="text-caption text-primary hover:underline">Integrations</Link>
+            )}
           </div>
           <div class="divide-y divide-border">
             {(health.agents ?? []).map((a) => {
@@ -372,9 +377,11 @@ export function Overview() {
                 {killSwitches.filter((k) => k.active).map((k) => k.name).join(', ')}
               </p>
             </div>
-            <Link href="/kill-switches" class="ml-auto">
-              <Button variant="danger" size="sm">Manage</Button>
-            </Link>
+            {hasCapability('security:write') && (
+              <Link href="/kill-switches" class="ml-auto">
+                <Button variant="danger" size="sm">Manage</Button>
+              </Link>
+            )}
           </div>
         </div>
       )}

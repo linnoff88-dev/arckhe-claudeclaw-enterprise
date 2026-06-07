@@ -30,6 +30,12 @@ const dailyTotalCache = new Map<string, DailyTotalCacheEntry>();
  * cost aggregation (which walks per-agent PKs) picks them up. */
 export const JARVIS_USAGE_AGENT = 'jarvis';
 
+/** Synthetic agentId the Model Playground records its raw model-comparison
+ * spend under, so getDailyCostUsd() (which walks per-agent PKs) folds Playground
+ * cost into the daily total and the cost cap, just like Jarvis voice. The
+ * Playground is not a registered agent, so it needs its own PK in the walk. */
+export const PLAYGROUND_USAGE_AGENT = 'playground';
+
 export interface UsageRow {
   agentId: string;
   chatId: string;
@@ -116,10 +122,11 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   // loader, which includes both built-in agents and any custom agents
   // loaded from S3. The list is small (single digits at v1) and reads
   // are strongly consistent; query results stream cheaply.
-  // Walk every registered agent PK plus the synthetic `jarvis` PK so voice
-  // cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) is included in
-  // the daily total even though it is not a registered agent (H5).
-  const agents = [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT])];
+  // Walk every registered agent PK plus the synthetic `jarvis` and `playground`
+  // PKs so voice cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) and
+  // Playground model-comparison cost (stored under AGENT#playground#DAY#...) are
+  // both included in the daily total even though neither is a registered agent.
+  const agents = [...new Set([...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT])];
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;
