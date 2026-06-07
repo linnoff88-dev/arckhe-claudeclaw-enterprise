@@ -63,7 +63,7 @@ import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
 import { listAgents } from '../../lib/state/agents-repo.js';
 import { listKnownAgentsAsync, loadAgent } from '../../lib/config/agent-loader.js';
 import { computeAgentHealth, collectAcrossDays } from './handler.js';
-import { getDailyCostUsd, getUsageByDay, recordUsage, JARVIS_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, JARVIS_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
 import {
   isKillSwitchActive,
   ALL_KILL_SWITCHES,
@@ -429,17 +429,44 @@ async function runTextTurn(
         return 'bedrock_disabled';
       }
       if (cap.active) {
-        const [capUsd, spendUsd] = await Promise.all([getEffectiveCostCap(), getDailyCostUsd()]);
-        if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
-          void writeAudit({
-            action: 'kill_switch_blocked',
-            surface: 'dashboard',
-            userId: principal.hashPrefix16,
-            operatorLabel: principal.label,
-            result: 'blocked',
-            detail: { origin: 'jarvis', sessionId, switch: 'cost_cap_per_day', spendUsd, capUsd },
-          });
-          return 'cost_cap';
+        const capUsd = await getEffectiveCostCap();
+        if (Number.isFinite(capUsd)) {
+          // Strict read: an indeterminate spend total fails CLOSED (block the
+          // next model call) instead of admitting it on an understated partial.
+          let spendUsd: number;
+          try {
+            spendUsd = await getDailyCostUsd({ strict: true });
+          } catch (err) {
+            if (err instanceof SpendIndeterminateError) {
+              void writeAudit({
+                action: 'kill_switch_blocked',
+                surface: 'dashboard',
+                userId: principal.hashPrefix16,
+                operatorLabel: principal.label,
+                result: 'blocked',
+                detail: {
+                  origin: 'jarvis',
+                  sessionId,
+                  switch: 'cost_cap_per_day',
+                  reason: 'spend_indeterminate',
+                  capUsd,
+                },
+              });
+              return 'cost_cap_unverifiable';
+            }
+            throw err;
+          }
+          if (spendUsd >= capUsd) {
+            void writeAudit({
+              action: 'kill_switch_blocked',
+              surface: 'dashboard',
+              userId: principal.hashPrefix16,
+              operatorLabel: principal.label,
+              result: 'blocked',
+              detail: { origin: 'jarvis', sessionId, switch: 'cost_cap_per_day', spendUsd, capUsd },
+            });
+            return 'cost_cap';
+          }
         }
       }
       return null;

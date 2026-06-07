@@ -108,7 +108,7 @@ import {
 } from '../../lib/state/scheduled-tasks-repo.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
-import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT } from '../../lib/usage/token-tracker.js';
+import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
 import {
   createMission,
   listMissionsForAgent,
@@ -1342,7 +1342,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // left the cap structurally blind here.) Admit the call only while under cap.
     const capUsd = await getEffectiveCostCap();
     if (Number.isFinite(capUsd)) {
-      const spendUsd = await getDailyCostUsd();
+      // Strict read: an indeterminate spend total fails CLOSED (503), so a
+      // DDB/IAM/throttle failure can never hide spend and admit a paid
+      // fan-out past the cap. We run this BEFORE acquiring the concurrency
+      // gate below, so there is no slot to release on this path.
+      let spendUsd: number;
+      try {
+        spendUsd = await getDailyCostUsd({ strict: true });
+      } catch (err) {
+        if (err instanceof SpendIndeterminateError) {
+          return c.json({ error: 'cost_cap_unverifiable' }, 503);
+        }
+        throw err;
+      }
       if (spendUsd >= capUsd) {
         return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
       }
@@ -1598,7 +1610,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // scan guard backstops a pathological volume and, if ever hit, flips
     // `truncated` so the totals are never silently presented as complete.
     const USAGE_TOTALS_SCAN_GUARD = 200_000;
-    const partitions = agentId === 'all' ? await usageAgentPartitions() : [agentId];
+    let partitions: string[];
+    // For 'all', an INCOMPLETE partition discovery (listAgents failed, falling
+    // back to the known-agent cache) means the totals may omit some agents'
+    // spend, so flag the response `truncated` rather than presenting a partial
+    // sum as complete. This is a display read; it does not block.
+    let partitionsIncomplete = false;
+    if (agentId === 'all') {
+      const disc = await usageAgentPartitions();
+      partitions = disc.partitions;
+      partitionsIncomplete = !disc.complete;
+    } else {
+      partitions = [agentId];
+    }
     const totals = {
       inputTokens: 0,
       outputTokens: 0,
@@ -1609,7 +1633,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     };
     const displayRows: DDBRow[] = [];
     let scanned = 0;
-    let truncated = false;
+    let truncated = partitionsIncomplete;
     const usageToday = new Date();
     outer: for (const aid of partitions) {
       for (let i = 0; i < days; i++) {
@@ -2238,9 +2262,21 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const costCap = await isKillSwitchActive('cost_cap_per_day');
     if (costCap.active) {
       const capUsd = await getEffectiveCostCap();
-      const spendUsd = await getDailyCostUsd();
-      if (Number.isFinite(capUsd) && spendUsd >= capUsd) {
-        return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
+      if (Number.isFinite(capUsd)) {
+        // Strict read: an indeterminate spend total fails CLOSED (503) instead
+        // of admitting a paid call on an understated partial.
+        let spendUsd: number;
+        try {
+          spendUsd = await getDailyCostUsd({ strict: true });
+        } catch (err) {
+          if (err instanceof SpendIndeterminateError) {
+            return c.json({ error: 'cost_cap_unverifiable' }, 503);
+          }
+          throw err;
+        }
+        if (spendUsd >= capUsd) {
+          return c.json({ error: 'cost_cap_exceeded', spendUsd, capUsd }, 503);
+        }
       }
     }
 
@@ -2769,8 +2805,14 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // aggregates over, instead of falling back to a single agent and emitting a
     // partial file. A specific agentId keeps the single-partition export.
     const rows: DDBRow[] = [];
+    // An incomplete partition discovery for 'all' (listAgents failed) means the
+    // export may omit some agents' rows, so flag the file truncated. Display
+    // read; does not block.
+    let partitionsIncomplete = false;
     if (agentId === 'all') {
-      for (const aid of await usageAgentPartitions()) {
+      const disc = await usageAgentPartitions();
+      partitionsIncomplete = !disc.complete;
+      for (const aid of disc.partitions) {
         if (rows.length >= 10_000) break;
         const part = await collectAllPages(TABLE_TOKEN_USAGE, days, (day) => ({
           KeyConditionExpression: 'PK = :pk',
@@ -2786,7 +2828,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       for (const r of part) rows.push(r);
     }
     const today = new Date().toISOString().slice(0, 10);
-    const truncated = rows.length >= 10_000;
+    const truncated = rows.length >= 10_000 || partitionsIncomplete;
     const headers = ['timestamp', 'agentId', 'chatId', 'surface', 'modelId', 'inputTokens', 'outputTokens', 'costUsd', 'latencyMs', 'userId'];
     const csvRows = rows.map((r) => [
       String(r.ts ?? ''), String(r.agentId ?? ''), String(r.chatId ?? ''),

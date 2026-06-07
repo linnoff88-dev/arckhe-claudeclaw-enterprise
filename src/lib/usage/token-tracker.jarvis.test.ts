@@ -26,7 +26,7 @@ describe('getDailyCostUsd — jarvis surface (H5)', () => {
       return { Items: [] };
     });
 
-    const total = await getDailyCostUsd('2026-05-31');
+    const total = await getDailyCostUsd({ day: '2026-05-31' });
     expect(total).toBeCloseTo(1.5, 6);
     expect(seenPks).toContain('AGENT#main#DAY#2026-05-31');
     expect(seenPks).toContain(`AGENT#${JARVIS_USAGE_AGENT}#DAY#2026-05-31`);

@@ -38,6 +38,16 @@ export const JARVIS_USAGE_AGENT = 'jarvis';
 export const PLAYGROUND_USAGE_AGENT = 'playground';
 
 /**
+ * Thrown by getDailyCostUsd({ strict: true }) when the day's spend total cannot
+ * be computed completely (the agent partition set could not be enumerated, or a
+ * per-partition query failed). Enforcement prechecks catch this and FAIL CLOSED
+ * (block the paid call), so a DDB/IAM/throttle failure can no longer hide
+ * already-incurred spend and admit calls past the cap. Display reads stay soft
+ * (they call getDailyCostUsd() without strict and accept a partial figure).
+ */
+export class SpendIndeterminateError extends Error {}
+
+/**
  * The authoritative set of usage PK partitions to walk for any cross-agent
  * aggregation: every registered agent plus the synthetic `jarvis` and
  * `playground` partitions, deduped. Jarvis voice cost (stored under
@@ -47,28 +57,41 @@ export const PLAYGROUND_USAGE_AGENT = 'playground';
  * listKnownAgents() silently omits them. Use this helper everywhere a daily
  * total or an "all agents" view is computed so the two stay in lockstep.
  */
-export async function usageAgentPartitions(): Promise<string[]> {
+export async function usageAgentPartitions(): Promise<{
+  partitions: string[];
+  complete: boolean;
+}> {
   // Source the agent set from the DURABLE agents table, not just the in-memory
   // listKnownAgents() cache. The cache starts as built-ins only and hydrates
   // from ACTIVE agents later, so on a cold task it would omit existing custom
   // agents, and it never includes a deactivated agent whose same-day usage rows
   // still count as real spend. listAgents() returns every stored agent row
   // (active and inactive). Union with the built-in known ids (which may have no
-  // DB row) and the synthetic jarvis/playground partitions. Fail soft: on a
-  // listAgents error, fall back to the known-agent cache so a transient DDB
-  // blip degrades coverage rather than throwing the cost-cap precheck.
+  // DB row) and the synthetic jarvis/playground partitions.
+  //
+  // `complete` is true only when listAgents() succeeded, so the returned set is
+  // the authoritative partition list. On a listAgents error we still fall back
+  // to the known-agent cache (so display reads degrade rather than throw), but
+  // we flag the set INCOMPLETE so an enforcement precheck can tell a partial
+  // discovery apart from a full one and fail closed instead of admitting a paid
+  // call on a total that silently omits partitions.
   let dbAgentIds: string[] = [];
+  let complete = true;
   try {
     dbAgentIds = (await listAgents()).map((a) => a.agentId);
   } catch (err) {
+    complete = false;
     logger.warn(
       { errMessage: err instanceof Error ? err.message : String(err) },
       'usageAgentPartitions: listAgents failed; falling back to known-agent cache',
     );
   }
-  return [
-    ...new Set([...dbAgentIds, ...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT]),
-  ];
+  return {
+    partitions: [
+      ...new Set([...dbAgentIds, ...listKnownAgents(), JARVIS_USAGE_AGENT, PLAYGROUND_USAGE_AGENT]),
+    ],
+    complete,
+  };
 }
 
 export interface UsageRow {
@@ -142,16 +165,34 @@ export async function recordUsage(row: UsageRow): Promise<boolean> {
  * cost_cap_per_day kill switch to short-circuit Bedrock when spend
  * exceeds the cap.
  *
- * Caches the result for 60s. With per-turn writes this means the cap
+ * Caches a COMPLETE result for 60s. With per-turn writes this means the cap
  * can be exceeded by up to one minute of traffic, which is fine for a
  * soft cap; tighten the TTL if you need a hard ceiling.
+ *
+ * Failure semantics (Codex review): the total is "complete" only when the agent
+ * partition set was fully enumerated AND every per-partition query succeeded. A
+ * partial total (a partition that could not be discovered, or a query that
+ * threw) understates spend, so:
+ *   - an incomplete total is NEVER cached (the next call recomputes instead of
+ *     serving a stale partial for 60s);
+ *   - with `strict: true`, an incomplete total throws SpendIndeterminateError so
+ *     an enforcement precheck FAILS CLOSED (blocks the paid call) rather than
+ *     admitting it on an understated figure.
+ * Display reads call this without `strict` and accept the partial figure.
  */
-export async function getDailyCostUsd(day?: string): Promise<number> {
-  const targetDay = day ?? new Date().toISOString().slice(0, 10);
+export async function getDailyCostUsd(opts?: {
+  day?: string;
+  strict?: boolean;
+}): Promise<number> {
+  const targetDay = opts?.day ?? new Date().toISOString().slice(0, 10);
   const cached = dailyTotalCache.get(targetDay);
   if (cached && cached.expiresAt > Date.now()) return cached.total;
 
   let total = 0;
+  // Track whether the figure is trustworthy as a hard ceiling. Starts true;
+  // flipped false if the partition set is incomplete OR any partition query
+  // throws (both of which would silently understate spend).
+  let complete = true;
   // We don't have a per-day-across-agents index, so we walk every
   // registered agent. listKnownAgents() reads from the in-memory agent
   // loader, which includes both built-in agents and any custom agents
@@ -161,7 +202,8 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
   // PKs so voice cost (surface:'jarvis', stored under AGENT#jarvis#DAY#...) and
   // Playground model-comparison cost (stored under AGENT#playground#DAY#...) are
   // both included in the daily total even though neither is a registered agent.
-  const agents = await usageAgentPartitions();
+  const { partitions: agents, complete: partitionsComplete } = await usageAgentPartitions();
+  if (!partitionsComplete) complete = false;
   for (const agentId of agents) {
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;
@@ -184,6 +226,7 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
         exclusiveStartKey = out.LastEvaluatedKey;
       } while (exclusiveStartKey);
     } catch (err) {
+      complete = false;
       logger.warn(
         {
           errMessage: err instanceof Error ? err.message : String(err),
@@ -194,10 +237,20 @@ export async function getDailyCostUsd(day?: string): Promise<number> {
       );
     }
   }
-  dailyTotalCache.set(targetDay, {
-    total,
-    expiresAt: Date.now() + DAILY_TOTAL_CACHE_TTL_MS,
-  });
+  if (complete) {
+    // Only a complete total is safe to serve for 60s; a partial one would let a
+    // transient failure understate spend for the whole cache window.
+    dailyTotalCache.set(targetDay, {
+      total,
+      expiresAt: Date.now() + DAILY_TOTAL_CACHE_TTL_MS,
+    });
+  } else if (opts?.strict) {
+    // Enforcement asked for a trustworthy ceiling and we cannot give one. Fail
+    // closed: the caller blocks the paid call.
+    throw new SpendIndeterminateError(
+      'daily cost total is indeterminate (a usage partition could not be read)',
+    );
+  }
   return total;
 }
 
@@ -255,8 +308,9 @@ export async function getUsageByDay(
         // 'all' walks the same authoritative partition set getDailyCostUsd
         // uses, so the synthetic jarvis/playground partitions are included and
         // the "All Agents" view matches the daily total instead of reporting
-        // false zeros for that spend.
-        const agents = await usageAgentPartitions();
+        // false zeros for that spend. This is a display read, so an incomplete
+        // partition set just degrades coverage; `complete` is ignored here.
+        const agents = (await usageAgentPartitions()).partitions;
         for (const aid of agents) {
           let startKey: Record<string, unknown> | undefined;
           do {

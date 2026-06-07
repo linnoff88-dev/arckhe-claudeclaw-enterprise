@@ -93,6 +93,7 @@ vi.mock('../../observability/logger.js', () => ({
 }));
 
 import { buildDashboardRouter } from './handler.js';
+import { SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
 
 const ALLOWED = { allowed: true, remaining: 59, resetAt: Date.now() + 60_000 };
 const BLOCKED = { allowed: false, remaining: 0, resetAt: Date.now() + 60_000 };
@@ -222,6 +223,25 @@ describe('POST /playground/run — spend / abuse controls', () => {
 
     expect(res.status).toBe(503);
     expect(converseTurn).not.toHaveBeenCalled();
+  });
+
+  it('FAILS CLOSED: an indeterminate spend total returns 503 cost_cap_unverifiable and invokes ZERO models', async () => {
+    // The strict cost-cap pre-read could not compute a complete day total (a
+    // usage partition was unreadable). Admitting the call on a partial total
+    // would fail OPEN and let paid fan-out slip past the cap. The strict read
+    // throws SpendIndeterminateError, which the precheck must convert into a
+    // hard block: no Bedrock call, no usage row.
+    getEffectiveCostCap.mockResolvedValue(50);
+    getDailyCostUsd.mockRejectedValue(
+      new SpendIndeterminateError('daily cost total is indeterminate (a usage partition could not be read)'),
+    );
+
+    const res = await runReq({ prompt: 'hello', modelId: TEST_MODEL_ID });
+
+    expect(res.status).toBe(503);
+    expect(await readJson(res)).toMatchObject({ error: 'cost_cap_unverifiable' });
+    expect(converseTurn).not.toHaveBeenCalled();
+    expect(recordUsage).not.toHaveBeenCalled();
   });
 
   it('audits a meter failure (and still returns 200) when recordUsage returns false', async () => {
