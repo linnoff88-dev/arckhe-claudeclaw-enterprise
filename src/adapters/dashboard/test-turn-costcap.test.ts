@@ -10,10 +10,28 @@ import type { TokenPrincipal } from '../../lib/auth/dashboard-auth.js';
  * (spendUsd = NaN, the fail-closed path); the route must distinguish them.
  */
 
-const { authenticateDashboardToken, runAgentTurn } = vi.hoisted(() => ({
-  authenticateDashboardToken: vi.fn(),
-  runAgentTurn: vi.fn(),
-}));
+// Define the error classes INSIDE the hoisted block and have the agent-loop
+// mock be a PLAIN full-replacement factory (no importActual). The importActual
+// spread variant proved flaky under CI's runner for this heavy core module; the
+// plain-factory + hoisted-class pattern (mirroring orchestrator.deliver.test.ts)
+// is deterministic: handler imports these exact classes from the mock, so its
+// `instanceof` checks match the errors the test throws.
+const { authenticateDashboardToken, runAgentTurn, CostCapExceededError, KillSwitchActiveError } =
+  vi.hoisted(() => {
+    class CostCapExceededError extends Error {
+      constructor(public spendUsd: number, public capUsd: number) {
+        super('daily cost cap exceeded');
+        this.name = 'CostCapExceededError';
+      }
+    }
+    class KillSwitchActiveError extends Error {
+      constructor(public reason: string, public switchName?: string) {
+        super('kill switch active');
+        this.name = 'KillSwitchActiveError';
+      }
+    }
+    return { authenticateDashboardToken: vi.fn(), runAgentTurn: vi.fn(), CostCapExceededError, KillSwitchActiveError };
+  });
 
 function principalFor(raw: string): TokenPrincipal | null {
   const role = raw.replace(/^Bearer\s+/i, '');
@@ -30,12 +48,13 @@ vi.mock('../../lib/auth/dashboard-auth.js', async (importActual) => {
   };
 });
 
-// Keep the REAL error classes (the route does instanceof checks); override only
-// runAgentTurn so we can throw the enforcement error deterministically.
-vi.mock('../../agent/agent-loop.js', async (importActual) => {
-  const actual = await importActual<typeof import('../../agent/agent-loop.js')>();
-  return { ...actual, runAgentTurn: (...args: unknown[]) => runAgentTurn(...args) };
-});
+// Plain full-replacement: agent-loop exports exactly these three symbols and
+// only handler.js imports it, so replacing the whole module is complete + safe.
+vi.mock('../../agent/agent-loop.js', () => ({
+  runAgentTurn: (...args: unknown[]) => runAgentTurn(...args),
+  CostCapExceededError,
+  KillSwitchActiveError,
+}));
 
 // Plain text is not a slash command; keep runCommand a no-op so the route falls
 // through to runAgentTurn.
@@ -47,7 +66,6 @@ vi.mock('../../observability/logger.js', () => ({
 }));
 
 import { buildDashboardRouter } from './handler.js';
-import { CostCapExceededError } from '../../agent/agent-loop.js';
 
 function post(text: string) {
   const app = new Hono();
