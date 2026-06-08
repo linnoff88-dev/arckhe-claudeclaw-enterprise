@@ -14,6 +14,8 @@ ClaudeClaw Enterprise is a personal/team AI operating system that runs entirely 
 
 Where [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os) is feature-maximalist, Enterprise is reduction-maximalist by design. The pricing-tier framework (T0 to T3) lets you grow into more surface area without rewriting anything.
 
+![ClaudeClaw OS vs Enterprise: same brain, very different bodies](docs/diagrams/os-vs-enterprise/01_comparison_table.png)
+
 ---
 
 ## Architecture
@@ -58,6 +60,8 @@ The same path in detail, with what each stage talks to:
 ```
 
 Everything is provisioned via **15 AWS CDK stacks**, instantiated in dependency order: Network, Storage, Guardrails, Secrets, Dynamo, Messaging, IAM, Compute, Observability, Security, Backup, Chaos, Extensions, and the standalone CostGuardrails, plus an opt-in CodeBuild deploy stack (`CCE_CODEBUILD_ENABLED=1`). CloudTrail, a CloudWatch Mission Control dashboard, 9 alarms, S3 Object Lock audit immutability, VPC Flow Logs to S3, a daily DynamoDB point-in-time export, and a synthetic canary that fires `/api/test-turn` every 5 min are wired by default at T1+. GuardDuty threat detection and AWS Config compliance recording come online at T3.
+
+![The 15 CDK stacks, grouped by role and deployed in dependency order](docs/diagrams/architecture/01_infra_stacks.png)
 
 ---
 
@@ -131,6 +135,8 @@ Live at [`claudeclaw-enterprise.com`](https://claudeclaw-enterprise.com).
 - **Dashboard SPA** at `/dashboard`, a Vite + Preact Mission Control. Tabs: Overview, Agents (file editor + version history + per-surface connections), Chat (SSE streaming), Playground (multi-model compare), Jarvis (browser voice), Sessions, Usage, **Cost** (live AWS spend + waste detection), Audit Log, Kill Switches, **DLP & Exfil**, Panic, Rate Limits, Security Posture (network/encryption/IAM/observability + **AI IAM policy copilot**), **Compliance** (SOC 2 / HIPAA control scoring), Alerting, Integrations, **Knowledge** (vector search + ingest UI), Missions (kanban), Memories, Hive Mind, Scheduled, War Room, Members (team RBAC), and Settings. Five tabs carry an AI **TLDR** bar (a one-line Bedrock summary, lazy-loaded): Overview, Agents, Sessions, Usage, Cost.
 - **Jarvis voice co-pilot.** A browser voice interface backed by Amazon Nova Sonic bidirectional streaming, with a fail-closed role manifest so a voice command can only reach surfaces the caller is allowed to use.
 
+![Mission Control dashboard, the tabs grouped by section](docs/diagrams/architecture/02_dashboard_tour.png)
+
 ### Agent capabilities (Bedrock tools)
 
 26 tools register at boot; the env-gated add-ons (`generate_image`, `generate_document`, `web_search`, `send_email`) only register when their key or config is present, and each is paired with a kill switch.
@@ -200,6 +206,8 @@ Tier is picked in the setup wizard and written to `CCE_TIER` in `.env`. CDK read
 | **T3** | Enterprise | autoscale 3-20 (2 vCPU / 4 GB) | 365-day | WAF + CloudFront + GuardDuty + AWS Config | $1000 | ~$500-800 |
 
 Variable cost: Bedrock tokens (Sonnet $3/$15 per 1M, Haiku $0.80/$4, Opus $15/$75, Nova Canvas $0.06/image, Titan embed $0.02/1M). The daily cost cap protects against runaway spend; the "daily cap" column is the per-tier default, overridable live via runtime-config `cost/daily_cap_usd`.
+
+![The tier ladder, what unlocks from T0 to T3](docs/diagrams/architecture/04_tier_ladder.png)
 
 ---
 
@@ -378,6 +386,8 @@ All under `/api/*`. Auth is capability-based: a magic-link login + session, a be
 
 ## Security model
 
+![Security and data model, everything stays inside your AWS account](docs/diagrams/architecture/03_security_data.png)
+
 - **Encryption at rest:** every S3 bucket and DDB table uses customer-managed KMS keys. Bucket Keys cut KMS request cost by ~99%.
 - **Encryption in transit:** TLS 1.2+ on every AWS API call. HTTPS on ALB via ACM. TLSv1.2_2021 on CloudFront viewer cert at T3.
 - **Audit immutability:** every audit event double-writes to DynamoDB (with append-only IAM deny) AND to an S3 Object Lock bucket (7-year governance retention).
@@ -401,6 +411,8 @@ All under `/api/*`. Auth is capability-based: a magic-link login + session, a be
 The live deployment at `claudeclaw-enterprise.com` carries some state that is **not** reproduced by a clean `cdk deploy` from `main`. This is deliberate: the prod `CCE-Iam` / `CCE-Dynamo` / `CCE-Storage` stacks once carried CDK drift, so feature work that needed new IAM/env was applied surgically to avoid redeploying drifted stacks.
 
 **Two deploy paths, know which you're using:**
+
+![The two deploy paths, full CDK versus image-only](docs/diagrams/architecture/05_deploy_paths.png)
 
 - `npm run deploy:cloud` triggers CodeBuild against GitHub `main` HEAD, pushes the image, and does an **image-only** ECS update (reads the current task def, swaps only the image). It does **not** run `cdk deploy`, so it preserves the live task env (and the daily cost cap). This is the safe path for app/UI code.
 - `npm run deploy` runs the full local pipeline incl. `cdk deploy --all`. This **would** re-baseline any drifted stacks. Don't use it on this deployment without first reconciling the drift.

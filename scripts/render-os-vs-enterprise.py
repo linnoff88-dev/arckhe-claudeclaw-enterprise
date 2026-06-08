@@ -87,7 +87,7 @@ Row 1 NAME "Runs on"          VALUE "AWS Fargate, 2 AZs"
 Row 2 NAME "Model"            VALUE "Amazon Bedrock (Claude + Nova)"
 Row 3 NAME "Surfaces"         VALUE "Slack, Telegram, Dashboard SPA"
 Row 4 NAME "State"            VALUE "DynamoDB + S3, CloudTrail audit"
-Row 5 NAME "Deploy"           VALUE "10 CDK stacks, two commands"
+Row 5 NAME "Deploy"           VALUE "15 CDK stacks, two commands"
 Row 6 NAME "Shape"            VALUE "Single Fargate service, many agents"
 
 No other text anywhere in the image.
@@ -178,9 +178,12 @@ def main() -> int:
         print("ERROR: GOOGLE_API_KEY not set in environment.", file=sys.stderr)
         return 1
 
+    only = sys.argv[1:]
+    jobs = [j for j in JOBS if not only or any(o in j["name"] for o in only)]
+
     client = genai.Client(api_key=api_key)
 
-    for job in JOBS:
+    for job in jobs:
         out_path = OUT_DIR / f"{job['name']}.png"
         print(f"  - generating {out_path.name} ({job['aspect']})")
         resp = client.models.generate_content(
