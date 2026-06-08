@@ -10,6 +10,9 @@
  *                 in plain English (what each service does + whether you need
  *                 it), ranks optimizations, and emits a paste-ready AWS CLI plan
  *                 for Claude Code. Read-only (cost:read); not cached.
+ *   GET  /report/mode    (cost:read) whether the async report path is on.
+ *   POST /report/start   (cost:read) start a background (rich) report job.
+ *   GET  /report/result  (cost:read) poll the background report job.
  *   GET  /remediation/status  (cost:read) whether Apply is armed.
  *   POST /remediate           (cost:write + arm flag + confirm) the ONLY route
  *                 that mutates AWS: deletes/releases ONE idle resource after a
@@ -41,6 +44,7 @@ import {
   type CostRisksResult,
 } from '../../lib/aws/cost-reader.js';
 import { generateCostReport, type CostReport } from '../../lib/aws/cost-analyst.js';
+import { startReportJob, getReportJob } from '../../lib/aws/cost-report-jobs.js';
 import {
   remediate,
   REMEDIATION_ACTIONS,
@@ -87,6 +91,17 @@ async function cachedRisks(): Promise<CostRisksResult> {
 // and even then the IAM permission to delete lives in a detached managed policy.
 async function remediationEnabled(): Promise<boolean> {
   return (await getConfig('cost', 'remediation_enabled')) === 'true';
+}
+
+// When on (Settings toggle), the UI generates the report via the async job path
+// (start + poll) so it is not bound by the 60s edge timeout. Default off → sync.
+async function reportAsyncEnabled(): Promise<boolean> {
+  return (await getConfig('cost', 'report_async_enabled')) === 'true';
+}
+
+async function gatherReportInputs(): Promise<{ summary: CostSummary; risks: CostRisksResult; dailyCapUsd: number }> {
+  const [summary, risks, dailyCapUsd] = await Promise.all([cachedSummary(), cachedRisks(), getEffectiveCostCap()]);
+  return { summary, risks, dailyCapUsd };
 }
 
 export function buildCostRouter(): Hono<CostEnv> {
@@ -144,11 +159,7 @@ export function buildCostRouter(): Hono<CostEnv> {
     try {
       if (!reportInFlight) {
         reportInFlight = (async () => {
-          const [summary, risks, dailyCapUsd] = await Promise.all([
-            cachedSummary(),
-            cachedRisks(),
-            getEffectiveCostCap(),
-          ]);
+          const { summary, risks, dailyCapUsd } = await gatherReportInputs();
           return generateCostReport({ summary, risks, dailyCapUsd });
         })().finally(() => {
           reportInFlight = null;
@@ -159,6 +170,46 @@ export function buildCostRouter(): Hono<CostEnv> {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn({ errMessage: msg }, 'cost/report failed');
       return c.json({ error: 'cost report generation failed' }, 502);
+    }
+  });
+
+  // Whether the dashboard should use the async report path (Settings toggle).
+  router.get('/report/mode', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
+    return c.json({ async: await reportAsyncEnabled() });
+  });
+
+  // Async report: start a background generation and return immediately. The
+  // generation produces the RICH (untrimmed) report since it is not bound by the
+  // 60s edge timeout. Single-flight is enforced in the job store. cost:read.
+  router.post('/report/start', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
+    try {
+      const inputs = await gatherReportInputs();
+      const job = await startReportJob(inputs);
+      return c.json(job);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'cost/report/start failed');
+      return c.json({ error: 'could not start report' }, 502);
+    }
+  });
+
+  // Poll the async report. Returns { status: idle|pending|done|error, report? }.
+  router.get('/report/result', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
+    try {
+      return c.json(await getReportJob());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'cost/report/result failed');
+      return c.json({ error: 'could not read report status' }, 502);
     }
   });
 

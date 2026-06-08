@@ -19,6 +19,8 @@ const {
   remediate,
   getConfig,
   writeAudit,
+  startReportJob,
+  getReportJob,
   authenticateDashboardToken,
 } = vi.hoisted(() => ({
   readCostSummary: vi.fn(async () => ({ available: true, monthToDateUsd: 1 })),
@@ -29,6 +31,8 @@ const {
   remediate: vi.fn(async () => ({ status: 'applied', verified: true, message: 'done' })),
   getConfig: vi.fn(async () => undefined as string | undefined),
   writeAudit: vi.fn(),
+  startReportJob: vi.fn(async () => ({ jobId: 'job-1', status: 'pending' })),
+  getReportJob: vi.fn(async () => ({ status: 'pending' })),
   authenticateDashboardToken: vi.fn(),
 }));
 
@@ -66,6 +70,7 @@ vi.mock('../../lib/state/runtime-config-repo.js', async (importActual) => {
   return { ...actual, getConfig };
 });
 vi.mock('../../lib/audit/audit-writer.js', () => ({ writeAudit }));
+vi.mock('../../lib/aws/cost-report-jobs.js', () => ({ startReportJob, getReportJob }));
 vi.mock('../../workers/cost-watch.js', () => ({ runCostWatchOnce }));
 vi.mock('../../observability/logger.js', () => ({
   logger: { info: () => {}, warn: () => {}, error: () => {} },
@@ -87,8 +92,10 @@ beforeEach(() => {
   authenticateDashboardToken.mockReset().mockImplementation(async (raw: string) => principalFor(raw));
   runCostWatchOnce.mockReset().mockResolvedValue({ ran: true });
   remediate.mockReset().mockResolvedValue({ status: 'applied', verified: true, message: 'done' });
-  getConfig.mockReset().mockResolvedValue(undefined); // remediation off by default
+  getConfig.mockReset().mockResolvedValue(undefined); // remediation/async off by default
   writeAudit.mockReset();
+  startReportJob.mockReset().mockResolvedValue({ jobId: 'job-1', status: 'pending' });
+  getReportJob.mockReset().mockResolvedValue({ status: 'pending' });
 });
 
 describe('cost router authorization', () => {
@@ -115,6 +122,21 @@ describe('cost router authorization', () => {
     expect(((await denied.json()) as { requiredCapability?: string }).requiredCapability).toBe('cost:read');
     expect((await req('/report', 'operator', 'POST')).status).toBe(200);
     expect(generateCostReport).toHaveBeenCalled();
+  });
+
+  it('async report routes gate on cost:read (viewer denied, operator allowed)', async () => {
+    expect((await req('/report/mode', 'viewer')).status).toBe(403);
+    const mode = await req('/report/mode', 'operator');
+    expect(mode.status).toBe(200);
+    expect((await mode.json()) as { async: boolean }).toEqual({ async: false });
+
+    expect((await req('/report/start', 'viewer', 'POST')).status).toBe(403);
+    expect((await req('/report/start', 'operator', 'POST')).status).toBe(200);
+    expect(startReportJob).toHaveBeenCalled();
+
+    expect((await req('/report/result', 'viewer')).status).toBe(403);
+    expect((await req('/report/result', 'operator')).status).toBe(200);
+    expect(getReportJob).toHaveBeenCalled();
   });
 
   it('denies a viewer /remediate (needs cost:write)', async () => {

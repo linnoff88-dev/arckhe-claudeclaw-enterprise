@@ -137,9 +137,7 @@ Rules for claudeCodePlan:
 - RESOURCE-ID SAFETY (this is a shared AWS account — a wrong ID deletes the wrong thing): only ever write a literal resource ID if it appears VERBATIM in the WASTE SCAN section below. For any resource that is NOT in the waste scan, do NOT invent an ID — instead the destructive step must consume the ID from the output of its own read-only describe in the verification step (e.g. tell Claude Code to capture the ID into a shell variable and confirm it with the user before acting). Never guess or fabricate an ARN/ID/region.
 - Order steps by payoff and note the approximate monthly saving next to each.
 - Copy-pasteable plain text, commands on their own lines. No fenced code blocks.
-- Be economical: cover ONLY the top 3 highest-ROI actions. One short verification line then one action line per item; no preamble, no repeated boilerplate. The whole plan must be under ~250 words.
-
-SIZE LIMITS — CRITICAL. Your reply must be COMPLETE valid JSON and come back fast (a hard 60-second edge timeout sits in front of this). A long reply gets cut off and is wasted. So: at most 4 drivers (the very top spenders), at most 3 hiddenCosts, at most 4 optimizations. EVERY prose field (whatItIs, assessment, cheaperAlternative, detail, rationale, headline sentences) is ONE short sentence. Do not pad, do not repeat. A short complete report is the goal; never sacrifice completeness for length.
+- Length and item counts: follow the OUTPUT BUDGET in the user message EXACTLY. A reply that fits the budget and is COMPLETE valid JSON always beats a longer one that gets cut off.
 
 Output STRICT JSON and nothing else (no markdown, no code fences), exactly this shape:
 {"headline":"<2-4 sentences>","verdict":"over-budget|on-track|unknown","drivers":[{"service":"<exact service name as given>","whatItIs":"<1-2 sentences, plain English>","necessity":"essential|review|likely-waste","assessment":"<1-3 sentences>","cheaperAlternative":"<a cheaper swap + rough saving, or empty>"}],"hiddenCosts":[{"title":"<short>","detail":"<what it is + why it is easy to miss>","estMonthlyUsd":<number>}],"optimizations":[{"title":"<short>","rationale":"<plain English>","alternative":"<what to switch to, or empty>","estMonthlySavingsUsd":<number>,"estNewMonthlyUsd":<number>,"effort":"low|medium|high","priority":"high|medium|low"}],"claudeCodePlan":"<the paste-ready plan>"}
@@ -367,7 +365,21 @@ export interface GenerateCostReportInput {
   risks: CostRisksResult;
   /** Effective daily spend cap in USD (drives the implied monthly budget). */
   dailyCapUsd: number;
+  /**
+   * When true (async path, no 60s edge timeout), produce the fuller report:
+   * more drivers/optimizations and a complete, untrimmed Claude Code plan, with
+   * a higher token ceiling. When false/omitted (sync path), stay tight so it
+   * returns under the CloudFront origin timeout.
+   */
+  rich?: boolean;
 }
+
+// The OUTPUT BUDGET handed to the model per call. Tight is sized to finish under
+// the 60s edge timeout; rich is the thorough version the async path can afford.
+const TIGHT_BUDGET =
+  'OUTPUT BUDGET (a hard 60-second timeout fronts this — be fast AND complete): at most 4 drivers (the very top spenders), at most 3 hiddenCosts, at most 4 optimizations. EVERY prose field is ONE short sentence. The claudeCodePlan covers ONLY the top 3 actions and is under ~250 words. A short COMPLETE reply beats a long truncated one.';
+const RICH_BUDGET =
+  'OUTPUT BUDGET (generated in the background — no edge timeout, so be fuller than the inline version, but you MUST return COMPLETE valid JSON, so do not run on): up to 6 drivers, up to 5 hiddenCosts, up to 6 optimizations. Prose fields are 1-2 sentences. The claudeCodePlan is complete and untrimmed (full read-only verification then the remediation/substitution commands for each recommended action) but stays tight: under ~600 words, no preamble or repetition.';
 
 /**
  * Generate the on-demand cost report. Throws on a model/parse failure so the
@@ -376,7 +388,7 @@ export interface GenerateCostReportInput {
  * the model when Cost Explorer data is missing.
  */
 export async function generateCostReport(input: GenerateCostReportInput): Promise<CostReport> {
-  const { summary, risks, dailyCapUsd } = input;
+  const { summary, risks, dailyCapUsd, rich = false } = input;
   const generatedAt = new Date().toISOString();
 
   if (!summary.available) {
@@ -424,6 +436,8 @@ export async function generateCostReport(input: GenerateCostReportInput): Promis
     'AUTOMATED WASTE SCAN:',
     riskBlock(risks),
     '',
+    rich ? RICH_BUDGET : TIGHT_BUDGET,
+    '',
     'Produce the JSON described in your instructions for THIS account, grounded in the numbers above. Use the exact service names from the breakdown in your driver entries.',
   ].join('\n');
 
@@ -433,13 +447,11 @@ export async function generateCostReport(input: GenerateCostReportInput): Promis
       modelId: MODEL,
       systemPrompt: SYSTEM,
       userText,
-      // Sized to finish COMFORTABLY under the 60s CloudFront origin-read timeout
-      // that fronts /api in prod. The prompt caps output to ~4 drivers / 3 hidden
-      // / 4 optimizations / one-sentence fields / a <250-word plan, which lands
-      // ~1.8-2.2k tokens (~40s) and finishes naturally (end_turn) with margin for
-      // network + cold start. extractJson still recovers a truncated body and the
-      // response carries a `note` if a rare run is clipped.
-      maxTokens: 2400,
+      // Tight path: sized to finish under the 60s CloudFront origin-read timeout
+      // (~4 drivers / 3 hidden / 4 optimizations / <250-word plan ≈ ~45s). Rich
+      // path (async job, no edge timeout): a generous ceiling for the full,
+      // untrimmed report. extractJson recovers a clipped body either way.
+      maxTokens: rich ? 8000 : 2400,
       temperature: 0.3,
     });
   } catch (err) {

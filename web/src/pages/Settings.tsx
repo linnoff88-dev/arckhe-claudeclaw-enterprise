@@ -5,6 +5,8 @@ import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
+import { Toggle } from '../components/Toggle';
+import { InfoTooltip } from '../components/InfoTooltip';
 import { toast } from '../components/Toast';
 import {
   setTheme,
@@ -85,6 +87,9 @@ export function Settings() {
   const [costCap, setCostCap] = useState<CostCap | null>(null);
   const [capInput, setCapInput] = useState('');
   const [savingCap, setSavingCap] = useState(false);
+  // Async cost-report mode (runtime-config cost/report_async_enabled).
+  const [asyncReport, setAsyncReport] = useState<boolean | null>(null);
+  const [asyncBusy, setAsyncBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   // Jarvis reads profile/first_name from runtime-config to address the user by
   // name; this field is the single writer for it.
@@ -132,7 +137,9 @@ export function Settings() {
       // config. The engine already applied the cached active theme at boot, so
       // this only refreshes (and re-skins if the server differs).
       reconcileThemes(),
-    ]).then(([t, c, who, tk, cap, name, th]) => {
+      // Async cost-report flag (admin-readable; a non-admin 403 is swallowed).
+      api.config.get('cost', 'report_async_enabled'),
+    ]).then(([t, c, who, tk, cap, name, th, asyncCfg]) => {
       if (t.status === 'fulfilled') setTierInfo(t.value);
       if (c.status === 'fulfilled') setCostToday(c.value.costUsd);
       if (who.status === 'fulfilled') setMyRole(who.value.role);
@@ -144,11 +151,26 @@ export function Settings() {
       if (name.status === 'fulfilled' && name.value.value != null) {
         setFirstName(name.value.value);
       }
+      if (asyncCfg.status === 'fulfilled') setAsyncReport(asyncCfg.value.value === 'true');
       if (th.status === 'rejected') {
         // The cached/boot theme stays live; just surface why the refresh failed.
         toast(th.reason instanceof Error ? th.reason.message : 'Failed to load themes', 'error');
       }
     }).finally(() => setLoading(false));
+  }
+
+  async function toggleAsyncReport() {
+    const next = !(asyncReport ?? false);
+    setAsyncBusy(true);
+    try {
+      await api.config.set('cost', 'report_async_enabled', String(next));
+      setAsyncReport(next);
+      toast(`Async cost report ${next ? 'enabled' : 'disabled'}`, 'success');
+    } catch (e) {
+      toast(`Could not update: ${e instanceof Error ? e.message : 'error'}`, 'error');
+    } finally {
+      setAsyncBusy(false);
+    }
   }
 
   async function activateTheme(id: string) {
@@ -502,6 +524,36 @@ export function Settings() {
               </div>
             )}
           </div>
+
+          {/* Async cost report — admin-only runtime-config toggle. */}
+          {isAdmin && (
+            <div class="bg-surface border border-border rounded-xl p-6">
+              <div class="flex items-start justify-between gap-4 flex-wrap">
+                <div class="min-w-0">
+                  <h2 class="text-heading-sm font-semibold inline-flex items-center gap-1.5">
+                    Async cost report
+                    <InfoTooltip text="OFF (default): the Cost tab generates the AI report in one request that must finish within the 60-second CDN timeout, so it is trimmed (fewer drivers/optimizations and the Claude Code plan can be cut short) but appears inline in about 45 seconds. ON: the report runs in the background and the page polls for it, so there is no 60-second ceiling. You get the fuller, untrimmed report with more services, more optimizations, and a complete plan, at the cost of a slightly longer wait (about a minute or two) with a 'generating' state. Same per-report model cost either way; runs once even if several people request it at the same time." />
+                  </h2>
+                  <p class="text-body-sm text-secondary mt-1 max-w-xl">
+                    Generate the AI cost report in the background instead of inline. Removes the 60-second
+                    timeout limit so the report is fuller and the Claude Code plan is never trimmed.
+                    {asyncReport != null ? ` Currently ${asyncReport ? 'on' : 'off'}.` : ''}
+                  </p>
+                </div>
+                <Toggle
+                  checked={!!asyncReport}
+                  busy={asyncBusy}
+                  disabled={asyncReport === null}
+                  ariaLabel={asyncReport ? 'Async cost report on' : 'Async cost report off'}
+                  onChange={() => toggleAsyncReport()}
+                >
+                  <span class="text-body-sm font-medium text-secondary whitespace-nowrap">
+                    {asyncReport === null ? 'Async …' : asyncReport ? 'Async on' : 'Async off'}
+                  </span>
+                </Toggle>
+              </div>
+            </div>
+          )}
 
           {/* Session Idle Timeout control removed: it wrote session/idle_minutes
               to runtime-config, but NO backend code reads that key, so the save

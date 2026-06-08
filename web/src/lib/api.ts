@@ -693,6 +693,21 @@ export const api = {
     // GET cache — each report is a fresh model call grounded in live spend.
     report: (signal?: AbortSignal) =>
       request<CostReport>('/cost/report', { method: 'POST' }, signal),
+    // Whether to use the async (background + poll) report path. Settings toggle.
+    reportMode: (signal?: AbortSignal) =>
+      request<{ async: boolean }>('/cost/report/mode', {}, signal),
+    // Async report: start a background generation (returns immediately) then poll
+    // the result. Used when reportMode().async is true; richer + no 60s limit.
+    reportStart: (signal?: AbortSignal) =>
+      request<{ jobId: string; status: 'pending' }>('/cost/report/start', { method: 'POST' }, signal),
+    reportResult: (signal?: AbortSignal) =>
+      // Unique URL per poll so the 15s GET cache never returns a stale 'pending'
+      // after the job has actually finished.
+      request<{ status: 'idle' | 'pending' | 'done' | 'error'; report?: CostReport; error?: string }>(
+        `/cost/report/result?_=${Date.now()}`,
+        {},
+        signal,
+      ),
     // Whether the Apply (remediation) controls should show — armed server-side.
     remediationStatus: (signal?: AbortSignal) =>
       request<{ enabled: boolean }>('/cost/remediation/status', {}, signal),

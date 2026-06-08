@@ -537,6 +537,38 @@ export function Cost() {
     reportAbortRef.current = ctrl;
     setReport({ kind: 'loading' });
     try {
+      // Async mode (Settings toggle) generates in the background and polls, so it
+      // is not bound by the 60s edge timeout and returns the fuller report.
+      const mode = await api.cost.reportMode(ctrl.signal).catch(() => ({ async: false }));
+      if (ctrl.signal.aborted) return;
+
+      if (mode.async) {
+        await api.cost.reportStart(ctrl.signal);
+        const deadline = Date.now() + 5 * 60 * 1000; // generous; the job has its own staleness guard
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 3000));
+          if (ctrl.signal.aborted) return;
+          const res = await api.cost.reportResult(ctrl.signal);
+          if (ctrl.signal.aborted) return;
+          if (res.status === 'done' && res.report) {
+            if (!res.report.available) {
+              setReport({ kind: 'error', message: res.report.note ?? 'Cost data is unavailable.' });
+              return;
+            }
+            setReport({ kind: 'done', data: res.report });
+            return;
+          }
+          if (res.status === 'error') {
+            setReport({ kind: 'error', message: res.error ?? 'Report generation failed.' });
+            return;
+          }
+          // idle | pending → keep polling
+        }
+        setReport({ kind: 'error', message: 'Report is taking longer than expected. Try again.' });
+        return;
+      }
+
+      // Sync mode (default): one request, trimmed to fit the edge timeout.
       const data = await api.cost.report(ctrl.signal);
       if (ctrl.signal.aborted) return;
       if (!data.available) {
