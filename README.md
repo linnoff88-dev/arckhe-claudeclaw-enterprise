@@ -335,7 +335,7 @@ The live deployment at `claudeclaw-enterprise.com` carries some state that is **
 
 **Other current state to know:** the ops-alerts email subscription is **PendingConfirmation** until the recipient clicks the AWS confirmation email (the Budget + Anomaly Detection alerts email directly and are unaffected). Staging (`CCE-STAGING-*`) was torn down to cut cost; redeploy with `CDK_STACK_NAME=CCE-STAGING` when needed.
 
-**Testing:** `pwtest-iam/` and `pwtest-cost/` are Playwright battle-tests that drive the live dashboard (auth via `CCE_TOKEN`). They cover the IAM copilot (draft + apply + guardrails) and the Cost dashboard (live-data cross-check + evaluator). Both need `npm i --no-save playwright` + `npx playwright install chromium`. See each dir's README.
+**Testing:** `tests/e2e/iam/` and `tests/e2e/cost/` are Playwright battle-tests that drive the live dashboard (auth via `CCE_TOKEN`). They cover the IAM copilot (draft + apply + guardrails) and the Cost dashboard (live-data cross-check + evaluator). Both need `npm i --no-save playwright` + `npx playwright install chromium`. See each dir's README.
 
 ### Reconciling prod CDK drift
 

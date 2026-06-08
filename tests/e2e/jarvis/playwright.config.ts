@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 // End-to-end smoke for the Jarvis voice widget against a LIVE deploy.
 // Run: CCE_TOKEN=... CCE_E2E_URL=https://claudeclaw-enterprise.com/dashboard/ \
-//        npx playwright test --config e2e-jarvis/playwright.config.ts
+//        npx playwright test --config tests/e2e/jarvis/playwright.config.ts
 export default defineConfig({
   testDir: '.',
   timeout: 90_000,

@@ -69,9 +69,9 @@ review-screenshots/
 review-screenshots-v2/
 review-v3/
 ceo-review/
-e2e-jarvis/artifacts/
+tests/e2e/jarvis/artifacts/
 test-results/
-pwtest-*/*.png
+tests/e2e/**/*.png
 
 # local audit artifacts (not for commit)
 _audit/
