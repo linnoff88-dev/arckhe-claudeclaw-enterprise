@@ -70,6 +70,7 @@ export interface AuditEvent {
     | 'panic_force_released'
     // v5.6: war room
     | 'warroom_turn'
+    | 'warroom_deleted'
     | 'warroom_unauthorized_inbound_rejected'
     | 'warroom_unauthorized_abort_rejected'
     | 'warroom_unknown_inbound_type'

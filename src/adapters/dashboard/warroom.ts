@@ -7,9 +7,10 @@ import {
   addParticipant,
   removeParticipant,
   listMyMeetings,
+  deleteMeeting,
 } from '../../lib/warroom/meetings-repo.js';
 import { publishTurn, getHistory } from '../../lib/warroom/publisher.js';
-import { getChannel } from '../../lib/warroom/events.js';
+import { getChannel, removeChannel } from '../../lib/warroom/events.js';
 import { orchestrateWarroomTurn } from '../../lib/warroom/orchestrator.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
@@ -300,6 +301,25 @@ export function buildWarroomRouter(): Hono<{ Variables: { principal: TokenPrinci
     const channel = getChannel(meetingId);
     channel.emit({ type: 'meeting_ended', meetingId });
     return c.json({ status: 'ended' });
+  });
+
+  // Permanently remove a room and its transcript. Gated agents:write (it mutates
+  // durable state). Idempotent — deleting a gone room still 200s — so the UI can
+  // optimistically drop the row. We also evict the in-memory channel so any
+  // lingering SSE subscriber stops and the seq counter can't be reused.
+  router.delete('/:id', async (c) => {
+    if (!(await hasWarroomWrite(c.get('principal')))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
+    const meetingId = c.req.param('id');
+    await deleteMeeting(meetingId);
+    removeChannel(meetingId);
+    void writeAudit({
+      action: 'warroom_deleted',
+      detail: { meetingId },
+      result: 'ok',
+    });
+    return c.json({ status: 'deleted' });
   });
 
   return router;

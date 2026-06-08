@@ -131,7 +131,9 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
   // Persist + broadcast (SSE) + relay (push) a system note in one place.
   const sysNote = async (text: string) => {
     const note = await publishTurn(meetingId, 'system', 'system', text);
-    channel.emit({ type: 'system_note', text: note.content });
+    // Carry the persisted turn seq so the dashboard keys this note as `s<seq>`
+    // and never renders it twice (once from this SSE emit, once from /history).
+    channel.emit({ type: 'system_note', text: note.content, seq: note.seq });
     await relay({ kind: 'system', text: note.content });
   };
 

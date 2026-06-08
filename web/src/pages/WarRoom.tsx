@@ -4,7 +4,6 @@ import { hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
-import { Badge } from '../components/Badge';
 import { toast } from '../components/Toast';
 
 // Pull a human-readable error out of a non-2xx fetch Response. Prefers the
@@ -23,6 +22,8 @@ interface Room {
   agents: string[];
   status: 'live' | 'ended';
   createdAt?: string;
+  lastActivityAt?: string;
+  preview?: string;
 }
 
 // Wire shape of GET /warroom -> { meetings }. Mirrors Meeting in
@@ -34,6 +35,8 @@ interface Meeting {
   participants?: string[];
   status?: 'active' | 'ended';
   createdAt?: string;
+  lastActivityAt?: string;
+  preview?: string;
 }
 
 function meetingToRoom(m: Meeting): Room {
@@ -43,6 +46,8 @@ function meetingToRoom(m: Meeting): Room {
     agents: m.participants ?? [],
     status: m.status === 'ended' ? 'ended' : 'live',
     createdAt: m.createdAt,
+    lastActivityAt: m.lastActivityAt,
+    preview: m.preview,
   };
 }
 
@@ -56,24 +61,119 @@ interface WRMessage {
   streaming?: boolean;
 }
 
+// Wire shape of one /history turn.
+interface HistoryTurn {
+  seq: number;
+  speaker: string;
+  type: 'user' | 'agent' | 'system';
+  content: string;
+  ts?: string;
+  agentId?: string;
+}
+
+// A committed (persisted) turn keys as `s<seq>`, so the same turn arriving from
+// the SSE stream AND from /history polling collapses to one bubble.
+function turnToMessage(t: HistoryTurn): WRMessage {
+  return {
+    id: `s${t.seq}`,
+    from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
+    type: t.type,
+    text: t.content,
+    ts: Date.parse(t.ts ?? '') || Date.now(),
+  };
+}
+
+/**
+ * Merge committed (persisted) turns into the current message list. This is the
+ * single reconcile path for the SSE echo, the agent_done finaliser, the initial
+ * history load, AND the /history poll, so every source agrees:
+ *  - committed turns dedupe by their `s<seq>` id (never doubled),
+ *  - a just-sent optimistic user bubble (`local:`) is dropped once its committed
+ *    twin (same text) lands, so the message never flickers or duplicates,
+ *  - a streaming `live:<agent>` bubble is dropped once that agent's committed
+ *    reply lands, so a stalled SSE stream can't leave a stuck "typing…".
+ */
+function reconcileMessages(prev: WRMessage[], incoming: WRMessage[]): WRMessage[] {
+  const byId = new Map(prev.map((m) => [m.id, m]));
+  const finishedAgents = new Set<string>();
+  const localsToDrop = new Set<string>();
+
+  for (const m of incoming) {
+    if (byId.has(m.id)) continue;
+    byId.set(m.id, m);
+    if (m.type === 'agent') finishedAgents.add(m.from);
+    if (m.type === 'user') {
+      // Retire exactly one matching optimistic bubble (one-to-one, so sending
+      // the same text twice still shows two messages).
+      for (const c of byId.values()) {
+        if (c.id.startsWith('local:') && !localsToDrop.has(c.id) && c.text.trim() === m.text.trim()) {
+          localsToDrop.add(c.id);
+          break;
+        }
+      }
+    }
+  }
+
+  const out: WRMessage[] = [];
+  for (const m of byId.values()) {
+    if (localsToDrop.has(m.id)) continue;
+    if (m.id.startsWith('live:') && finishedAgents.has(m.from)) continue;
+    out.push(m);
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return out;
+}
+
+// Compact relative time for the room list ("just now", "5m ago", date).
+function timeAgo(iso?: string): string {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (s < 45) return 'just now';
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  if (d < 7) return `${d}d ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+// What to title a room row: the first message (most useful), else a meaningful
+// custom topic, else a neutral placeholder — never a wall of identical defaults.
+function roomTitle(r: Room): string {
+  const preview = r.preview?.trim();
+  if (preview) return preview;
+  const topic = r.topic?.trim();
+  if (topic && topic.toLowerCase() !== 'war room') return topic;
+  return 'Untitled room';
+}
+
 export function WarRoom() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null);
   const [messages, setMessages] = useState<WRMessage[]>([]);
   const [input, setInput] = useState('');
-  const [connected, setConnected] = useState(false);
   const [topic, setTopic] = useState('');
   const [selectedAgents, setSelectedAgents] = useState<string[]>(['main', 'ops']);
   const [availableAgents, setAvailableAgents] = useState<{ id: string; displayName: string }[]>([]);
   const [creating, setCreating] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const localSeq = useRef(0);
 
-  // War Room mutations (create/turn/end) require agents:write server-side, so
-  // the End Session control is hidden for principals who lack it (re-checked on
-  // the backend regardless).
+  // War Room mutations (create/turn/end/delete) require agents:write server-side,
+  // so the write controls (End Session, Delete) are hidden for principals who
+  // lack it (re-checked on the backend regardless).
   const canWrite = hasCapability('agents:write');
+
+  const selectedRoomObj = rooms.find((r) => r.id === selectedRoom);
+  const selectedStatus = selectedRoomObj?.status;
 
   useEffect(() => {
     loadRooms();
@@ -86,6 +186,34 @@ export function WarRoom() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  // History polling — the RELIABLE transport. The SSE stream is a latency
+  // nicety, but `text/event-stream` is buffered by the edge/proxy in front of
+  // the API, so it often never reaches the browser. Polling /history (plain
+  // JSON, always delivered) as the source of truth is what makes the room show
+  // the user's message and the agents' replies regardless of whether SSE works.
+  // Only poll live rooms (ended rooms gain no turns; the initial load covers
+  // them) and pause while the tab is hidden.
+  useEffect(() => {
+    if (!selectedRoom || selectedStatus === 'ended') return;
+    const roomId = selectedRoom;
+    let cancelled = false;
+    const tick = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const res = await fetch(`/api/warroom/${roomId}/history`, {
+          headers: { Authorization: `Bearer ${getToken()}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const turns: HistoryTurn[] = data.turns ?? [];
+        if (cancelled) return;
+        setMessages((prev) => reconcileMessages(prev, turns.map(turnToMessage)));
+      } catch { /* transient — the next tick retries */ }
+    };
+    const id = setInterval(tick, 2500);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [selectedRoom, selectedStatus]);
 
   async function loadRooms() {
     try {
@@ -106,56 +234,33 @@ export function WarRoom() {
     } catch { toast('Could not load war rooms', 'error'); }
   }
 
-  // Insert or replace a message by id, so a streamed reply finalised by
-  // agent_done and the same turn arriving later via /history never double up.
-  function upsertMessage(msg: WRMessage) {
-    setMessages((prev) => {
-      const i = prev.findIndex((m) => m.id === msg.id);
-      if (i === -1) return [...prev, msg];
-      const next = prev.slice();
-      next[i] = msg;
-      return next;
-    });
-  }
-
   async function openRoom(roomId: string) {
     eventSourceRef.current?.close();
     setSelectedRoom(roomId);
     setMessages([]);
+    setConfirmDelete(null);
     const token = getToken();
 
-    // ORDER MATTERS: attach the live stream FIRST, then load history. If we
-    // loaded history first and attached the stream after, any turn emitted in
-    // the gap between the history snapshot and the stream attaching would be
-    // absent from history AND skipped by the stream (a no-cursor open resumes
-    // from the current event tip), so it would vanish until a full reload.
-    // Attaching first means the stream captures everything from the tip onward;
-    // history below then fills in the past, merged by message id so nothing is
-    // dropped or duplicated.
-    //
-    // Stream lives at /api/warroom/:id/stream and accepts the token as a query
-    // param (EventSource cannot set an Authorization header). We open with NO
-    // event cursor: the server starts from the current event tip. On a transient
-    // drop, EventSource transparently reconnects and the browser sends the
-    // Last-Event-ID header (the last EVENT seq it saw); the server resumes from
-    // exactly that event seq. NOTE: /history is keyed by the persisted TURN seq,
-    // a DIFFERENT counter from the channel EVENT seq, so we never feed a turn seq
-    // into the stream cursor.
+    // SSE is opened as a best-effort streaming layer. Everything it delivers is
+    // reconciled by message id, so if it never delivers (edge buffering) the
+    // /history poll above still drives the room. We attach it first so any
+    // events between the history snapshot and now are captured.
     const es = new EventSource(`/api/warroom/${roomId}/stream?token=${token}`);
     es.onmessage = (e) => {
       try {
         const event = JSON.parse(e.data);
         switch (event.type) {
-          // The human turn. Agent turns arrive via agent_typing/chunk/done.
+          // The human turn echoed back — reconcile so the optimistic bubble we
+          // already showed collapses into the committed one.
           case 'turn_start': {
             const speaker = String(event.speaker ?? 'user');
-            upsertMessage({
+            setMessages((prev) => reconcileMessages(prev, [{
               id: `s${event.turnId}`,
               from: speaker,
               type: speaker === 'system' ? 'system' : 'user',
               text: String(event.content ?? ''),
               ts: Date.parse(event.ts ?? '') || Date.now(),
-            });
+            }]));
             break;
           }
           // An agent started composing — show a typing bubble.
@@ -181,24 +286,27 @@ export function WarRoom() {
             });
             break;
           }
-          // Reply finished — replace the live bubble with the committed turn.
+          // Reply finished — reconcile drops the live bubble and commits `s<seq>`.
           case 'agent_done': {
             const agentId = String(event.agentId);
-            const text = String(event.text ?? '');
-            const seq = Number(event.seq);
-            setMessages((prev) => {
-              const withoutLive = prev.filter((m) => m.id !== `live:${agentId}`);
-              const committed: WRMessage = { id: `s${seq}`, from: agentId, type: 'agent', text, ts: Date.now() };
-              const i = withoutLive.findIndex((m) => m.id === committed.id);
-              if (i === -1) return [...withoutLive, committed];
-              const next = withoutLive.slice();
-              next[i] = committed;
-              return next;
-            });
+            setMessages((prev) => reconcileMessages(prev, [{
+              id: `s${Number(event.seq)}`,
+              from: agentId,
+              type: 'agent',
+              text: String(event.text ?? ''),
+              ts: Date.now(),
+            }]));
             break;
           }
           case 'system_note': {
-            setMessages((prev) => [...prev, { id: `sys${prev.length}-${Date.now()}`, from: 'system', type: 'system', text: String(event.text ?? ''), ts: Date.now() }]);
+            // Keyed by seq when the note was persisted, so it dedupes against the
+            // same note arriving via /history; transient notes fall back to a
+            // unique id.
+            const seq = Number(event.seq);
+            const id = Number.isFinite(seq) && seq > 0 ? `s${seq}` : `sys-${Date.now()}-${Math.round(performance.now())}`;
+            setMessages((prev) => reconcileMessages(prev, [{
+              id, from: 'system', type: 'system', text: String(event.text ?? ''), ts: Date.now(),
+            }]));
             break;
           }
           // Round finished — clear any leftover empty typing bubbles.
@@ -213,38 +321,19 @@ export function WarRoom() {
         }
       } catch { /* skip malformed event */ }
     };
-    es.onerror = () => { setConnected(false); };
-    es.onopen = () => { setConnected(true); };
+    es.onerror = () => { /* EventSource auto-reconnects; polling covers the gap */ };
     eventSourceRef.current = es;
 
-    // Now load the past transcript and MERGE it under whatever live events the
-    // stream may already have delivered (by message id, so a turn present in both
-    // history and the live stream is never duplicated, and a live turn that
-    // arrived during this fetch is never clobbered). Sorted by timestamp so the
-    // merged transcript reads in order.
+    // Load the past transcript and merge it under whatever the stream/poll have
+    // delivered (by message id, so nothing is dropped or duplicated).
     try {
       const res = await fetch(`/api/warroom/${roomId}/history`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         const data = await res.json();
-        const turns: Array<{ seq: number; speaker: string; type: 'user' | 'agent' | 'system'; content: string; ts?: string; agentId?: string }> = data.turns ?? [];
-        setMessages((prev) => {
-          const byId = new Map(prev.map((m) => [m.id, m]));
-          for (const t of turns) {
-            const id = `s${t.seq}`;
-            if (!byId.has(id)) {
-              byId.set(id, {
-                id,
-                from: t.type === 'agent' ? (t.agentId || t.speaker) : t.speaker,
-                type: t.type,
-                text: t.content,
-                ts: Date.parse(t.ts ?? '') || Date.now(),
-              });
-            }
-          }
-          return [...byId.values()].sort((a, b) => a.ts - b.ts);
-        });
+        const turns: HistoryTurn[] = data.turns ?? [];
+        setMessages((prev) => reconcileMessages(prev, turns.map(turnToMessage)));
       } else if (res.status !== 404) {
         toast('Could not load the room transcript', 'error');
       }
@@ -264,6 +353,7 @@ export function WarRoom() {
       });
       if (res.ok) {
         const meeting: Meeting = await res.json();
+        setTopic('');
         await loadRooms();
         if (meeting.meetingId) openRoom(meeting.meetingId);
       } else {
@@ -275,15 +365,20 @@ export function WarRoom() {
   }
 
   async function sendMessage() {
-    if (!input.trim() || !selectedRoom) return;
-    const token = getToken();
     const text = input.trim();
-    // Turns are posted to /api/warroom/:id/turn with { speaker, content }. The
-    // server echoes the turn back over the SSE stream, so we don't append here.
-    // Surface failures (e.g. posting to an ended room 409s) instead of silently
-    // dropping the message, and keep the input so the user can retry.
+    if (!text || !selectedRoom) return;
+    const token = getToken();
+    const roomId = selectedRoom;
+
+    // Optimistic render: show the message instantly so the room never feels
+    // dead while the POST + agent round-trip runs. The SSE echo or the next
+    // /history poll supersedes this bubble (same text => reconciled away).
+    const localId = `local:${++localSeq.current}`;
+    setMessages((prev) => [...prev, { id: localId, from: 'dashboard', type: 'user', text, ts: Date.now() }]);
+    setInput('');
+    setSending(true);
     try {
-      const res = await fetch(`/api/warroom/${selectedRoom}/turn`, {
+      const res = await fetch(`/api/warroom/${roomId}/turn`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ speaker: 'dashboard', content: text }),
@@ -291,18 +386,25 @@ export function WarRoom() {
       if (!res.ok) {
         const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
         toast(`Message not sent. ${msg}`, 'error');
+        // Roll back the optimistic bubble and restore the text so the user can retry.
+        setMessages((prev) => prev.filter((m) => m.id !== localId));
+        setInput(text);
+        setSending(false);
         return;
       }
-      setInput('');
+      // Refresh the list so the row's preview/timestamp reflect this message.
+      void loadRooms();
     } catch {
       toast('Message not sent. Network error', 'error');
+      setMessages((prev) => prev.filter((m) => m.id !== localId));
+      setInput(text);
     }
+    setSending(false);
   }
 
   // End the open room. POST /:id/end is gated agents:write server-side. On
   // success we refresh the list (so its badge flips to "ended") and re-open the
-  // same room so the stream's meeting_ended note + the now-disabled composer
-  // reflect the new state.
+  // same room so the now-disabled composer reflects the new state.
   async function endRoom() {
     if (!selectedRoom) return;
     setEnding(true);
@@ -326,6 +428,34 @@ export function WarRoom() {
     setEnding(false);
   }
 
+  // Permanently delete a room. DELETE /:id is gated agents:write server-side and
+  // is idempotent, so we drop the row optimistically on success.
+  async function deleteRoom(roomId: string) {
+    setDeletingId(roomId);
+    try {
+      const res = await fetch(`/api/warroom/${roomId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
+      if (res.ok) {
+        toast('Room deleted', 'success');
+        if (selectedRoom === roomId) {
+          eventSourceRef.current?.close();
+          setSelectedRoom(null);
+          setMessages([]);
+        }
+        setRooms((prev) => prev.filter((r) => r.id !== roomId));
+      } else {
+        const msg = await responseError(res, 'Could not delete room');
+        toast(msg, 'error');
+      }
+    } catch {
+      toast('Could not delete room. Network error', 'error');
+    }
+    setDeletingId(null);
+    setConfirmDelete(null);
+  }
+
   return (
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
       <div class="mb-4">
@@ -341,7 +471,7 @@ export function WarRoom() {
               <input
                 value={topic}
                 onInput={(e) => setTopic((e.target as HTMLInputElement).value)}
-                placeholder="Room topic..."
+                placeholder="Room topic (optional)..."
                 class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-1.5 text-body-sm outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted"
               />
               <div class="flex flex-wrap gap-1.5 mb-1">
@@ -358,26 +488,73 @@ export function WarRoom() {
                   );
                 })}
               </div>
-              <Button variant="primary" size="sm" class="w-full" loading={creating} onClick={createRoom}>
+              <Button variant="primary" size="sm" class="w-full" loading={creating} disabled={selectedAgents.length === 0} onClick={createRoom}>
                 Create Room
               </Button>
             </div>
           </div>
           <div class="flex-1 overflow-y-auto p-2 space-y-1">
-            {rooms.map((r) => (
-              <button
-                key={r.id}
-                onClick={() => openRoom(r.id)}
-                class={`w-full text-left px-3 py-2.5 rounded-lg transition-colors text-body-sm
-                  ${selectedRoom === r.id ? 'bg-primary/10 text-primary font-medium' : 'text-secondary hover:bg-surface-hover'}`}
-              >
-                <div class="flex items-center gap-2">
-                  <Badge variant={r.status === 'live' ? 'success' : 'muted'}>{r.status}</Badge>
-                  <span class="truncate">{r.topic ?? r.id}</span>
+            {rooms.map((r) => {
+              const isSel = selectedRoom === r.id;
+              const confirming = confirmDelete === r.id;
+              return (
+                <div key={r.id} class="group relative">
+                  <button
+                    onClick={() => openRoom(r.id)}
+                    class={`w-full text-left px-3 py-2.5 pr-9 rounded-lg transition-colors
+                      ${isSel ? 'bg-primary/10' : 'hover:bg-surface-hover'}`}
+                  >
+                    <div class="flex items-center gap-2">
+                      {r.status === 'live'
+                        ? <span class="w-1.5 h-1.5 rounded-full bg-success shrink-0" title="Active" />
+                        : <span class="text-overline text-muted uppercase tracking-wide shrink-0">ended</span>}
+                      <span class={`truncate text-body-sm font-medium ${isSel ? 'text-primary' : 'text-primary'}`}>
+                        {roomTitle(r)}
+                      </span>
+                    </div>
+                    <p class="text-caption text-muted mt-0.5 truncate">
+                      {timeAgo(r.lastActivityAt ?? r.createdAt)}
+                      {r.agents?.length ? ` · ${r.agents.join(', ')}` : ''}
+                    </p>
+                  </button>
+
+                  {canWrite && !confirming && (
+                    <button
+                      type="button"
+                      title="Delete room"
+                      aria-label="Delete room"
+                      onClick={(e) => { e.stopPropagation(); setConfirmDelete(r.id); }}
+                      class="absolute top-2 right-1.5 p-1 rounded-md text-muted opacity-0 group-hover:opacity-100 hover:text-danger hover:bg-danger/10 transition-all"
+                    >
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6" />
+                      </svg>
+                    </button>
+                  )}
+
+                  {confirming && (
+                    <div class="absolute inset-0 flex items-center gap-2 px-3 bg-surface/95 backdrop-blur-sm rounded-lg border border-danger/30">
+                      <span class="text-caption text-secondary mr-auto truncate">Delete this room?</span>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setConfirmDelete(null); }}
+                        class="text-caption text-muted hover:text-primary px-1.5 py-0.5"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); deleteRoom(r.id); }}
+                        disabled={deletingId === r.id}
+                        class="text-caption font-medium text-danger hover:bg-danger/10 rounded px-1.5 py-0.5 disabled:opacity-50"
+                      >
+                        {deletingId === r.id ? 'Deleting…' : 'Delete'}
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <p class="text-caption text-muted mt-0.5">{r.agents?.join(', ')}</p>
-              </button>
-            ))}
+              );
+            })}
             {rooms.length === 0 && (
               <p class="text-caption text-muted text-center py-4">No rooms yet</p>
             )}
@@ -388,35 +565,37 @@ export function WarRoom() {
           {selectedRoom ? (
             <>
               <div class="px-4 py-3 border-b border-border flex items-center gap-2">
-                <span class={`w-2 h-2 rounded-full ${connected ? 'bg-success' : 'bg-danger'}`} />
+                <span class={`w-2 h-2 rounded-full ${selectedStatus === 'live' ? 'bg-success' : 'bg-muted'}`} />
                 <span class="text-body-sm font-medium text-primary truncate">
-                  {rooms.find((r) => r.id === selectedRoom)?.topic || 'War Room'}
+                  {selectedRoomObj ? roomTitle(selectedRoomObj) : 'War Room'}
                 </span>
-                {(() => {
-                  const agents = rooms.find((r) => r.id === selectedRoom)?.agents ?? [];
-                  return agents.length > 0
-                    ? <span class="text-caption text-muted truncate">· {agents.join(', ')}</span>
-                    : null;
-                })()}
-                {(() => {
-                  // End Session: only for principals with agents:write, and only
-                  // while the room is still live (an ended room has nothing to end).
-                  const room = rooms.find((r) => r.id === selectedRoom);
-                  if (!canWrite || !room || room.status !== 'live') return null;
-                  return (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="ml-auto"
-                      loading={ending}
-                      onClick={endRoom}
-                    >
-                      End Session
-                    </Button>
-                  );
-                })()}
+                {selectedRoomObj?.agents?.length
+                  ? <span class="text-caption text-muted truncate">· {selectedRoomObj.agents.join(', ')}</span>
+                  : null}
+                {selectedStatus === 'ended' && (
+                  <span class="text-overline text-muted uppercase tracking-wide">ended</span>
+                )}
+                {canWrite && selectedStatus === 'live' && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    class="ml-auto"
+                    loading={ending}
+                    onClick={endRoom}
+                  >
+                    End Session
+                  </Button>
+                )}
               </div>
+
               <div class="flex-1 overflow-y-auto p-4 space-y-3">
+                {messages.length === 0 && (
+                  <div class="h-full flex items-center justify-center">
+                    <p class="text-caption text-muted text-center">
+                      No messages yet. Say hello, or @tag an agent to start.
+                    </p>
+                  </div>
+                )}
                 {messages.map((m) => (
                   <div key={m.id ?? m.ts} class={`flex ${m.type === 'user' ? 'justify-end' : 'justify-start'}`}>
                     <div class={`max-w-[75%] rounded-xl px-4 py-3 text-body-sm
@@ -434,13 +613,15 @@ export function WarRoom() {
                 ))}
                 <div ref={messagesEndRef} />
               </div>
-              {(() => {
-                const ags = rooms.find((r) => r.id === selectedRoom)?.agents ?? [];
-                if (!ags.length) return null;
-                return (
-                  <div class="px-4 pt-3 -mb-1 flex flex-wrap items-center gap-1.5">
+
+              {/* Composer: tag helper + input in one bordered block with clean
+                  spacing (the old negative margin made the chips overlap the
+                  input). The whole block is disabled once the room has ended. */}
+              <div class="border-t border-border p-4 space-y-2">
+                {selectedStatus === 'live' && selectedRoomObj?.agents?.length ? (
+                  <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-caption text-muted mr-1">Tag an agent to direct your question:</span>
-                    {ags.map((a) => (
+                    {selectedRoomObj.agents.map((a) => (
                       <button
                         key={a}
                         type="button"
@@ -451,20 +632,21 @@ export function WarRoom() {
                       </button>
                     ))}
                   </div>
-                );
-              })()}
-              <form
-                onSubmit={(e) => { e.preventDefault(); sendMessage(); }}
-                class="p-4 border-t border-border flex gap-3"
-              >
-                <input
-                  value={input}
-                  onInput={(e) => setInput((e.target as HTMLInputElement).value)}
-                  placeholder="Message the room, or @tag an agent..."
-                  class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted"
-                />
-                <Button type="submit" disabled={!input.trim()}>Send</Button>
-              </form>
+                ) : null}
+                <form
+                  onSubmit={(e) => { e.preventDefault(); sendMessage(); }}
+                  class="flex gap-3"
+                >
+                  <input
+                    value={input}
+                    onInput={(e) => setInput((e.target as HTMLInputElement).value)}
+                    placeholder={selectedStatus === 'ended' ? 'This session has ended' : 'Message the room, or @tag an agent...'}
+                    disabled={selectedStatus === 'ended'}
+                    class="flex-1 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50 placeholder:text-muted disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <Button type="submit" loading={sending} disabled={!input.trim() || selectedStatus === 'ended'}>Send</Button>
+                </form>
+              </div>
             </>
           ) : (
             <div class="flex-1 flex items-center justify-center">

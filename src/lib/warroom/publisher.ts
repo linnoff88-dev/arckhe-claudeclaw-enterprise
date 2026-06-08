@@ -1,7 +1,7 @@
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../state/ddb.js';
 import type { WarroomTurn, WarroomEvent } from './types.js';
-import { getMeeting } from './meetings-repo.js';
+import { getMeeting, touchMeetingActivity } from './meetings-repo.js';
 
 const TURNS_TABLE = process.env.TABLE_WARROOM_TURNS ?? 'claudeclaw-warroom-turns';
 const MEETINGS_TABLE = process.env.TABLE_WARROOM_MEETINGS ?? 'claudeclaw-warroom-meetings';
@@ -50,6 +50,15 @@ export async function publishTurn(
     agentId,
   };
   await writeTurn(turn);
+  // Denormalize recency + the first-message preview onto the meeting so the room
+  // list shows a real title + timestamp. Fire-and-forget: never fail the turn
+  // write on a list-cosmetics update. Preview only from user turns (the first
+  // one wins via if_not_exists server-side).
+  void touchMeetingActivity(
+    meetingId,
+    turn.ts,
+    type === 'user' ? content.slice(0, 140) : undefined,
+  ).catch(() => {});
   return turn;
 }
 

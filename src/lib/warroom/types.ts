@@ -9,6 +9,12 @@ export interface Meeting {
   importMemoriesFrom?: string[];
   createdAt: string;
   endedAt?: string;
+  // Denormalized list-view fields (set lazily on each turn, see
+  // touchMeetingActivity): the first user message, so the room list can show
+  // what a room is about instead of a repeated default title, and the last-turn
+  // timestamp so rooms sort/label by recency rather than creation time.
+  preview?: string;
+  lastActivityAt?: string;
 }
 
 export interface WarroomTurn {

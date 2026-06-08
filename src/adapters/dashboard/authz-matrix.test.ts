@@ -87,6 +87,7 @@ vi.mock('../../lib/warroom/meetings-repo.js', () => ({
   createMeeting: () => Promise.resolve({ meetingId: 'm1', status: 'active' }),
   getMeeting: () => Promise.resolve({ meetingId: 'm1', status: 'active' }),
   endMeeting: () => Promise.resolve(),
+  deleteMeeting: () => Promise.resolve(),
   addParticipant: () => Promise.resolve(1),
   removeParticipant: () => Promise.resolve(1),
   listMyMeetings: () => Promise.resolve([]),
@@ -97,6 +98,7 @@ vi.mock('../../lib/warroom/publisher.js', () => ({
 }));
 vi.mock('../../lib/warroom/events.js', () => ({
   getChannel: () => ({ emit: () => {}, since: () => [], subscribe: () => () => {}, latestSeq: 0 }),
+  removeChannel: () => {},
 }));
 vi.mock('../../lib/warroom/orchestrator.js', () => ({
   orchestrateWarroomTurn: () => Promise.resolve(),
@@ -283,6 +285,12 @@ const ROUTES: RouteCase[] = [
     cap: 'agents:write',
     minTier: 'operator',
     run: (t) => call(buildWarroomRouter, '/api/warroom', '/m1/end', 'POST', t),
+  },
+  {
+    name: 'War Room delete (DELETE /:id)',
+    cap: 'agents:write',
+    minTier: 'operator',
+    run: (t) => call(buildWarroomRouter, '/api/warroom', '/m1', 'DELETE', t),
   },
   // ── Posture reads: posture:read (operator+). ───────────────────────────────
   {

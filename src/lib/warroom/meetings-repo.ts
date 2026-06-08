@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { GetCommand, PutCommand, UpdateCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+  ScanCommand,
+  QueryCommand,
+  DeleteCommand,
+  BatchWriteCommand,
+} from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../state/ddb.js';
 import type { Meeting } from './types.js';
 
 const TABLE = process.env.TABLE_WARROOM_MEETINGS ?? 'claudeclaw-warroom-meetings';
+const TURNS_TABLE = process.env.TABLE_WARROOM_TURNS ?? 'claudeclaw-warroom-turns';
 
 export async function createMeeting(args: {
   createdBy: string;
@@ -84,6 +93,79 @@ export async function removeParticipant(meetingId: string, userId: string): Prom
   return (result.Attributes as Meeting).membershipVersion;
 }
 
+/**
+ * Stamp recency (and, once, the first-message preview) onto the meeting META row
+ * so the room list can render a meaningful title + timestamp without scanning
+ * every transcript. lastActivityAt is bumped on every turn; preview is written
+ * once via if_not_exists, so it captures the FIRST user message and never gets
+ * overwritten by later turns. Called fire-and-forget from publishTurn — a
+ * failure here must never fail the turn write.
+ */
+export async function touchMeetingActivity(
+  meetingId: string,
+  ts: string,
+  preview?: string,
+): Promise<void> {
+  const names: Record<string, string> = {};
+  const values: Record<string, unknown> = { ':t': ts };
+  let expr = 'SET lastActivityAt = :t';
+  if (preview !== undefined && preview !== '') {
+    names['#p'] = 'preview';
+    values[':p'] = preview;
+    expr += ', #p = if_not_exists(#p, :p)';
+  }
+  await ddb().send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: `MEETING#${meetingId}`, SK: 'META' },
+      UpdateExpression: expr,
+      ...(Object.keys(names).length ? { ExpressionAttributeNames: names } : {}),
+      ExpressionAttributeValues: values,
+    }),
+  );
+}
+
+/**
+ * Permanently delete a meeting and its transcript. Removes the transcript rows
+ * first (paged + batched), then the META row, so a partial failure leaves the
+ * meeting listable for a retry rather than orphaning turns under a meeting that
+ * has vanished. Idempotent: deleting an already-gone meeting is a no-op.
+ */
+export async function deleteMeeting(meetingId: string): Promise<void> {
+  let lastKey: Record<string, unknown> | undefined;
+  do {
+    const out = await ddb().send(
+      new QueryCommand({
+        TableName: TURNS_TABLE,
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': `MEETING#${meetingId}` },
+        ProjectionExpression: 'PK, SK',
+        ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
+        Limit: 100,
+      }),
+    );
+    const items = (out.Items ?? []) as Array<{ PK: string; SK: string }>;
+    for (let i = 0; i < items.length; i += 25) {
+      const chunk = items.slice(i, i + 25);
+      await ddb().send(
+        new BatchWriteCommand({
+          RequestItems: {
+            [TURNS_TABLE]: chunk.map((it) => ({ DeleteRequest: { Key: { PK: it.PK, SK: it.SK } } })),
+          },
+        }),
+      );
+    }
+    lastKey = out.LastEvaluatedKey as Record<string, unknown> | undefined;
+  } while (lastKey);
+
+  await ddb().send(
+    new DeleteCommand({
+      TableName: TABLE,
+      Key: { PK: `MEETING#${meetingId}`, SK: 'META' },
+    }),
+  );
+}
+
 export async function listMyMeetings(userId: string, limit = 20): Promise<Meeting[]> {
   const out = await ddb().send(
     new ScanCommand({
@@ -93,5 +175,10 @@ export async function listMyMeetings(userId: string, limit = 20): Promise<Meetin
       Limit: limit * 10,
     }),
   );
-  return ((out.Items ?? []) as Meeting[]).slice(0, limit);
+  // Most-recently-active first (fall back to createdAt for rooms that predate
+  // the lastActivityAt denormalization), so the list reads newest-at-top.
+  const recency = (m: Meeting) => Date.parse(m.lastActivityAt ?? m.createdAt ?? '') || 0;
+  return ((out.Items ?? []) as Meeting[])
+    .sort((a, b) => recency(b) - recency(a))
+    .slice(0, limit);
 }

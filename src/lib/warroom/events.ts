@@ -14,7 +14,10 @@ export type WarRoomEvent =
   | { type: 'agent_chunk'; agentId: string; delta: string }
   | { type: 'agent_done'; agentId: string; text: string; seq: number }
   | { type: 'turn_complete'; turnId: string }
-  | { type: 'system_note'; text: string }
+  // seq is the persisted turn seq when the note was also written to history, so
+  // the client can key it as `s<seq>` and dedupe it against the same note
+  // arriving via /history polling. Omitted for purely transient notes.
+  | { type: 'system_note'; text: string; seq?: number }
   | { type: 'meeting_ended'; meetingId: string }
   | { type: 'ping' };
 
