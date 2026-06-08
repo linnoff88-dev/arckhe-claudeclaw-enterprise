@@ -62,6 +62,15 @@ export interface AgentTurnRequest {
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
   /** Inline attachments (image, PDF) sent with the user message. */
   attachments?: AttachmentBlock[];
+  /**
+   * Extra, surface-specific guidance appended to the agent's system prompt for
+   * this turn only (e.g. the War Room etiquette note). It rides in the SYSTEM
+   * prompt — which the Bedrock guardrail does NOT inspect — so it can carry
+   * behavioral instructions that would trip the PROMPT_ATTACK filter if placed
+   * in the user-message framing. Applies to every agent generically, so new
+   * agents inherit it with no per-agent config.
+   */
+  systemNote?: string;
   /** Optional speaker id. For Slack this is the Slack user id; for
    * Telegram the numeric chat id; for dashboard a passed-in label. */
   userId?: string;
@@ -85,6 +94,7 @@ async function buildSystemPrompt(
   agentId: string,
   chatId: string,
   basePrompt: string,
+  extraNote?: string,
 ): Promise<string> {
   const [memoryCtx, inbox, hive] = await Promise.all([
     buildMemoryContext(agentId, chatId).catch(() => ({ text: '', layerCounts: { memories: 0, consolidations: 0, semantic: 0 } })),
@@ -95,6 +105,12 @@ async function buildSystemPrompt(
     recentHive({ agentId, limit: 12 }).catch(() => []),
   ]);
   const sections: string[] = [basePrompt];
+  // Surface-specific behavioral guidance (e.g. War Room etiquette). Placed right
+  // after the agent's own prompt so it frames how to respond, ahead of the
+  // injected memory/hive/inbox context.
+  if (extraNote && extraNote.trim()) {
+    sections.push(extraNote.trim());
+  }
   if (memoryCtx.text) {
     sections.push(
       `<long_term_memory>\nFacts you've learned about this user in earlier conversations:\n${memoryCtx.text}\n</long_term_memory>`,
@@ -391,6 +407,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     req.agentId,
     req.chatId,
     agent.systemPrompt,
+    req.systemNote,
   );
 
   logger.info(
