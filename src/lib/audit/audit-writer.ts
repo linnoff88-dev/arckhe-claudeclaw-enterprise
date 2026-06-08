@@ -123,6 +123,11 @@ export interface AuditEvent {
     | 'jarvis_canary_add'
     | 'jarvis_canary_remove'
     | 'iam_apply'
+    // Cost remediation: a real AWS mutation applied from the Cost tab (delete
+    // NAT/LB/volume/endpoint, release EIP). 'blocked' = pre-flight refused or
+    // the arm gate was off, so nothing was touched.
+    | 'cost_remediation_applied'
+    | 'cost_remediation_blocked'
     // Wave 4a: magic-link passwordless auth + RBAC member lifecycle. Every
     // privilege-changing action audits; the always-audited subset below makes
     // sure an attacker tripping audit_log_disabled cannot hide invites, role

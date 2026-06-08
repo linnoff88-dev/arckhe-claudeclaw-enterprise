@@ -936,10 +936,36 @@ export class IamStack extends Stack implements IamOutputs {
           'ec2:DescribeAddresses',
           'ec2:DescribeVolumes',
           'elasticloadbalancing:DescribeLoadBalancers',
+          // Waste scan also flags ClaudeClaw log groups with no retention.
+          'logs:DescribeLogGroups',
         ],
         resources: ['*'],
       }),
     );
+
+    // ─── Cost remediation: WRITE, off by default (out-of-band policy) ─
+    // POST /api/cost/remediate (src/lib/aws/cost-remediation.ts) deletes/
+    // releases ONE idle resource from the Cost tab. These are the only cost
+    // actions that MUTATE AWS, so they are deliberately NOT granted to the task
+    // role here. They live in a customer-managed policy `CCE-CostRemediation`
+    // that is created and attached OUT OF BAND (like CCE-Playground-NonAnthropic
+    // Invoke and CCE-IamCopilot — the role's inline budget is full), so the
+    // grant can be detached to revoke without a deploy. Until it is attached AND
+    // runtime-config cost/remediation_enabled === 'true', the route is inert.
+    // The policy document (source of truth):
+    //   Allow ec2:ReleaseAddress, ec2:DeleteVolume, ec2:DeleteNatGateway,
+    //         ec2:DeleteVpcEndpoints, ec2:DescribeRouteTables,
+    //         ec2:DescribeVpcEndpoints,
+    //         elasticloadbalancing:DeleteLoadBalancer,
+    //         elasticloadbalancing:DescribeTargetGroups,
+    //         elasticloadbalancing:DescribeTargetHealth,
+    //         logs:PutRetentionPolicy   (set-log-retention; the executor hard-
+    //                                    scopes to /claudeclaw/ groups in code)
+    //   on Resource "*" (these EC2/ELB/logs actions do not support resource scoping).
+    // Arm:    aws iam create-policy --policy-name CCE-CostRemediation ... &&
+    //         aws iam attach-role-policy --role-name <taskRole> --policy-arn ...
+    //         then set cost/remediation_enabled=true in runtime-config.
+    // Revoke: detach the policy (immediate) and/or flip the flag off.
 
     // ─── CDK drift detection (drift-watch worker) ────────────────────
     // Read-only: starts + reads CloudFormation drift detection so out-of-band

@@ -6,10 +6,19 @@
  *   GET /risks    waste scan: idle/duplicate NAT, redundant VPC endpoints,
  *                 unattached EIPs, orphaned EBS, surplus load balancers, each
  *                 with an approximate recoverable amount.
+ *   POST /report  on-demand AI cost report: a Bedrock analyst explains the bill
+ *                 in plain English (what each service does + whether you need
+ *                 it), ranks optimizations, and emits a paste-ready AWS CLI plan
+ *                 for Claude Code. Read-only (cost:read); not cached.
+ *   GET  /remediation/status  (cost:read) whether Apply is armed.
+ *   POST /remediate           (cost:write + arm flag + confirm) the ONLY route
+ *                 that mutates AWS: deletes/releases ONE idle resource after a
+ *                 pre-flight idleness re-check and confirms it via a post-verify.
+ *                 Audited. Disabled by default; IAM perms live in a detached policy.
  *
- * Reads are operator+ (same bar as the cost cap). There are NO write paths.
- * Both readers fail soft: a denied API returns `available: false` with a
- * note, never a 500.
+ * Reads are operator+ (same bar as the cost cap). The only write path is
+ * /remediate, gated as above. The readers fail soft: a denied API returns
+ * `available: false` with a note, never a 500.
  *
  * Both responses are cached in-process. Cost Explorer bills ~$0.01 per call
  * and its data only settles daily, so re-querying on every page load would be
@@ -31,6 +40,16 @@ import {
   type CostSummary,
   type CostRisksResult,
 } from '../../lib/aws/cost-reader.js';
+import { generateCostReport, type CostReport } from '../../lib/aws/cost-analyst.js';
+import {
+  remediate,
+  REMEDIATION_ACTIONS,
+  type RemediationAction,
+  type RemediationRequest,
+} from '../../lib/aws/cost-remediation.js';
+import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
+import { getConfig } from '../../lib/state/runtime-config-repo.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { runCostWatchOnce } from '../../workers/cost-watch.js';
 
 type CostEnv = { Variables: { principal: TokenPrincipal } };
@@ -40,6 +59,12 @@ const RISKS_TTL_MS = 30 * 60 * 1000; // 30m: resource topology changes slowly
 
 let summaryCache: { at: number; data: CostSummary } | null = null;
 let risksCache: { at: number; data: CostRisksResult } | null = null;
+// Single-flight: a report is an expensive multi-second Bedrock call. If a second
+// request lands while one is generating (double-click, two operators), share the
+// in-flight promise instead of firing another paid model call — cost control on
+// the cost tab itself. Not a time cache: a fresh click after one settles still
+// generates a new report.
+let reportInFlight: Promise<CostReport> | null = null;
 
 async function cachedSummary(): Promise<CostSummary> {
   if (summaryCache && Date.now() - summaryCache.at < SUMMARY_TTL_MS) return summaryCache.data;
@@ -55,6 +80,13 @@ async function cachedRisks(): Promise<CostRisksResult> {
   const data = await readCostRisks();
   if (data.available) risksCache = { at: Date.now(), data };
   return data;
+}
+
+// Remediation is armed by a runtime-config flag (default off, fail-closed) so
+// the destructive paths stay inert until the owner deliberately turns them on —
+// and even then the IAM permission to delete lives in a detached managed policy.
+async function remediationEnabled(): Promise<boolean> {
+  return (await getConfig('cost', 'remediation_enabled')) === 'true';
 }
 
 export function buildCostRouter(): Hono<CostEnv> {
@@ -96,6 +128,114 @@ export function buildCostRouter(): Hono<CostEnv> {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn({ errMessage: msg }, 'cost/risks failed');
       return c.json({ error: 'cost risks unavailable' }, 502);
+    }
+  });
+
+  // On-demand AI cost report. Read-only: it reads the same cached summary +
+  // risks the page already shows plus the effective cap, asks a Bedrock analyst
+  // to explain the bill in plain English and produce a paste-ready AWS CLI plan,
+  // and mutates nothing — so it gates on cost:read, not cost:write. It is NOT
+  // cached (each report is a fresh model call, like compliance/analyze) and
+  // returns 502 on a model/parse failure so the UI can show a clean error.
+  router.post('/report', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
+    try {
+      if (!reportInFlight) {
+        reportInFlight = (async () => {
+          const [summary, risks, dailyCapUsd] = await Promise.all([
+            cachedSummary(),
+            cachedRisks(),
+            getEffectiveCostCap(),
+          ]);
+          return generateCostReport({ summary, risks, dailyCapUsd });
+        })().finally(() => {
+          reportInFlight = null;
+        });
+      }
+      return c.json(await reportInFlight);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg }, 'cost/report failed');
+      return c.json({ error: 'cost report generation failed' }, 502);
+    }
+  });
+
+  // Tells the UI whether the Apply controls should be shown at all. Read-only.
+  router.get('/remediation/status', async (c) => {
+    if (!(await principalHasRouteCapability(c.get('principal'), 'cost:read'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:read' }, 403);
+    }
+    return c.json({ enabled: await remediationEnabled() });
+  });
+
+  // Apply ONE remediation against the real AWS account. This is the only cost
+  // route that mutates, so it is gated by ALL of: cost:write, the runtime-config
+  // arm flag, and an explicit confirm:true. The executor itself re-verifies the
+  // resource is idle before touching it and confirms the change afterward, and
+  // every attempt is audited. A successful apply busts the risks cache so the
+  // next scan reflects true AWS state rather than the pre-deletion snapshot.
+  router.post('/remediate', async (c) => {
+    const principal = c.get('principal');
+    if (!(await principalHasRouteCapability(principal, 'cost:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'cost:write' }, 403);
+    }
+    if (!(await remediationEnabled())) {
+      void writeAudit({
+        action: 'cost_remediation_blocked',
+        detail: { reason: 'arm flag off' },
+        userId: principal.hashPrefix16 ?? 'dashboard',
+        operatorLabel: principal.label ?? undefined,
+        surface: 'dashboard',
+        result: 'error',
+      });
+      return c.json(
+        { error: 'remediation is disabled', hint: "set runtime-config cost/remediation_enabled='true' to arm, and attach the CCE-CostRemediation policy" },
+        403,
+      );
+    }
+    const body = await c.req
+      .json<RemediationRequest & { confirm?: boolean }>()
+      .catch(() => ({}) as RemediationRequest & { confirm?: boolean });
+    if (body.confirm !== true) return c.json({ error: 'confirm:true is required' }, 400);
+    if (!body.action || !REMEDIATION_ACTIONS.includes(body.action as RemediationAction)) {
+      return c.json({ error: 'valid action is required', allowed: REMEDIATION_ACTIONS }, 400);
+    }
+    if (!body.resourceId || !body.region) {
+      return c.json({ error: 'region and resourceId are required' }, 400);
+    }
+
+    try {
+      const result = await remediate({
+        action: body.action,
+        region: body.region,
+        resourceId: body.resourceId,
+        ...(typeof body.retentionDays === 'number' ? { retentionDays: body.retentionDays } : {}),
+      });
+      // Only a verified, applied change should move the dashboard's numbers, so
+      // bust the cache only then; a refusal/failure leaves the scan as-is.
+      if (result.status === 'applied' && result.verified) risksCache = null;
+      void writeAudit({
+        action: result.status === 'applied' ? 'cost_remediation_applied' : 'cost_remediation_blocked',
+        detail: {
+          remediationAction: body.action,
+          region: body.region,
+          resourceId: body.resourceId,
+          status: result.status,
+          verified: result.verified,
+          message: result.message,
+        },
+        userId: principal.hashPrefix16 ?? 'dashboard',
+        operatorLabel: principal.label ?? undefined,
+        surface: 'dashboard',
+        result: result.status === 'applied' ? 'ok' : 'error',
+      });
+      return c.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ errMessage: msg, action: body.action }, 'cost/remediate failed');
+      return c.json({ error: 'remediation failed', detail: msg }, 502);
     }
   });
 

@@ -376,6 +376,81 @@ export interface CostRisksResult {
   totalMonthlySavingsUsd: number;
 }
 
+// On-demand AI cost report. Mirrors the CostReport shape in
+// src/lib/aws/cost-analyst.ts (POST /api/cost/report). Dollar figures on the
+// drivers are the authoritative Cost Explorer amounts re-attached server-side,
+// not model output. `available` is false when Cost Explorer data is missing,
+// in which case the prose fields are empty and `note` explains why.
+export type CostNecessity = 'essential' | 'review' | 'likely-waste';
+export interface CostDriver {
+  service: string;
+  monthToDateUsd: number;
+  sharePct: number;
+  whatItIs: string;
+  necessity: CostNecessity;
+  assessment: string;
+  // A cheaper service/config to switch to + rough saving, or '' if none.
+  cheaperAlternative: string;
+}
+// A non-obvious recurring drain the mechanical waste scan misses (data egress,
+// aged snapshots, over-retentive logs, over-provisioning, forgotten resources).
+export interface HiddenCost {
+  title: string;
+  detail: string;
+  estMonthlyUsd: number;
+}
+export interface CostOptimization {
+  title: string;
+  rationale: string;
+  // What to switch TO for a substitution fix, or '' for a plain delete/right-size.
+  alternative: string;
+  estMonthlySavingsUsd: number;
+  // Approximate monthly cost of this line AFTER the change; 0 when unknown.
+  estNewMonthlyUsd: number;
+  effort: 'low' | 'medium' | 'high';
+  priority: 'high' | 'medium' | 'low';
+}
+// Cost remediation: a real AWS mutation applied from the Cost tab. Mirrors
+// RemediationResult in src/lib/aws/cost-remediation.ts. status === 'applied'
+// with verified === true is the ONLY combination that means the change actually
+// landed in AWS; 'refused' means a pre-flight idleness check stopped it
+// (nothing touched), 'failed' means the AWS call errored (e.g. perms not armed).
+export type RemediationAction =
+  | 'release-eip'
+  | 'delete-ebs-volume'
+  | 'delete-nat-gateway'
+  | 'delete-vpc-endpoint'
+  | 'delete-load-balancer'
+  | 'set-log-retention';
+export interface RemediationResult {
+  action: RemediationAction;
+  region: string;
+  resourceId: string;
+  status: 'applied' | 'refused' | 'failed';
+  verified: boolean;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface CostReport {
+  generatedAt: string;
+  modelId: string;
+  generationCostUsd: number;
+  available: boolean;
+  note?: string;
+  headline: string;
+  verdict: 'over-budget' | 'on-track' | 'unknown';
+  totalEstSavingsUsd: number;
+  // Authoritative pre-optimization month-end projection (Cost Explorer run-rate).
+  projectedMonthlyNowUsd: number;
+  // Projected month-end bill after applying the optimizations (now minus capped savings).
+  projectedMonthlyAfterUsd: number;
+  drivers: CostDriver[];
+  hiddenCosts: HiddenCost[];
+  optimizations: CostOptimization[];
+  claudeCodePlan: string;
+}
+
 // IAM copilot. Draft is read-only; apply mutates IAM and is gated server-side
 // (admin + runtime-config iam/apply_enabled + confirm + guardrails).
 export interface IamFinding {
@@ -614,6 +689,24 @@ export const api = {
   cost: {
     summary: (signal?: AbortSignal) => request<CostSummary>('/cost/summary', {}, signal),
     risks: (signal?: AbortSignal) => request<CostRisksResult>('/cost/risks', {}, signal),
+    // On-demand AI cost report (cost:read; operator+). POST so it bypasses the
+    // GET cache — each report is a fresh model call grounded in live spend.
+    report: (signal?: AbortSignal) =>
+      request<CostReport>('/cost/report', { method: 'POST' }, signal),
+    // Whether the Apply (remediation) controls should show — armed server-side.
+    remediationStatus: (signal?: AbortSignal) =>
+      request<{ enabled: boolean }>('/cost/remediation/status', {}, signal),
+    // Apply ONE remediation against real AWS (cost:write + armed). Always sends
+    // confirm:true; the caller is responsible for confirming with the user first.
+    remediate: (
+      req: { action: RemediationAction; region: string; resourceId: string; retentionDays?: number },
+      signal?: AbortSignal,
+    ) =>
+      request<RemediationResult>(
+        '/cost/remediate',
+        { method: 'POST', body: JSON.stringify({ ...req, confirm: true }) },
+        signal,
+      ),
   },
 
   // Rate-limit policies and live usage backed by claudeclaw-rate-limits.

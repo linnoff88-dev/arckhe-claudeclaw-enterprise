@@ -47,6 +47,10 @@ import {
   ElasticLoadBalancingV2Client,
   DescribeLoadBalancersCommand,
 } from '@aws-sdk/client-elastic-load-balancing-v2';
+import {
+  CloudWatchLogsClient,
+  DescribeLogGroupsCommand,
+} from '@aws-sdk/client-cloudwatch-logs';
 import { logger } from '../../observability/logger.js';
 
 const HOME_REGION = process.env.AWS_REGION ?? 'us-east-1';
@@ -60,6 +64,10 @@ const ENDPOINT_AZ_MONTHLY = ENDPOINT_AZ_HOURLY * HOURS_PER_MONTH; // ~$7.30
 const EIP_MONTHLY = 0.005 * HOURS_PER_MONTH; // ~$3.65 per idle public IPv4
 const EBS_GB_MONTHLY = 0.08; // gp3-ish per GB-month
 const ALB_MONTHLY = 0.0225 * HOURS_PER_MONTH; // ~$16.43 base (excludes LCU)
+const LOG_GB_MONTHLY = 0.03; // CloudWatch Logs storage per GB-month
+// Only ever surface (and later remediate) ClaudeClaw-owned log groups — this is
+// a shared account, so aiexpertnetwork / other groups are never listed.
+const CCE_LOG_OWNED = /claudeclaw/i;
 // Cap the region fan-out so the risk scan stays bounded even on a busy account.
 const MAX_REGIONS = 8;
 
@@ -90,27 +98,44 @@ function elb(region: string): ElasticLoadBalancingV2Client {
   return c;
 }
 
+const _logsByRegion = new Map<string, CloudWatchLogsClient>();
+function cwlogs(region: string): CloudWatchLogsClient {
+  let c = _logsByRegion.get(region);
+  if (!c) {
+    c = new CloudWatchLogsClient({ region });
+    _logsByRegion.set(region, c);
+  }
+  return c;
+}
+
 /** Test seam: inject fakes, or pass {} to reset all memoized clients. */
 export function __setCostClients(
   next: {
     ce?: CostExplorerClient | null;
     ec2?: (region: string) => EC2Client;
     elb?: (region: string) => ElasticLoadBalancingV2Client;
+    logs?: (region: string) => CloudWatchLogsClient;
   } = {},
 ): void {
   if ('ce' in next) _ce = next.ce ?? null;
   _ec2ByRegion.clear();
   _elbByRegion.clear();
+  _logsByRegion.clear();
   if (next.ec2) _ec2ByRegionOverride = next.ec2;
   if (next.elb) _elbByRegionOverride = next.elb;
+  if (next.logs) _logsByRegionOverride = next.logs;
 }
 let _ec2ByRegionOverride: ((region: string) => EC2Client) | null = null;
 let _elbByRegionOverride: ((region: string) => ElasticLoadBalancingV2Client) | null = null;
+let _logsByRegionOverride: ((region: string) => CloudWatchLogsClient) | null = null;
 function ec2For(region: string): EC2Client {
   return _ec2ByRegionOverride ? _ec2ByRegionOverride(region) : ec2(region);
 }
 function elbFor(region: string): ElasticLoadBalancingV2Client {
   return _elbByRegionOverride ? _elbByRegionOverride(region) : elb(region);
+}
+function logsFor(region: string): CloudWatchLogsClient {
+  return _logsByRegionOverride ? _logsByRegionOverride(region) : cwlogs(region);
 }
 
 // ── Types ───────────────────────────────────────────────────────────────
@@ -462,8 +487,11 @@ export async function readCostRisks(now: Date = new Date()): Promise<CostRisksRe
     ),
   );
 
-  const risks = perRegion
-    .flat()
+  // CloudWatch log retention is a global-ish, home-region concern (our logs live
+  // there), so scan it once rather than per region. Fails soft to null.
+  const logRisk = await scanLogRetention(HOME_REGION).catch(() => null);
+
+  const risks = [...perRegion.flat(), ...(logRisk ? [logRisk] : [])]
     .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || b.estMonthlySavingsUsd - a.estMonthlySavingsUsd);
   const totalMonthlySavingsUsd = round2(risks.reduce((acc, r) => acc + r.estMonthlySavingsUsd, 0));
 
@@ -473,6 +501,58 @@ export async function readCostRisks(now: Date = new Date()): Promise<CostRisksRe
     regionsScanned: regions,
     risks,
     totalMonthlySavingsUsd,
+  };
+}
+
+/**
+ * ClaudeClaw-owned CloudWatch log groups with NO retention ("never expire").
+ * Unbounded retention is the most common silent AWS cost — every Fargate/Lambda
+ * task defaults to it — and it is the safest thing to fix (setting a retention
+ * is non-destructive to the group and reversible). Scoped strictly to
+ * ClaudeClaw-owned groups so a shared account's groups are never surfaced.
+ * Home region only (that is where our logs live); fails soft.
+ */
+async function scanLogRetention(region: string): Promise<CostRisk | null> {
+  const groups: { name: string; bytes: number }[] = [];
+  let token: string | undefined;
+  try {
+    // Bounded pagination so a huge account can't spin here forever.
+    for (let page = 0; page < 20; page++) {
+      const out = await logsFor(region).send(
+        new DescribeLogGroupsCommand({ limit: 50, nextToken: token }),
+      );
+      for (const g of out.logGroups ?? []) {
+        const name = g.logGroupName ?? '';
+        // Unbounded = retentionInDays unset, AND ours.
+        if (name && g.retentionInDays == null && CCE_LOG_OWNED.test(name)) {
+          groups.push({ name, bytes: g.storedBytes ?? 0 });
+        }
+      }
+      token = out.nextToken;
+      if (!token) break;
+    }
+  } catch (err) {
+    logger.warn({ errMessage: err instanceof Error ? err.message : String(err), region }, 'cost: log-retention scan failed');
+    return null;
+  }
+  if (groups.length === 0) return null;
+
+  const totalBytes = groups.reduce((acc, g) => acc + g.bytes, 0);
+  const monthly = (totalBytes / 1e9) * LOG_GB_MONTHLY;
+  return {
+    id: `logs-${region}`,
+    severity: 'low',
+    title: `${groups.length} ClaudeClaw log group(s) with no expiry`,
+    detail:
+      `These log groups keep every log line forever (no retention policy), so storage only grows. ` +
+      `Setting a retention (e.g. 30 days) caps it — non-destructive to the group and reversible. ` +
+      `Storing ~${(totalBytes / 1e6).toFixed(0)} MB today at ~$${LOG_GB_MONTHLY.toFixed(2)}/GB-mo.`,
+    region,
+    estMonthlyUsd: round2(monthly),
+    // The recoverable portion grows over time; the current stored cost is a
+    // conservative floor for what capping retention saves.
+    estMonthlySavingsUsd: round2(monthly),
+    resourceIds: groups.map((g) => g.name),
   };
 }
 
