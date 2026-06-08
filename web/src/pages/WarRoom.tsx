@@ -309,9 +309,12 @@ export function WarRoom() {
             }]));
             break;
           }
-          // Round finished — clear any leftover empty typing bubbles.
+          // Round finished — drop any leftover streaming bubble. A normal reply
+          // was already swapped for its committed `s<seq>` by agent_done; anything
+          // still in a `live:` state didn't finish normally (blocked or errored)
+          // and its outcome arrives as a system note, so clear the stale bubble.
           case 'turn_complete': {
-            setMessages((prev) => prev.filter((m) => !(m.streaming && !m.text)));
+            setMessages((prev) => prev.filter((m) => !m.id.startsWith('live:')));
             break;
           }
           case 'meeting_ended': {

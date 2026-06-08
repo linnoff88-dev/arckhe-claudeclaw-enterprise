@@ -140,6 +140,18 @@ export interface AgentTurnResponse {
   inputTokens: number;
   outputTokens: number;
   toolCallCount: number;
+  /**
+   * True when the Bedrock guardrail intervened (stopReason
+   * 'guardrail_intervened'), so `text` is the guardrail's configured block
+   * message, NOT the agent speaking. Callers should surface this as a system /
+   * safety note rather than attributing the words to the agent.
+   */
+  blocked?: boolean;
+}
+
+/** A guardrail intervention replaces the model output with a block message. */
+function isGuardrailBlock(stopReason: string | undefined): boolean {
+  return stopReason === 'guardrail_intervened';
 }
 
 function turnsToMessages(turns: Turn[]): Message[] {
@@ -482,6 +494,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       inputTokens: initial.inputTokens,
       outputTokens: initial.outputTokens,
       toolCallCount: 0,
+      blocked: isGuardrailBlock(initial.stopReason),
     };
   }
 
@@ -499,6 +512,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   let totalCacheWrite = initial.cacheWriteInputTokens;
   let toolCallCount = 0;
   let lastText = '';
+  let lastStopReason = 'unknown';
 
   const cacheEnabled = process.env.CCE_PROMPT_CACHE !== '0';
   const cachedSystem = cacheEnabled
@@ -550,6 +564,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     totalCacheRead += resp.usage?.cacheReadInputTokens ?? 0;
     totalCacheWrite += resp.usage?.cacheWriteInputTokens ?? 0;
 
+    lastStopReason = resp.stopReason ?? 'unknown';
     const assistantContent: ContentBlock[] = resp.output?.message?.content ?? [];
     messages.push({ role: 'assistant', content: assistantContent });
 
@@ -656,5 +671,6 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     inputTokens: totalIn,
     outputTokens: totalOut,
     toolCallCount,
+    blocked: isGuardrailBlock(lastStopReason),
   };
 }

@@ -200,6 +200,16 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
             if (delta) channel.emit({ type: 'agent_chunk', agentId, delta });
           },
         });
+        if (resp.blocked) {
+          // The Bedrock guardrail intervened: resp.text is the guardrail's block
+          // message, not the agent speaking. Surface it as a safety note
+          // attributed to the agent instead of putting "blocked by content
+          // policy" in the agent's own bubble. Do NOT persist an agent turn and
+          // do NOT push it into history, so later agents in this round don't
+          // treat the block message as conversation context.
+          await sysNote(`${agentId}'s reply was blocked by the safety guardrail and not shown.`);
+          continue;
+        }
         const text = (resp.text || '').trim() || '(no response)';
         const turn = await publishTurn(meetingId, agentId, 'agent', text, agentId);
         channel.emit({ type: 'agent_done', agentId, text, seq: turn.seq });

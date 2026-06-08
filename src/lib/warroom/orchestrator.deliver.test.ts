@@ -78,6 +78,26 @@ describe('orchestrateWarroomTurn — delivery + @mention targeting (Telegram bra
     expect(h.runAgentTurn).not.toHaveBeenCalled();
   });
 
+  it('guardrail block: delivers a system note for the blocked agent, never its block text as a reply', async () => {
+    // research's turn is blocked by the guardrail; main and ops answer normally.
+    h.runAgentTurn.mockImplementation(async (req: { agentId: string }) =>
+      req.agentId === 'research'
+        ? { text: 'This request was blocked by content policy.', blocked: true, modelId: 'm', costUsd: 0, latencyMs: 1, inputTokens: 1, outputTokens: 1, toolCallCount: 0 }
+        : { text: `reply from ${req.agentId}`, modelId: 'm', costUsd: 0, latencyMs: 1, inputTokens: 1, outputTokens: 1, toolCallCount: 0 },
+    );
+    const got: Delivered[] = [];
+    await orchestrateWarroomTurn({ meetingId: 'm1', userTurnSeq: 1, userText: 'what should we check first?', deliver: (m) => { got.push(m as Delivered); } });
+
+    const agents = got.filter((d) => d.kind === 'agent');
+    // research produced NO agent reply, and the raw block text never leaks as one.
+    expect(agents.map((d) => d.agentId)).toEqual(['main', 'ops']);
+    expect(agents.some((d) => d.text.includes('blocked by content policy'))).toBe(false);
+    // Instead, a system note names the blocked agent.
+    expect(got.some((d) => d.kind === 'system' && /research.*blocked by the safety guardrail/i.test(d.text))).toBe(true);
+    // The block doesn't abort the round — all three still ran.
+    expect(h.runAgentTurn).toHaveBeenCalledTimes(3);
+  });
+
   it('warroom_disabled: does nothing (no agents, no delivery)', async () => {
     h.isKillSwitchActive.mockResolvedValue({ active: true });
     const got: Delivered[] = [];
