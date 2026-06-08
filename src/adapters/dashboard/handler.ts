@@ -70,6 +70,7 @@ import { ddb } from '../../lib/state/ddb.js';
 import { writeAudit, type AuditEvent } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { listKnownAgents, loadAgent, listKnownAgentsAsync, invalidateAgentCache } from '../../lib/config/agent-loader.js';
+import { publishInvalidation } from '../../lib/config/invalidation-publisher.js';
 import {
   isKillSwitchActive,
   setKillSwitch,
@@ -1169,6 +1170,19 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (Object.keys(updates).length === 0) {
       return c.json({ error: 'no_updatable_fields' }, 400);
     }
+    // Validate the model against the live catalog before it lands on the row.
+    // The dropdown only offers catalog ids, but a direct API call could persist
+    // a bogus model that then ValidationExceptions on every future turn for this
+    // agent — exactly the "stuck / broken" failure we're hardening against.
+    if (typeof updates.model === 'string') {
+      const known = new Set(listAvailableModels(process.env).map((m) => m.id));
+      if (!known.has(updates.model)) {
+        return c.json(
+          { error: 'unknown_model', model: updates.model, available: [...known] },
+          400,
+        );
+      }
+    }
     const { updateAgent } = await import('../../lib/state/agents-repo.js');
     await updateAgent(agentId, { ...updates, updatedAt: new Date().toISOString() });
     // knowledgeScope is read by the vector-search tool from agent.yaml in S3
@@ -1184,6 +1198,11 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // config for up to the 5-minute TTL.
     if (typeof updates.knowledgeScope === 'string' || typeof updates.model === 'string') {
       invalidateAgentCache(agentId);
+      // Fan the bust out to peer tasks. invalidateAgentCache only clears THIS
+      // task's cache; on a multi-task fleet the others would keep serving the old
+      // model/scope for up to the loader's 5-minute TTL — the "my change didn't
+      // take" symptom. Best-effort: a no-op without the SNS topic wired.
+      void publishInvalidation('agent', agentId);
     }
     return c.json({ ok: true });
   });

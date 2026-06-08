@@ -330,10 +330,26 @@ async function handlePerAgentSlackEvent(
   }
 
   const userText = rawText;
+  const agent = await loadAgent(agentId);
+
+  // Slash commands (/model, /newchat, /status, ...) run before the agent turn —
+  // same as the main Slack app's message path. Without this, a per-agent app
+  // forwarded every "/..." straight to the model as chat text, so /model (and
+  // the rest) silently no-oped. Scoped to THIS agent, which is exactly the agent
+  // the user is addressing on a per-agent bot.
+  const cmd = await runCommand(agentId, chatId, userText);
+  if (cmd && cmd.reply) {
+    await postMessage(channel, cmd.reply, {
+      threadTs: ev.thread_ts,
+      persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
+      tokenOverride: botToken,
+    });
+    return;
+  }
+
   const session = await getSession(agentId, chatId);
   const history = session?.turns ?? [];
   const modelOverride = session?.modelOverride;
-  const agent = await loadAgent(agentId);
 
   // Post a placeholder we'll edit as the stream flows in
   const placeholder = await postMessage(channel, '…', {

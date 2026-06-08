@@ -1081,7 +1081,7 @@ function SettingsTab({ agent, onRefresh }: { agent: AgentInfo; onRefresh: () => 
         <div class="space-y-4">
           <div>
             <label class="block text-caption text-muted font-medium mb-1">Model</label>
-            <p class="text-body-sm text-primary font-mono">{agent.model || 'Claude Sonnet 4.6 (default)'}</p>
+            <p class="text-body-sm text-primary font-mono">{agent.model ? formatModelName(agent.model) : 'Platform default'}</p>
           </div>
           <div>
             <label class="block text-caption text-muted font-medium mb-1">Connected Channels</label>

@@ -3,8 +3,9 @@
  *
  * Commands:
  *   /newchat            wipe conversation history for this chat+agent
- *   /model <id>         set per-chat model override (Bedrock model id)
- *   /model              show current model
+ *   /model <label>      set THIS agent's default model (persists, dashboard-visible)
+ *   /model              show the agent's current model + the available catalog
+ *   /model reset        clear the agent's model back to the platform default
  *   /reset              alias for /newchat
  *   /help               list available commands
  *   /status             show env, model, history length
@@ -22,7 +23,9 @@ import {
   setWarroomMode,
   getSession,
 } from '../lib/state/sessions-repo.js';
-import { listKnownAgents } from '../lib/config/agent-loader.js';
+import { listKnownAgents, loadAgent, invalidateAgentCache } from '../lib/config/agent-loader.js';
+import { updateAgent } from '../lib/state/agents-repo.js';
+import { publishInvalidation } from '../lib/config/invalidation-publisher.js';
 import { pickDefaultModel, resolveModel, listAvailableModels } from '../lib/bedrock/models.js';
 import {
   createMeeting,
@@ -42,8 +45,8 @@ export interface CommandResult {
 
 const HELP_TEXT = [
   '/newchat — start a fresh conversation (wipes history for this chat)',
-  '/model — show current model + available models with context windows',
-  '/model <label> — switch model (opus, opus-1m, sonnet, sonnet-1m, haiku)',
+  '/model — show this agent\'s model + the available models with context windows',
+  '/model <label> — set this agent\'s default model (opus, opus-1m, sonnet, sonnet-1m, haiku); applies everywhere',
   '/context — show context window usage (tokens used / remaining)',
   '/warroom [title] — start a war room (messages auto-route until /endroom)',
   '/endroom — leave war room and return to normal chat',
@@ -81,13 +84,20 @@ export async function runCommand(
       return { reply: 'Conversation cleared. Send a message to start fresh.' };
 
     case 'model': {
-      const session = await getSession(agentId, chatId);
+      // /model sets the AGENT'S saved default — the same field the dashboard
+      // edits — so it propagates to every task and every chat and shows in the UI
+      // (one source of truth). The agent here is the one the message routed to
+      // (a per-agent bot's own agent, or the picker's choice on the main bot).
       const available = listAvailableModels(process.env);
+      const agent = await loadAgent(agentId);
+      const envDefault = pickDefaultModel(process.env);
+      const current = agent.model || envDefault;
+
       if (!rest) {
-        const current = session?.modelOverride ?? pickDefaultModel(process.env);
         const currentSpec = resolveModel(current);
         const lines = [
-          `Current: ${current}`,
+          `Agent: ${agentId}`,
+          `Current model: ${current}${agent.model ? '' : '  (platform default — no per-agent model set)'}`,
           `Context: ${formatTokenCount(currentSpec.contextWindow)}`,
           '',
           'Available models:',
@@ -96,21 +106,39 @@ export async function runCommand(
             return `  ${m.label} — ${formatTokenCount(m.contextWindow)}${active}`;
           }),
           '',
-          'Switch: /model <label>  (e.g., /model sonnet-1m)',
+          "Switch (sets this agent's default everywhere): /model <label>  e.g. /model opus",
+          'Reset to the platform default: /model reset',
         ];
         return { reply: lines.join('\n') };
       }
+
       if (rest === 'reset' || rest === 'default') {
+        await updateAgent(agentId, { model: undefined });
+        invalidateAgentCache(agentId);
+        void publishInvalidation('agent', agentId);
+        // Drop any legacy per-chat override so the reset default actually applies.
         await setModelOverride(agentId, chatId, null);
-        return { reply: `Model override cleared. Using default: ${pickDefaultModel(process.env)}` };
+        return { reply: `Model reset. ${agentId} now uses the platform default: ${envDefault}` };
       }
+
       const match = available.find(m => m.label === rest.toLowerCase() || m.id === rest);
-      if (match) {
-        await setModelOverride(agentId, chatId, match.id);
-        return { reply: `Model set to: ${match.label} (${formatTokenCount(match.contextWindow)} context)\n${match.id}` };
+      if (!match) {
+        // Reject unknown ids: an invalid default would ValidationException on
+        // every future turn for this agent. Show the valid labels instead.
+        const labels = available.map(m => m.label).join(', ');
+        return { reply: `Unknown model "${rest}". Available: ${labels}. Usage: /model <label>` };
       }
-      await setModelOverride(agentId, chatId, rest);
-      return { reply: `Model set to: ${rest}` };
+      await updateAgent(agentId, { model: match.id });
+      invalidateAgentCache(agentId);
+      void publishInvalidation('agent', agentId);
+      // Clear any old per-chat override so the new default takes effect right now,
+      // not just after the 7-day session TTL retires the stale override.
+      await setModelOverride(agentId, chatId, null);
+      return {
+        reply:
+          `${agentId} model set to ${match.label} (${formatTokenCount(match.contextWindow)} context).\n${match.id}\n\n` +
+          "That's this agent's default now — it applies in every chat and shows in the dashboard.",
+      };
     }
 
     case 'context': {
@@ -138,7 +166,8 @@ export async function runCommand(
 
     case 'status': {
       const session = await getSession(agentId, chatId);
-      const model = session?.modelOverride ?? pickDefaultModel(process.env);
+      const agent = await loadAgent(agentId);
+      const model = session?.modelOverride ?? agent.model ?? pickDefaultModel(process.env);
       const lines = [
         `agent: ${agentId}`,
         `model: ${model}`,

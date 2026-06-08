@@ -14,13 +14,15 @@
  * logged at warn and swallowed so a write never fails or stalls on it.
  *
  * Message contract (publisher and the SQS listener must agree, tiny JSON):
- *   { "kind": "kill_switch" | "runtime_config" | "rate_limit" | "all",
+ *   { "kind": "kill_switch" | "runtime_config" | "rate_limit" | "agent" | "all",
  *     "key"?: string,
  *     "origin": "<per-process-id>" }
  *
  * The listener ignores any message whose `origin` equals its own process id
  * (it already invalidated locally on write). "all" clears every config cache
- * and is used by the panic path.
+ * and is used by the panic path. "agent" busts the agent-loader config cache for
+ * one agent (key = agentId) so a dashboard or /model model change lands on every
+ * task in seconds instead of waiting out that loader's 5-minute TTL.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -40,14 +42,17 @@ export const ORIGIN_ID: string = randomUUID();
 /**
  * Kinds of config cache a write can invalidate. "all" clears everything.
  * Only kinds an actual writer publishes are listed: the daily cost cap rides
- * the 'runtime_config' clear (it lives in the runtime-config table), and agent
- * config still propagates via the 30s poll until a writer publishes 'agent'.
+ * the 'runtime_config' clear (it lives in the runtime-config table).
  */
 export type InvalidationKind =
   | 'kill_switch'
   | 'runtime_config'
   | 'rate_limit'
   | 'all'
+  // A per-agent config change (model, knowledgeScope) the runtime reads through
+  // loadAgent. key = agentId; peers bust just that agent's loader-cache entry so
+  // the change propagates fleet-wide in seconds, not the loader's 5-minute TTL.
+  | 'agent'
   // Jarvis H4: a revoked token's live voice sessions are torn down by tokenHash.
   | 'token_revoked'
   // Jarvis: the canary allowlist changed — peers bust their membership cache.

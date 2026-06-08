@@ -171,6 +171,13 @@ function applyInvalidation(kind: InvalidationKind, key?: string): void {
     case 'rate_limit':
       invalidateRateLimitCache(key);
       break;
+    case 'agent':
+      // A peer changed an agent's model / knowledgeScope (the fields loadAgent
+      // reads). Drop just that agent's cached config; refresh:false because the
+      // known-agents list itself didn't change, so we skip the full-table scan.
+      // A keyless 'agent' (shouldn't happen) clears every agent's cached config.
+      invalidateAgentCache(key, { refresh: false });
+      break;
     case 'all':
       invalidateKillSwitchCache();
       invalidateRuntimeConfigCache();
@@ -206,6 +213,7 @@ const VALID_KINDS: ReadonlySet<string> = new Set<InvalidationKind>([
   'runtime_config',
   'rate_limit',
   'all',
+  'agent',
   'token_revoked',
   'canary',
 ]);

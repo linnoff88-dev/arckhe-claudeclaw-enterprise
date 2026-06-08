@@ -16,6 +16,7 @@ import {
   setAgentStatus,
 } from '../state/agents-repo.js';
 import { invalidateAgentCache } from '../config/agent-loader.js';
+import { pickDefaultModel } from '../bedrock/models.js';
 import { getTemplate } from './templates.js';
 import type { AgentMetadata, CreateAgentOpts } from './types.js';
 import { logger } from '../../observability/logger.js';
@@ -100,7 +101,10 @@ export async function createAgentFull(
     agentId: opts.id,
     displayName: opts.name,
     description: opts.description,
-    model: opts.model ?? 'us.anthropic.claude-sonnet-4-6',
+    // Default a new agent to the platform's configured default model rather than
+    // a hardcoded id, so new agents track BEDROCK_DEFAULT_MODEL instead of being
+    // pinned to whatever Sonnet build was current when this line was written.
+    model: opts.model ?? (pickDefaultModel(process.env) || 'us.anthropic.claude-sonnet-4-6'),
     template: templateId,
     status: 'creating',
     knowledgeScope,
