@@ -18,6 +18,12 @@ Where [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os) is featur
 
 ## Architecture
 
+The request path at a glance, a message becomes a reply:
+
+![ClaudeClaw Enterprise: message to reply](docs/diagrams/system-flow/00_master_flow.png)
+
+The same path in detail, with what each stage talks to:
+
 ```
                                   ┌─────────────────┐
                                   │  CloudFront     │  (T3 only, edge cache)
@@ -52,6 +58,40 @@ Where [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os) is featur
 ```
 
 Everything is provisioned via **15 AWS CDK stacks**, instantiated in dependency order: Network, Storage, Guardrails, Secrets, Dynamo, Messaging, IAM, Compute, Observability, Security, Backup, Chaos, Extensions, and the standalone CostGuardrails, plus an opt-in CodeBuild deploy stack (`CCE_CODEBUILD_ENABLED=1`). CloudTrail, a CloudWatch Mission Control dashboard, 9 alarms, S3 Object Lock audit immutability, VPC Flow Logs to S3, a daily DynamoDB point-in-time export, and a synthetic canary that fires `/api/test-turn` every 5 min are wired by default at T1+. GuardDuty threat detection and AWS Config compliance recording come online at T3.
+
+---
+
+## How a message becomes a reply
+
+The seven stages of the request path, rendered with Gemini 3 Pro Image. Each one maps to a step in the orchestrator pipeline above.
+
+**1. Slack / Telegram.** The user types a message in a chat surface.
+
+![Slack and Telegram surfaces](docs/diagrams/system-flow/01_slack_telegram.png)
+
+**2. ALB + WAF.** TLS termination at the load balancer, with WAF rate limiting and AWS managed rule groups at the edge (T2+).
+
+![ALB and WAF](docs/diagrams/system-flow/02_alb_waf.png)
+
+**3. Fargate orchestrator.** Verifies the Slack HMAC or Telegram secret token and acknowledges in under three seconds.
+
+![Fargate orchestrator](docs/diagrams/system-flow/03_fargate_orchestrator.png)
+
+**4. Agent picker.** Chooses which agent policy handles this turn (slash command, @mention, sticky, or default).
+
+![Agent picker](docs/diagrams/system-flow/04_agent_picker.png)
+
+**5. Context builder.** Loads the agent CLAUDE.md, the top memories, inbox items, and recent history into the system prompt.
+
+![Context builder](docs/diagrams/system-flow/05_context_builder.png)
+
+**6. Bedrock + tools.** Claude runs the Converse loop, calling tools until the answer is ready, and streams the reply.
+
+![Bedrock and tools](docs/diagrams/system-flow/06_bedrock_tools.png)
+
+**7. Reply dispatcher.** Sends the streamed reply back to Slack or Telegram, applying any per-surface formatting.
+
+![Reply dispatcher](docs/diagrams/system-flow/07_reply_dispatcher.png)
 
 ---
 
