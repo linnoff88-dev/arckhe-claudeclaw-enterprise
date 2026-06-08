@@ -260,7 +260,12 @@ export function WarRoom() {
   // JSON, always delivered) as the source of truth is what makes the room show
   // the user's message and the agents' replies regardless of whether SSE works.
   // Only poll live rooms (ended rooms gain no turns; the initial load covers
-  // them) and pause while the tab is hidden.
+  // them). We skip the fetch while the tab is hidden to save work, but the
+  // browser also throttles background timers — so on its own that would leave a
+  // backgrounded room stale (the replies, even a stuck "typing…") until the next
+  // un-throttled tick. The visibilitychange handler fixes that: the moment the
+  // tab comes back to the foreground we fetch immediately, so returning to a
+  // room is always instantly up to date.
   useEffect(() => {
     if (!selectedRoom || selectedStatus === 'ended') return;
     const roomId = selectedRoom;
@@ -279,7 +284,13 @@ export function WarRoom() {
       } catch { /* transient — the next tick retries */ }
     };
     const id = setInterval(tick, 2500);
-    return () => { cancelled = true; clearInterval(id); };
+    const onVisible = () => { if (!document.hidden) void tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [selectedRoom, selectedStatus]);
 
   async function loadRooms() {
