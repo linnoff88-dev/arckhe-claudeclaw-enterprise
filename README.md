@@ -82,7 +82,7 @@ The setup wizard validates every prerequisite before writing `.env`. The deploy 
 
 ## What ships today
 
-Every IN-SCOPE item from [BUILD_PLAN_V2](./BUILD_PLAN_V2.html) and [BUILD_PLAN_V3](./BUILD_PLAN_V3.html) is in `main`. Live at [`claudeclaw-enterprise.com`](https://claudeclaw-enterprise.com).
+Every in-scope item from the original build plans is in `main`. Live at [`claudeclaw-enterprise.com`](https://claudeclaw-enterprise.com).
 
 ### Surfaces
 
@@ -287,7 +287,6 @@ All under `/api/*`, bearer-auth via `DASHBOARD_TOKEN`. SPA at `/dashboard` is th
 ├── docs/
 │   ├── slack/                          app manifest JSON + README
 │   └── cloudfront-cutover.md           apex DNS flip runbook for T3
-├── BUILD_PLAN_V2.html, BUILD_PLAN_V3.html
 ├── Dockerfile                          3-stage, ARM64, non-root, healthcheck
 └── README.md                           this file
 ```

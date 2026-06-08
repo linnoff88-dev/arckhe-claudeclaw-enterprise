@@ -10,8 +10,6 @@ logs
 coverage
 .vscode
 .idea
-BUILD_LOG.md
-BUILD_PLAN.html
 README.md
 web/node_modules
 web/dist
