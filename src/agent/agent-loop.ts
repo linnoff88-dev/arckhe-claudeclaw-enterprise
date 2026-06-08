@@ -90,6 +90,25 @@ export class CostCapExceededError extends Error {
   }
 }
 
+/**
+ * System-wide conduct floor prepended to EVERY agent's system prompt, on every
+ * surface (Telegram, Slack, Chat, scheduled, canary, War Room — every path that
+ * runs through runAgentTurn). This is the default behavior the fleet inherits
+ * with no per-agent config: any agent created later gets it automatically, and
+ * it cannot be forgotten or turned off in an agent's own prompt. It rides in the
+ * SYSTEM prompt, which the Bedrock guardrail does not inspect. Deliberately soft
+ * — it says "unless your instructions below call for something different" — so an
+ * agent's own CLAUDE.md still wins on specifics (a report agent can still be
+ * thorough). (Jarvis, the voice concierge, is a separate path and unaffected.)
+ */
+const BASE_CONDUCT = [
+  'Response defaults — apply these unless the agent instructions below call for something different:',
+  '- Reply in the first person, in your own voice.',
+  '- Match your length and depth to what was actually asked. A quick or casual message gets a short, natural reply; a real question gets a real answer. Do not inflate a simple message into an essay.',
+  '- Be direct. Skip filler openers and do not echo the question back before answering.',
+  '- Do not begin your reply with your own name, role, or a timestamp; the surface already shows who is speaking.',
+].join('\n');
+
 async function buildSystemPrompt(
   agentId: string,
   chatId: string,
@@ -104,7 +123,9 @@ async function buildSystemPrompt(
     // contract (recentHive returns HiveEntry rows with author/topic/content/ts).
     recentHive({ agentId, limit: 12 }).catch(() => []),
   ]);
-  const sections: string[] = [basePrompt];
+  // BASE_CONDUCT first (the fleet-wide floor), then the agent's own prompt, which
+  // establishes its identity/expertise and can override the soft defaults above.
+  const sections: string[] = [BASE_CONDUCT, basePrompt];
   // Surface-specific behavioral guidance (e.g. War Room etiquette). Placed right
   // after the agent's own prompt so it frames how to respond, ahead of the
   // injected memory/hive/inbox context.
