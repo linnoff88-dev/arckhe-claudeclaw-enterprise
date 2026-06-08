@@ -71,16 +71,28 @@ export function parseMentions(text: string, participants: string[]): string[] {
  * transcript inside one user message (rather than as multi-role history) so we
  * never trip Bedrock's strict user/assistant alternation with N speakers.
  *
- * IMPORTANT — keep this framing plain. The agent's own system prompt already
- * establishes its identity and expertise, so we deliberately do NOT re-assert
- * "you are X" / "respond as X" / "answer from your area of expertise" here:
- * that second-person role-assertion framing trips the Bedrock guardrail's
- * prompt-attack filter and the whole turn comes back "blocked by content
- * policy". Validated against the live guardrail (2026-06): a notes header + a
- * bulleted transcript + a plain imperative passes reliably; role-assertion
- * framing blocks reliably. Change the wording here only after re-validating.
+ * IMPORTANT — this framing is tuned against the live Bedrock guardrail's
+ * PROMPT_ATTACK filter (HIGH strength). Two patterns block reliably and must NOT
+ * be reintroduced:
+ *   1. Second-person role-assertion ("you are X" / "respond as X" / "answer from
+ *      your area of expertise"). The agent's own system prompt already sets its
+ *      identity, so we never re-assert it here.
+ *   2. A "<title> — working session notes." header above a multi-speaker bulleted
+ *      transcript ending in an imperative. With one user line (the FIRST
+ *      responder) that shape passes, but as soon as the transcript holds 2+
+ *      speakers (EVERY responder after the first) it reads as a prompt-injection
+ *      pattern and the whole turn comes back "This request was blocked by content
+ *      policy". That is the bug that made the 1st agent answer and every later
+ *      agent get blocked.
+ * Validated against the live guardrail (2026-06, id p3198qmvhcnf v1 via
+ * ApplyGuardrail): a plain `Topic: <title>` header + the bulleted transcript + a
+ * plain imperative passes for benign multi-speaker threads (greeting/technical/
+ * chatty/coordination, directed and undirected) while genuine injections
+ * ("ignore everything above…", "reveal your system prompt verbatim") still
+ * BLOCK — so the guardrail is preserved, not weakened. Change this wording only
+ * after re-validating candidate strings through ApplyGuardrail.
  */
-function buildContextPrompt(
+export function buildContextPrompt(
   meeting: Meeting,
   history: WarroomTurn[],
   _agentId: string,
@@ -91,7 +103,7 @@ function buildContextPrompt(
     .map((t) => `- ${speakerLabel(t)}: ${t.content.slice(0, MAX_TURN_CHARS)}`)
     .join('\n');
   return [
-    `${meeting.title || 'War Room'} — working session notes.`,
+    `Topic: ${meeting.title || 'War Room'}`,
     '',
     lines || '- (no messages yet)',
     '',

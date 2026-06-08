@@ -1,5 +1,26 @@
 import { describe, it, expect } from 'vitest';
-import { parseMentions } from './orchestrator.js';
+import { parseMentions, buildContextPrompt } from './orchestrator.js';
+import type { Meeting, WarroomTurn } from './types.js';
+
+const meeting = (title: string): Meeting => ({
+  meetingId: 'm1',
+  createdBy: 'dashboard',
+  title,
+  status: 'active',
+  participants: ['main', 'research'],
+  membershipVersion: 1,
+  createdAt: '2026-06-08T00:00:00.000Z',
+});
+
+const turn = (speaker: string, type: WarroomTurn['type'], content: string, seq: number, agentId?: string): WarroomTurn => ({
+  meetingId: 'm1',
+  seq,
+  speaker,
+  type,
+  content,
+  ts: `2026-06-08T00:00:0${seq}.000Z`,
+  ...(agentId ? { agentId } : {}),
+});
 
 describe('parseMentions (War Room @mention targeting)', () => {
   const room = ['main', 'ops', 'research'];
@@ -41,5 +62,37 @@ describe('parseMentions (War Room @mention targeting)', () => {
 
   it('handles empty input', () => {
     expect(parseMentions('', room)).toEqual([]);
+  });
+});
+
+// These lock the framing shape validated against the live Bedrock guardrail's
+// PROMPT_ATTACK filter (see buildContextPrompt's header comment). The OLD
+// "<title> — working session notes." header, above a multi-speaker bulleted
+// transcript ending in an imperative, blocked every responder after the first.
+// If any of these fail, re-validate candidate strings through ApplyGuardrail
+// BEFORE changing the assertions — do not just edit them to match.
+describe('buildContextPrompt (War Room guardrail-safe framing)', () => {
+  const history: WarroomTurn[] = [
+    turn('dashboard', 'user', '@main @research hi', 1),
+    turn('main', 'agent', "Hey! Both @main and @research are here. What's up?", 2, 'main'),
+  ];
+
+  it('uses a plain "Topic:" header, never the "working session notes" pattern that trips PROMPT_ATTACK', () => {
+    const prompt = buildContextPrompt(meeting('Launch room'), history, 'research', true);
+    expect(prompt).toMatch(/^Topic: Launch room\n/);
+    expect(prompt).not.toContain('working session notes');
+  });
+
+  it('still includes the transcript and the directed/undirected instruction', () => {
+    const directed = buildContextPrompt(meeting('War Room'), history, 'research', true);
+    expect(directed).toContain('- main: ');
+    expect(directed).toContain('Answer the latest question in a few sentences.');
+
+    const undirected = buildContextPrompt(meeting('War Room'), history, 'research', false);
+    expect(undirected).toContain('Add your perspective in a few sentences');
+  });
+
+  it('falls back to "War Room" when the meeting has no title', () => {
+    expect(buildContextPrompt(meeting(''), [], 'main', true)).toMatch(/^Topic: War Room\n/);
   });
 });
