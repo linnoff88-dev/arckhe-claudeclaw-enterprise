@@ -92,4 +92,16 @@ describe('POST /config/cost/:key allowlist', () => {
     expect(res.status).toBe(403);
     expect(setConfig).not.toHaveBeenCalled();
   });
+
+  it('allows admin to set cost/report_async_enabled (the async report toggle)', async () => {
+    const res = await post('/api/config/cost/report_async_enabled', 'admin');
+    expect(res.status).toBe(200);
+    expect(setConfig).toHaveBeenCalledWith('cost', 'report_async_enabled', 'true', expect.anything());
+  });
+
+  it('denies an operator the async report toggle (admin-only) and never writes', async () => {
+    const res = await post('/api/config/cost/report_async_enabled', 'operator');
+    expect(res.status).toBe(403);
+    expect(setConfig).not.toHaveBeenCalled();
+  });
 });

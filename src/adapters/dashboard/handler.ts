@@ -1927,7 +1927,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     // watch_enabled; this is the in-route allowlist that makes the intent
     // explicit and rejects even an admin from cap/bookkeeping writes here.)
     if (category === 'cost') {
-      if (key !== 'watch_enabled') {
+      // Two cost keys are writable via this generic endpoint:
+      //   - watch_enabled        the cost-watch toggle (config:write / operator)
+      //   - report_async_enabled the async cost-report toggle (admin, already
+      //                          enforced by requiredRole for non-watch keys)
+      // Everything else is locked down so this endpoint can't bypass the
+      // dedicated validated paths (daily_cap_usd → POST /cost-cap) or write the
+      // worker's bookkeeping keys.
+      const COST_WRITABLE_KEYS = new Set(['watch_enabled', 'report_async_enabled']);
+      if (!COST_WRITABLE_KEYS.has(key)) {
         return c.json(
           {
             error: 'forbidden_key',
@@ -1939,7 +1947,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           403,
         );
       }
-      if (!(await hasCapability(c, 'config:write'))) {
+      if (key === 'watch_enabled' && !(await hasCapability(c, 'config:write'))) {
         return c.json({ error: 'forbidden', requiredCapability: 'config:write' }, 403);
       }
     }
