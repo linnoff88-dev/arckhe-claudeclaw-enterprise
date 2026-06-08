@@ -71,6 +71,16 @@ export interface AgentTurnRequest {
    * agents inherit it with no per-agent config.
    */
   systemNote?: string;
+  /**
+   * Skip the Bedrock guardrail for this turn. The War Room sets this: it feeds
+   * a multi-speaker transcript as the user message, and the guardrail's
+   * PROMPT_ATTACK / prompt-injection filter trips on that SHAPE even when the
+   * content is innocent ("Hey, I need your opinion, guys."), so every agent
+   * reply came back blocked. Scoped per-turn, so Telegram / Slack / dashboard /
+   * scheduler turns keep the guardrail. The bedrock_global and cost-cap kill
+   * switches, DLP, and outbound exfil scan still apply regardless.
+   */
+  skipGuardrail?: boolean;
   /** Optional speaker id. For Slack this is the Slack user id; for
    * Telegram the numeric chat id; for dashboard a passed-in label. */
   userId?: string;
@@ -420,10 +430,12 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   const toolList: BedrockTool[] =
     toolsKilled.active || dispatchKilled.active ? [] : tools.listFor(req.agentId);
 
-  // Guardrail kill switch: skip attaching the configured guardrail.
+  // Guardrail kill switch OR a per-turn skip (War Room): drop the configured
+  // guardrail. req.skipGuardrail is scoped to this one turn, so it never
+  // weakens the guardrail on any other surface.
   const guardrailKilled = await isKillSwitchActive('guardrail_disabled');
   const effectiveGuardrailId =
-    guardrailKilled.active ? undefined : guardrailId;
+    guardrailKilled.active || req.skipGuardrail ? undefined : guardrailId;
   const systemPromptWithMemories = await buildSystemPrompt(
     req.agentId,
     req.chatId,

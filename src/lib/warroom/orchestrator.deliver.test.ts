@@ -54,6 +54,15 @@ describe('orchestrateWarroomTurn — delivery + @mention targeting (Telegram bra
     expect(h.runAgentTurn).toHaveBeenCalledTimes(3);
   });
 
+  it('runs every room turn with the guardrail skipped (innocent prompts must not be blocked)', async () => {
+    const got: Delivered[] = [];
+    await orchestrateWarroomTurn({ meetingId: 'm1', userTurnSeq: 1, userText: 'Hey, I need your opinion, guys.', deliver: (m) => { got.push(m as Delivered); } });
+    expect(h.runAgentTurn).toHaveBeenCalledTimes(3);
+    for (const call of h.runAgentTurn.mock.calls) {
+      expect((call[0] as { skipGuardrail?: boolean }).skipGuardrail).toBe(true);
+    }
+  });
+
   it('@mention: only the tagged agent runs and is delivered', async () => {
     const got: Delivered[] = [];
     await orchestrateWarroomTurn({ meetingId: 'm1', userTurnSeq: 1, userText: '@ops what is the rollback plan?', deliver: (m) => { got.push(m as Delivered); } });

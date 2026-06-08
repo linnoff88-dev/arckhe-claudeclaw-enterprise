@@ -208,6 +208,12 @@ export async function orchestrateWarroomTurn(opts: OrchestrateOptions): Promise<
           userText: prompt,
           history: [],
           surface: 'system',
+          // The room feeds a multi-speaker transcript as the user message, and
+          // the Bedrock guardrail's PROMPT_ATTACK filter trips on that shape even
+          // for innocent prompts, so every agent reply came back blocked. Drop
+          // the guardrail for room turns; the bedrock_global + cost-cap kill
+          // switches, DLP, and the outbound exfil scan still apply.
+          skipGuardrail: true,
           // Applies to every participant generically, so any agent (built-in or
           // newly created) behaves well in a room without per-agent tuning.
           systemNote: ROOM_ETIQUETTE,
