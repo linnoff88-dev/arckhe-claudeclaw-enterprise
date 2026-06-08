@@ -61,10 +61,12 @@ describe('dashboard middleware enforcement', () => {
     expect(await res.json()).toMatchObject({ role: 'viewer' });
   });
 
-  it('blocks a viewer from flipping kill switches (admin only)', async () => {
+  it('blocks a viewer from flipping kill switches (needs security:write)', async () => {
     const res = await req('/kill-switches', 'POST', 'viewer');
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ requiredRole: 'admin', yourRole: 'viewer' });
+    // The legacy rank gate is relaxed to viewer; the in-route security:write
+    // capability check is now the gate that denies a viewer.
+    expect(await res.json()).toMatchObject({ requiredCapability: 'security:write' });
   });
 
   it('blocks an operator from kill switches and token management', async () => {

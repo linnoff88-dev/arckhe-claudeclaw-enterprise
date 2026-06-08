@@ -209,7 +209,13 @@ export function requiredRole(method: string, subPath: string): TokenRole {
   if (subPath === '/members' || subPath.startsWith('/members/')) return 'viewer';
   if (subPath === '/profiles' || subPath.startsWith('/profiles/')) return 'viewer';
   if (subPath.startsWith('/tokens')) return 'admin';
-  if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'admin';
+  // Kill-switch trips are gated on the security:write CAPABILITY inside POST
+  // /kill-switches (the only kill-switch mutation). The legacy admin-role gate is
+  // relaxed to viewer so the capability check is the single gate (same pattern as
+  // /members, /profiles, and the cost-watch toggle below). Leaving it at 'admin'
+  // dead-ended a custom profile that holds security:write but not the admin
+  // template, which is exactly the principal the UI shows the control to.
+  if (subPath.startsWith('/kill-switches') && method !== 'GET') return 'viewer';
   // Runtime config: reads stay viewer/operator. The COST category write (the
   // daily cost-watch toggle) is operator-tier and is gated on the config:write
   // CAPABILITY inside the route, so the legacy role gate is relaxed to viewer for
@@ -1571,30 +1577,30 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
 
     let items: Record<string, unknown>[] = [];
     if (agentId) {
-      // Per-agent view (e.g. the Agent detail Sessions tab). The cross-agent
-      // path below scans only 100 rows then slices 50, so a busy agent whose
-      // sessions sort below that window shows "No sessions". When an agentId is
-      // given we run a paginated Scan with a FilterExpression on the agent
-      // partition key so that agent's sessions actually surface, without needing
-      // a new GSI (which we cannot deploy here). Bounded to keep the read sane.
+      // Per-agent view (e.g. the Agent detail Sessions tab). Sessions are keyed
+      // PK=AGENT#<id>, so this is a single-partition QUERY — complete and cheap.
+      // The old code Scanned the whole table with a FilterExpression bounded to
+      // 10 pages / 50 items, which (a) could silently omit a busy agent's most
+      // recent sessions and (b) read the entire table on every load. A Query
+      // reads only this agent's partition; we page it to completion (with a sane
+      // guard) and the updatedAt sort below handles recency.
       const pk = `AGENT#${agentId}`;
       let exclusiveStartKey: Record<string, unknown> | undefined;
-      let pages = 0;
       do {
         const out = await ddb().send(
-          new ScanCommand({
+          new QueryCommand({
             TableName: TABLE_SESSIONS,
-            ProjectionExpression: projection,
-            FilterExpression: 'PK = :pk',
+            KeyConditionExpression: 'PK = :pk',
             ExpressionAttributeValues: { ':pk': pk },
+            ProjectionExpression: projection,
             ExclusiveStartKey: exclusiveStartKey,
           }),
         );
         for (const item of out.Items ?? []) items.push(item);
         exclusiveStartKey = out.LastEvaluatedKey;
-        pages += 1;
-        // Stop once we have a full page worth for this agent or hit the page cap.
-      } while (exclusiveStartKey && pages < 10 && items.length < 50);
+        // Guard against a pathological partition; one agent's chat count is small
+        // in practice, but never page unbounded.
+      } while (exclusiveStartKey && items.length < 1000);
     } else {
       // Cross-agent recent view (unchanged): a single 100-row scan, slice 50.
       const out = await ddb().send(
@@ -2556,6 +2562,13 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // mission (with assignmentReason + dueAt when present). The Missions UI and
   // the mission CLI both call this route.
   router.post('/missions', async (c) => {
+    // Mission mutation: require agents:write (operator-tier), the documented
+    // capability, not just legacy operator rank. Mirrors the Scheduled cancel
+    // gate so a capability-drifted token (operator rank, agents:write stripped)
+    // is denied.
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const body = await c.req
       .json<{ prompt?: string; agentId?: string; title?: string }>()
       .catch(() => null);
@@ -2610,6 +2623,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   });
 
   router.post('/missions/:owner/:id/status', async (c) => {
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const owner = c.req.param('owner');
     const id = c.req.param('id');
     const body = await c.req
@@ -2639,6 +2655,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   // mission PK, so the repo moves the row across partitions. Body:
   // { ownerAgent }. The Missions detail modal's Reassign action calls this.
   router.post('/missions/:owner/:id/reassign', async (c) => {
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
     const owner = c.req.param('owner');
     const id = c.req.param('id');
     const body = await c.req
@@ -3304,6 +3323,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       }
       caps.push(cap);
     }
+    // Capture the prior caps BEFORE the overwrite so we can detect a shrink.
+    const prevDef = await readCustomProfile(id);
+    const prevCaps = new Set<Capability>(prevDef?.capabilities ?? []);
     await ddb().send(
       new PutCommand({
         TableName: TABLE_USERS,
@@ -3317,14 +3339,33 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         },
       }),
     );
+    // If editing this profile REMOVED any capability, every user bound to it
+    // still carries the old grant (and legacy rank) on their live token until it
+    // expires. Revoke those sessions so the shrink takes effect immediately,
+    // mirroring the per-member role-change downgrade path. (No-op on create or a
+    // pure widen.)
+    const newCaps = new Set<Capability>(caps);
+    const shrunk = [...prevCaps].some((cap) => !newCaps.has(cap));
+    let revoked = 0;
+    if (shrunk) {
+      try {
+        const bound = (await listUsers()).filter((u) => u.profileId === id);
+        for (const u of bound) revoked += await revokeTokensForUser(u.userId);
+      } catch (err) {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err), profileId: id },
+          'profile shrink session revoke failed',
+        );
+      }
+    }
     void writeAudit({
       action: 'user_role_changed',
       surface: 'dashboard',
       result: 'ok',
       operatorLabel: getPrincipal(c)?.label ?? 'dashboard',
-      detail: { kind: 'custom_profile_upsert', profileId: id, capabilities: caps },
+      detail: { kind: 'custom_profile_upsert', profileId: id, capabilities: caps, shrunk, sessionsRevoked: revoked },
     });
-    return c.json({ ok: true, id, capabilities: caps }, 201);
+    return c.json({ ok: true, id, capabilities: caps, sessionsRevoked: revoked }, 201);
   });
 
   return router;

@@ -107,7 +107,7 @@ export function Integrations() {
           </div>
         ) : (
           <div class="bg-surface border border-border rounded-xl overflow-hidden">
-            <table class="w-full text-body-sm">
+            <div class="overflow-x-auto"><table class="w-full text-body-sm">
               <thead>
                 <tr class="border-b border-border text-left text-caption text-muted uppercase tracking-wider">
                   <th class="px-4 py-2 font-medium">Agent</th>
@@ -149,7 +149,7 @@ export function Integrations() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </div>
         )}
         {!loading && riskyCount > 0 && (

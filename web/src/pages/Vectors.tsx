@@ -188,13 +188,17 @@ export function Vectors() {
   const [query, setQuery] = useState('');
   const [testing, setTesting] = useState(false);
   const [hits, setHits] = useState<Hit[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   function load() {
     setLoading(true);
+    setLoadError(null);
     api.get<{ docs: Doc[] }>(`/vectors?scope=${encodeURIComponent(scope)}`)
       .then((d) => setDocs(d.docs ?? []))
-      .catch(() => {})
+      // Distinguish a failed load of an existing knowledge base from a genuinely
+      // empty scope, so a 403/500 does not look like "brand-new, drop files here".
+      .catch((e) => setLoadError(e instanceof Error ? e.message : 'Failed to load documents'))
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); }, [scope]);
@@ -429,7 +433,11 @@ export function Vectors() {
       </div>
 
       {/* Document list */}
-      {!loading && docs.length === 0 ? (
+      {!loading && loadError ? (
+        <div class="bg-surface border border-border rounded-xl p-8">
+          <EmptyState icon={<EmptyBook />} title="Couldn't load documents" description={loadError} action={<Button variant="secondary" size="sm" onClick={load}>Retry</Button>} />
+        </div>
+      ) : !loading && docs.length === 0 ? (
         <div class="bg-surface border border-border rounded-xl p-8 border-dashed">
           <EmptyState icon={<EmptyBook />} title="No documents" description="Drop .pdf, .docx, .pptx, .txt, .md, .html, or audio files above to build this scope's knowledge base." />
         </div>
@@ -443,7 +451,7 @@ export function Vectors() {
               class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-1.5 text-body-sm text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent"
             />
           </div>
-          <table class="w-full text-left">
+          <div class="overflow-x-auto"><table class="w-full text-left">
             <thead>
               <tr class="border-b border-border bg-surface-elevated">
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Title</th>
@@ -471,7 +479,7 @@ export function Vectors() {
                 <tr><td colSpan={5} class="px-4 py-6 text-center text-body-sm text-muted">No documents match "{filter}".</td></tr>
               )}
             </tbody>
-          </table>
+          </table></div>
         </div>
       )}
 

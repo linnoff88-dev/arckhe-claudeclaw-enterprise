@@ -70,6 +70,10 @@ export function DLP() {
   // => the built-in set still runs but custom patterns are not enforced.
   const [guardOff, setGuardOff] = useState(false);
   const [customPatternsOff, setCustomPatternsOff] = useState(false);
+  // True when the kill-switch read itself failed (403/5xx). A security indicator
+  // must fail CLOSED: we then show "guard state unknown" and suppress the green
+  // "Clean" verdict instead of implying protection we could not verify.
+  const [guardUnknown, setGuardUnknown] = useState(false);
 
   const [sample, setSample] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -105,8 +109,12 @@ export function DLP() {
         const find = (name: string) => d.switches.find((s) => s.name === name)?.active === true;
         setGuardOff(find('exfil_guard_disabled'));
         setCustomPatternsOff(find('exfil_custom_patterns_disabled'));
+        setGuardUnknown(false);
       })
-      .catch(() => { /* fail soft: leave banners hidden */ });
+      // Fail CLOSED for a security indicator: a read failure means we cannot
+      // confirm the guard is on, so flag it unknown rather than rendering the
+      // protected state.
+      .catch(() => setGuardUnknown(true));
   }
 
   useEffect(() => { load(); loadKillSwitches(); }, []);
@@ -177,6 +185,17 @@ export function DLP() {
         </p>
       </div>
 
+      {guardUnknown && (
+        <div class="mb-6 rounded-xl border border-border bg-bg-elevated p-4" role="alert">
+          <p class="text-body-sm font-semibold text-primary">Guard state unknown</p>
+          <p class="text-caption text-secondary mt-1">
+            The exfil-guard kill-switch state could not be read, so this page cannot confirm outbound scanning is
+            active. Do not treat the patterns below or a "Clean" scan result as proof of protection until this
+            resolves. You may lack the kill-switch read permission.
+          </p>
+        </div>
+      )}
+
       {guardOff && (
         <div class="mb-6 rounded-xl border border-danger bg-danger/10 p-4" role="alert">
           <p class="text-body-sm font-semibold text-danger">Exfil guard is OFF. Outbound scanning is disabled.</p>
@@ -212,7 +231,7 @@ export function DLP() {
           </div>
         ) : (
           <div class="bg-surface border border-border rounded-xl overflow-hidden">
-            <table class="w-full text-body-sm">
+            <div class="overflow-x-auto"><table class="w-full text-body-sm">
               <thead>
                 <tr class="border-b border-border text-left text-caption text-muted uppercase tracking-wider">
                   <th class="px-4 py-2 font-medium">Pattern</th>
@@ -251,7 +270,7 @@ export function DLP() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </div>
         )}
       </section>
@@ -352,12 +371,14 @@ export function DLP() {
                 {/* When the guard is OFF a non-blocked result is not "Clean" in
                     any meaningful sense (nothing is scanning in production), so
                     do not paint it green. */}
-                <Badge variant={result.blocked ? 'danger' : guardOff ? 'warning' : 'success'}>
+                <Badge variant={result.blocked ? 'danger' : (guardOff || guardUnknown) ? 'warning' : 'success'}>
                   {result.blocked
                     ? 'Would be blocked'
                     : guardOff
                       ? 'No match (guard OFF, not enforced)'
-                      : 'Clean'}
+                      : guardUnknown
+                        ? 'No match (guard state unverified)'
+                        : 'Clean'}
                 </Badge>
                 <span class="text-caption text-muted">
                   {result.scannedBytes} bytes scanned{result.truncated ? ', truncated' : ''}
@@ -395,8 +416,8 @@ export function DLP() {
                       key: 'blocked',
                       label: 'Outcome',
                       render: (v) => (
-                        <Badge variant={v ? 'danger' : guardOff ? 'warning' : 'success'}>
-                          {v ? 'Would be blocked' : guardOff ? 'No match (guard OFF)' : 'Clean'}
+                        <Badge variant={v ? 'danger' : (guardOff || guardUnknown) ? 'warning' : 'success'}>
+                          {v ? 'Would be blocked' : guardOff ? 'No match (guard OFF)' : guardUnknown ? 'No match (unverified)' : 'Clean'}
                         </Badge>
                       ),
                     },

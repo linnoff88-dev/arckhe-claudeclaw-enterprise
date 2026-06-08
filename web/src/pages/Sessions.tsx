@@ -163,7 +163,7 @@ export function Sessions() {
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
-        <table class="w-full text-left">
+        <div class="overflow-x-auto"><table class="w-full text-left">
           <thead>
             <tr class="border-b border-border bg-surface-elevated">
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Preview</th>
@@ -237,7 +237,7 @@ export function Sessions() {
                   );
                 })}
           </tbody>
-        </table>
+        </table></div>
         {!loading && loadError && (
           <ErrorState
             title="Could not load sessions"

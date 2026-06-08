@@ -381,7 +381,7 @@ export default function Members() {
           Members
         </h2>
         <div class="bg-surface border border-border rounded-xl overflow-hidden">
-          <table class="w-full text-left">
+          <div class="overflow-x-auto"><table class="w-full text-left">
             <thead>
               <tr class="border-b border-border bg-surface-elevated">
                 <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">
@@ -454,7 +454,7 @@ export default function Members() {
                     </tr>
                   ))}
             </tbody>
-          </table>
+          </table></div>
           {!loading && members.length === 0 && !loadError && (
             <EmptyState
               title="No members yet"

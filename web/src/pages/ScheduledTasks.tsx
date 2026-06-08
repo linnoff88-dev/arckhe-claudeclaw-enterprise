@@ -51,6 +51,7 @@ export function ScheduledTasks() {
   const [loading, setLoading] = useState(true);
   const [cancelTarget, setCancelTarget] = useState<ScheduledTask | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     api.get<{ agents: AgentSummary[] }>('/agents').then((d) => setAgents(d.agents)).catch(() => {});
@@ -58,9 +59,10 @@ export function ScheduledTasks() {
 
   function load() {
     setLoading(true);
+    setLoadError(null);
     api.get<{ tasks: ScheduledTask[] }>(`/scheduled?agentId=${agentId}`)
       .then((d) => setTasks(d.tasks ?? []))
-      .catch(() => {})
+      .catch((e) => setLoadError(e instanceof Error ? e.message : 'Failed to load scheduled tasks'))
       .finally(() => setLoading(false));
   }
 
@@ -95,7 +97,7 @@ export function ScheduledTasks() {
       </div>
 
       <div class="bg-surface border border-border rounded-xl overflow-hidden">
-        <table class="w-full text-left">
+        <div class="overflow-x-auto"><table class="w-full text-left">
           <thead>
             <tr class="border-b border-border bg-surface-elevated">
               <th class="px-4 py-3 text-overline text-muted uppercase tracking-wider font-semibold">Task</th>
@@ -136,8 +138,11 @@ export function ScheduledTasks() {
                   </tr>
                 ))}
           </tbody>
-        </table>
-        {!loading && tasks.length === 0 && (
+        </table></div>
+        {!loading && loadError && (
+          <EmptyState icon={<EmptyCalendar />} title="Couldn't load scheduled tasks" description={loadError} />
+        )}
+        {!loading && !loadError && tasks.length === 0 && (
           <EmptyState icon={<EmptyCalendar />} title="No scheduled tasks" description="Agents can schedule recurring tasks via their tools." />
         )}
       </div>

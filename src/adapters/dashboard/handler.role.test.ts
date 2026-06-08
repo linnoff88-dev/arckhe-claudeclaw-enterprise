@@ -25,8 +25,12 @@ describe('requiredRole', () => {
     expect(requiredRole('POST', '/ingest')).toBe('operator');
   });
 
-  it('requires admin to flip kill switches', () => {
-    expect(requiredRole('POST', '/kill-switches')).toBe('admin');
+  it('delegates kill-switch flips to the in-route capability gate (legacy rank relaxed)', () => {
+    // The trip mutation is authorized by the inline security:write capability
+    // check inside POST /kill-switches, so the legacy rank gate is relaxed to
+    // viewer (same one-mechanism pattern as /members, /profiles, cost-watch).
+    // Leaving it at 'admin' dead-ended a custom security:write profile.
+    expect(requiredRole('POST', '/kill-switches')).toBe('viewer');
   });
 
   it('requires admin for all token management', () => {

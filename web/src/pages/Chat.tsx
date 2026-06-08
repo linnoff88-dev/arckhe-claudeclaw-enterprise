@@ -55,6 +55,26 @@ function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(html);
 }
 
+// Turn the stream's `event: error` payload into a plain-English sentence. The
+// backend emits either a code-prefixed string (e.g. "kill_switch_active: ...")
+// or a raw Error message (e.g. "daily cost cap exceeded: $1.50 >= $1.00", "No
+// Bedrock model configured"). A CISO should never see the raw token or a dollar
+// dump, so match known codes first, then substrings of the raw message.
+function friendlyStreamError(raw: string): string {
+  const code = raw.trim();
+  const n = code.toLowerCase();
+  if (/kill.?switch|killed\b/.test(n)) return 'This was blocked by an active kill switch.';
+  if (/cost.?cap|daily cost|spend cap|spending limit/.test(n)) return 'The daily spending limit has been reached. Raise it in Cost or try again tomorrow.';
+  if (/rate.?limit|too many requests/.test(n)) return 'Too many requests right now. Wait a moment and try again.';
+  if (/sessions?.?frozen/.test(n)) return 'New messages are paused by a kill switch (sessions frozen).';
+  if (/guardrail|blocked by/.test(n)) return 'The response was blocked by a safety guardrail.';
+  if (/no .*model|model .*config|model.?error|no bedrock/.test(n)) return 'No model is configured for this agent, or the model failed. Try a different model.';
+  // Unknown: a clean fallback, never a raw token or a long dump.
+  return code && code.length < 140 && !/[{}$]/.test(code)
+    ? `Something went wrong: ${code}`
+    : 'The agent could not finish this response. Please try again.';
+}
+
 export function Chat() {
   const [, params] = useRoute('/chat/:agentId');
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -74,8 +94,15 @@ export function Chat() {
 
   useEffect(() => {
     api.get<{ agents: Agent[] }>('/agents').then((d) => {
-      setAgents(d.agents.filter((a) => a.status === 'active'));
-      if (!agentId && d.agents.length > 0) setAgentId(d.agents[0].id);
+      const active = d.agents.filter((a) => a.status === 'active');
+      setAgents(active);
+      // Default to (and recover to) an ACTIVE agent — the only ones in the
+      // dropdown. The old code used d.agents[0], which could be inactive and
+      // absent from the options, leaving the selector blank while send() still
+      // routed messages to that inactive agent.
+      if (active.length > 0 && !active.some((a) => a.id === agentId)) {
+        setAgentId(active[0].id);
+      }
     }).catch(() => {});
     api.get<{ models: Model[] }>('/models')
       .then((d) => setModels(d.models ?? []))
@@ -178,8 +205,8 @@ export function Chat() {
         // Mid-stream failure. If text had already streamed, keep it and append a
         // clear error suffix; otherwise show the error on its own. Either way it
         // renders in a red bubble, never as a silent blank reply.
-        const msg = errorText.trim() || 'The agent could not finish this response.';
-        const partial = (!isReply && fullText) ? `${fullText}\n\n[error: ${msg}]` : `Error: ${msg}`;
+        const msg = friendlyStreamError(errorText);
+        const partial = (!isReply && fullText) ? `${fullText}\n\n${msg}` : msg;
         setMessages((prev) => [...prev, { role: 'assistant', text: partial, ts: Date.now() / 1000, error: true }]);
         setStreamText('');
         setStreaming(false);
