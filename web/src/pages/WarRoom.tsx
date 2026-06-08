@@ -1,10 +1,45 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import { getToken, api } from '../lib/api';
 import { hasCapability } from '../lib/auth';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { EmptyWarRoom } from '../components/Icons';
 import { toast } from '../components/Toast';
+
+// Render agent markdown the same way the rest of the dashboard does
+// (Chat/Playground/AgentDetail): marked for GFM, DOMPurify to strip anything
+// unsafe. The `.chat-md` class styles the output (see index.css). Agents reply
+// in markdown (bold, lists, headers), so without this the room showed raw
+// `**text**` and `- bullets`.
+function renderMarkdown(text: string): string {
+  const html = marked.parse(text, { async: false, gfm: true, breaks: true });
+  return DOMPurify.sanitize(html);
+}
+
+// Client-side mirror of the server's parseMentions (orchestrator.ts) so the
+// composer can show "<agent> is typing…" for exactly the agents that will
+// answer. Best-effort: if it's slightly off, the indicator clears when the real
+// replies land or after the timeout. Capped at MAX_PARTICIPANTS_PER_TURN (5).
+function expectedResponders(text: string, participants: string[]): string[] {
+  if (!participants.length) return [];
+  let targeted: string[];
+  if (/(?:^|[^\w])@(?:all|everyone|room)\b/i.test(text)) {
+    targeted = [...participants];
+  } else {
+    targeted = participants.filter((p) => {
+      const esc = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^\\w])@${esc}\\b`, 'i').test(text);
+    });
+  }
+  return (targeted.length ? targeted : participants).slice(0, 5);
+}
+
+// Numeric seq of a committed turn id (`s<seq>`), or -1 for optimistic/live ids.
+function seqOfId(id: string): number {
+  return id.startsWith('s') ? Number(id.slice(1)) : -1;
+}
 
 // Pull a human-readable error out of a non-2xx fetch Response. Prefers the
 // JSON { error } body the war room routes return, falls back to the status line.
@@ -163,6 +198,10 @@ export function WarRoom() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // Which agents we're waiting on for the current turn, so we can show a
+  // per-agent "typing…" placeholder until each replies (or is blocked, or the
+  // timeout fires). sinceSeq pins this to the current round.
+  const [pending, setPending] = useState<{ agents: string[]; sinceSeq: number; startedAt: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const localSeq = useRef(0);
@@ -175,6 +214,25 @@ export function WarRoom() {
   const selectedRoomObj = rooms.find((r) => r.id === selectedRoom);
   const selectedStatus = selectedRoomObj?.status;
 
+  // Agents still composing a reply for the current turn → one typing bubble
+  // each. Derived (not stored): an agent drops out once it has a committed reply
+  // newer than pending.sinceSeq, a block note names it, or it already has a live
+  // streaming bubble (so SSE chunks and the placeholder never double up).
+  const typingAgents = (() => {
+    if (!pending) return [] as string[];
+    const replied = new Set(
+      messages.filter((m) => m.type === 'agent' && seqOfId(m.id) > pending.sinceSeq).map((m) => m.from),
+    );
+    const blocked = new Set(
+      messages
+        .filter((m) => m.type === 'system' && seqOfId(m.id) > pending.sinceSeq)
+        .map((m) => /^(\S+)'s reply was blocked/.exec(m.text)?.[1])
+        .filter((x): x is string => !!x),
+    );
+    const live = new Set(messages.filter((m) => m.id.startsWith('live:')).map((m) => m.from));
+    return pending.agents.filter((a) => !replied.has(a) && !blocked.has(a) && !live.has(a));
+  })();
+
   useEffect(() => {
     loadRooms();
     api.get<{ agents: { id: string; displayName: string }[] }>('/agents')
@@ -186,6 +244,15 @@ export function WarRoom() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  // Clear the typing indicator once every expected agent has answered (or been
+  // blocked), or after a hard timeout so it can never get stuck. Polling
+  // re-renders messages every tick, so the timeout still fires if no reply ever
+  // lands.
+  useEffect(() => {
+    if (!pending) return;
+    if (typingAgents.length === 0 || Date.now() - pending.startedAt > 90_000) setPending(null);
+  }, [messages, pending]);
 
   // History polling — the RELIABLE transport. The SSE stream is a latency
   // nicety, but `text/event-stream` is buffered by the edge/proxy in front of
@@ -239,6 +306,7 @@ export function WarRoom() {
     setSelectedRoom(roomId);
     setMessages([]);
     setConfirmDelete(null);
+    setPending(null);
     const token = getToken();
 
     // SSE is opened as a best-effort streaming layer. Everything it delivers is
@@ -380,6 +448,18 @@ export function WarRoom() {
     setMessages((prev) => [...prev, { id: localId, from: 'dashboard', type: 'user', text, ts: Date.now() }]);
     setInput('');
     setSending(true);
+
+    // Show "<agent> is typing…" for the agents that will answer. sinceSeq is the
+    // latest committed turn BEFORE this send, so a prior round's replies can't
+    // clear this round's indicator.
+    const agents = rooms.find((r) => r.id === roomId)?.agents ?? [];
+    const expecting = expectedResponders(text, agents);
+    const baselineSeq = messages.reduce((mx, m) => {
+      const n = seqOfId(m.id);
+      return n > mx ? n : mx;
+    }, 0);
+    if (expecting.length) setPending({ agents: expecting, sinceSeq: baselineSeq, startedAt: Date.now() });
+
     try {
       const res = await fetch(`/api/warroom/${roomId}/turn`, {
         method: 'POST',
@@ -389,9 +469,11 @@ export function WarRoom() {
       if (!res.ok) {
         const msg = await res.json().then((b) => b?.detail || b?.error || `HTTP ${res.status}`).catch(() => `HTTP ${res.status}`);
         toast(`Message not sent. ${msg}`, 'error');
-        // Roll back the optimistic bubble and restore the text so the user can retry.
+        // Roll back the optimistic bubble + typing indicator and restore the
+        // text so the user can retry.
         setMessages((prev) => prev.filter((m) => m.id !== localId));
         setInput(text);
+        setPending(null);
         setSending(false);
         return;
       }
@@ -401,6 +483,7 @@ export function WarRoom() {
       toast('Message not sent. Network error', 'error');
       setMessages((prev) => prev.filter((m) => m.id !== localId));
       setInput(text);
+      setPending(null);
     }
     setSending(false);
   }
@@ -610,7 +693,17 @@ export function WarRoom() {
                       {m.type !== 'user' && <p class="text-caption font-semibold mb-1">{m.from}</p>}
                       {m.streaming && !m.text
                         ? <span class="text-caption text-muted animate-pulse">typing…</span>
+                        : m.type === 'agent'
+                        ? <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
                         : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
+                    </div>
+                  </div>
+                ))}
+                {typingAgents.map((a) => (
+                  <div key={`typing-${a}`} class="flex justify-start">
+                    <div class="max-w-[75%] rounded-xl px-4 py-3 bg-bg-sunken border border-border rounded-bl-sm">
+                      <p class="text-caption font-semibold mb-1">{a}</p>
+                      <span class="text-caption text-muted">is typing<span class="animate-pulse">…</span></span>
                     </div>
                   </div>
                 ))}
