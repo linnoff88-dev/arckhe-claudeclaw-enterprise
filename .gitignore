@@ -75,3 +75,6 @@ pwtest-*/*.png
 
 # local audit artifacts (not for commit)
 _audit/
+
+# Personal session handoffs / TLDRs (never commit to the shared repo)
+handoff/
