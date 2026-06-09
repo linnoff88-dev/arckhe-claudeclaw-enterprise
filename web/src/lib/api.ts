@@ -165,11 +165,15 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
       throw new Error('unauthorized');
     }
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({ error: res.statusText }))) as {
+      // Non-JSON error bodies (e.g. a WAF/CloudFront block page) fall through to
+      // the status code. NOT res.statusText: over HTTP/2 it is always the empty
+      // string, and `||` (not ??) so an empty error field can't make a blank
+      // toast either.
+      const body = (await res.json().catch(() => ({}))) as {
         error?: string;
         detail?: string;
       };
-      const base = body.error ?? `HTTP ${res.status}`;
+      const base = body.error || `HTTP ${res.status}`;
       // Surface the backend's `detail` when present — e.g. presign/ingest
       // failures carry the real reason there, and dropping it left the UI
       // showing only an opaque code like "presign_failed".

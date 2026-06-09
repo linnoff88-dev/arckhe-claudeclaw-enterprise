@@ -470,20 +470,19 @@ function cacheThemes() {
   }
 }
 
-// Persist the library array to the backend (admin-gated). Returns the write
-// promise so callers can surface errors.
-function persistLibrary(signal?: AbortSignal): Promise<unknown> {
-  return api.config.set(
-    THEMES_CATEGORY,
-    THEMES_LIBRARY_KEY,
-    JSON.stringify(themesLibrary.value),
-    signal,
-  );
+// Persist a library array to the backend (admin-gated). Returns the write
+// promise so callers can surface errors. Only USER themes are sent: the
+// built-in default is re-pinned client-side by normalizeLibrary on every read,
+// and its inline `<svg>` favicon data URI trips the edge WAF's
+// CrossSiteScripting_BODY rule, which 403s the whole POST.
+function persistLibrary(library: NamedTheme[], signal?: AbortSignal): Promise<unknown> {
+  const userThemes = library.filter((t) => t.id !== DEFAULT_THEME_ID);
+  return api.config.set(THEMES_CATEGORY, THEMES_LIBRARY_KEY, JSON.stringify(userThemes), signal);
 }
 
-// Persist the active id to the backend (admin-gated).
-function persistActive(signal?: AbortSignal): Promise<unknown> {
-  return api.config.set(THEMES_CATEGORY, THEMES_ACTIVE_KEY, activeThemeId.value, signal);
+// Persist an active id to the backend (admin-gated).
+function persistActive(id: string, signal?: AbortSignal): Promise<unknown> {
+  return api.config.set(THEMES_CATEGORY, THEMES_ACTIVE_KEY, id, signal);
 }
 
 function genThemeId(): string {
@@ -499,9 +498,18 @@ export interface ThemeInput {
   iconUrl?: string | null;
 }
 
+// A logo/icon a USER theme may persist: http(s) URLs and uploaded branding
+// assets only. Stricter than isValidUrl (which also renders data:image URIs for
+// the built-in lobster favicon): inline data URIs in the persisted JSON either
+// trip the edge WAF's XSS body rule (SVG markup) or blow its 8KB body cap
+// (base64 images), so they are rejected at input time with a clear message.
+function isPersistableUrl(s: string): boolean {
+  return /^https?:\/\//i.test(s) || /^\/api\/branding\/asset\/[A-Za-z0-9._-]+$/.test(s);
+}
+
 // Build a NamedTheme from validated input, throwing on bad fields so the Settings
 // UI can show a precise message. Optional URLs are normalized to undefined when
-// blank; a non-empty URL must be http(s) or a data:image URI.
+// blank; a non-empty URL must be http(s) or an uploaded branding asset.
 function buildTheme(id: string, input: ThemeInput): NamedTheme {
   const name = input.name.trim();
   const primaryColor = input.primaryColor.trim();
@@ -514,24 +522,31 @@ function buildTheme(id: string, input: ThemeInput): NamedTheme {
   if (tagline) theme.tagline = tagline.slice(0, 40);
   const logo = input.logoUrl?.trim();
   if (logo) {
-    if (!isValidUrl(logo)) throw new Error('Logo URL must start with http:// or https://');
+    if (!isPersistableUrl(logo)) {
+      throw new Error('Logo must be an http(s) URL or an uploaded image');
+    }
     theme.logoUrl = logo;
   }
   const icon = input.iconUrl?.trim();
   if (icon) {
-    if (!isValidUrl(icon)) throw new Error('Icon URL must start with http:// or https://');
+    if (!isPersistableUrl(icon)) {
+      throw new Error('Icon must be an http(s) URL or an uploaded image');
+    }
     theme.iconUrl = icon;
   }
   return theme;
 }
 
-// Create a new theme, append it to the library, and persist. Does NOT activate
-// it (call selectTheme for that). Returns the created theme.
+// Create a new theme, persist, and append it to the library. Does NOT activate
+// it (call selectTheme for that). Returns the created theme. Persist-FIRST:
+// committing to the signal/cache before the write once left a phantom theme in
+// the UI when the edge WAF blocked the POST, while the backend had nothing.
 export async function createTheme(input: ThemeInput, signal?: AbortSignal): Promise<NamedTheme> {
   const theme = buildTheme(genThemeId(), input);
-  themesLibrary.value = [...themesLibrary.value, theme];
+  const next = [...themesLibrary.value, theme];
+  await persistLibrary(next, signal);
+  themesLibrary.value = next;
   cacheThemes();
-  await persistLibrary(signal);
   return theme;
 }
 
@@ -549,9 +564,9 @@ export async function updateTheme(
   const theme = buildTheme(id, input);
   const next = themesLibrary.value.slice();
   next[idx] = theme;
+  await persistLibrary(next, signal);
   themesLibrary.value = next;
   cacheThemes();
-  await persistLibrary(signal);
   if (activeThemeId.value === id) applyTheme(theme);
   return theme;
 }
@@ -561,15 +576,16 @@ export async function updateTheme(
 export async function deleteTheme(id: string, signal?: AbortSignal): Promise<void> {
   if (id === DEFAULT_THEME_ID) throw new Error('The default theme cannot be deleted');
   if (!themesLibrary.value.some((t) => t.id === id)) throw new Error('Theme not found');
-  themesLibrary.value = themesLibrary.value.filter((t) => t.id !== id);
+  const next = themesLibrary.value.filter((t) => t.id !== id);
+  // Persist the library always; persist the active id only if it changed.
+  await persistLibrary(next, signal);
+  themesLibrary.value = next;
   const wasActive = activeThemeId.value === id;
   if (wasActive) activeThemeId.value = DEFAULT_THEME_ID;
   cacheThemes();
-  // Persist the library always; persist the active id only if it changed.
-  await persistLibrary(signal);
   if (wasActive) {
     applyTheme(getActiveTheme());
-    await persistActive(signal);
+    await persistActive(DEFAULT_THEME_ID, signal);
   }
 }
 
@@ -579,10 +595,10 @@ export async function deleteTheme(id: string, signal?: AbortSignal): Promise<voi
 export async function selectTheme(id: string, signal?: AbortSignal): Promise<NamedTheme> {
   const theme = themesLibrary.value.find((t) => t.id === id);
   if (!theme) throw new Error('Theme not found');
+  await persistActive(id, signal);
   activeThemeId.value = id;
   cacheThemes();
   applyTheme(theme);
-  await persistActive(signal);
   return theme;
 }
 
