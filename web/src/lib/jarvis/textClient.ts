@@ -48,6 +48,25 @@ export function resetJarvisHistory(): void {
   historyRoute = null;
 }
 
+// ── Navigation pacing ───────────────────────────────────────────────
+// A guided tour arrives as ONE streamed response carrying several navigate
+// tool_calls back to back — dispatched raw, the pages flash by in a second.
+// Chain same-turn navigations with a minimum dwell so each stop is actually
+// seen. The first navigate of a turn fires immediately; voice is naturally
+// paced by speech and doesn't go through this path.
+const NAV_DWELL_MS = 3500;
+let navChain: Promise<void> = Promise.resolve();
+let lastNavAt = 0;
+
+function scheduleNavigate(toolName: string, input: Record<string, unknown>): void {
+  navChain = navChain.then(async () => {
+    const wait = Math.max(0, lastNavAt + NAV_DWELL_MS - Date.now());
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastNavAt = Date.now();
+    dispatchToolCall(toolName, input);
+  });
+}
+
 export async function runJarvisTextTurn(text: string): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
@@ -55,6 +74,7 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
   resetJarvisStream();
   jarvisState.value = 'thinking';
   jarvisCaption.value = '';
+  lastNavAt = 0; // new turn → its first navigate fires immediately
   pushTurn('user', prompt);
 
   // Snapshot what is on screen NOW so the model is screen-aware on the text path
@@ -184,7 +204,10 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     case 'tool_call': {
       try {
         const tc = JSON.parse(data) as { toolUseId: string; toolName: string; input?: Record<string, unknown> };
-        dispatchToolCall(tc.toolName, tc.input ?? {});
+        // Navigations are paced (a multi-stop tour must dwell on each page);
+        // everything else dispatches as it streams.
+        if (tc.toolName === 'navigate') scheduleNavigate(tc.toolName, tc.input ?? {});
+        else dispatchToolCall(tc.toolName, tc.input ?? {});
       } catch {
         /* ignore malformed frame */
       }

@@ -44,11 +44,11 @@ const STATUS: Record<JarvisSessionState, string> = {
 // Starter prompts so a first-time user knows what Jarvis can answer. Clicking one
 // runs it through the SAME text path as the input box (runJarvisTextTurn), so a
 // pill is just a pre-filled question, not a separate code path.
+// Three starters keep the foot airy; everything else is one question away.
 const EXAMPLE_PROMPTS = [
   'Give me a tour of the dashboard',
   "What's my spend today?",
   'Which agents are unhealthy?',
-  'Are any kill switches tripped?',
 ];
 
 export function Jarvis() {
@@ -107,10 +107,12 @@ export function Jarvis() {
   }
 
   const who = state === 'listening' ? 'YOU' : state === 'speaking' ? 'JARVIS' : '';
+  // ONE quiet line when idle — it carries the read-only promise too, so the
+  // header doesn't need a subtitle or a disclaimer pill stacked above the orb.
   const hint = !enabled
     ? 'Jarvis is disabled for your token. An administrator controls this from Kill Switches.'
     : state === 'idle'
-      ? 'Click the orb and ask me anything. I can look around and move the dashboard for you.'
+      ? 'Tap the orb or type below. I can look around and move the dashboard — read-only, I never change anything.'
       : state === 'listening'
         ? 'Listening — go ahead.'
         : '';
@@ -120,12 +122,6 @@ export function Jarvis() {
       <div class="jarvis-hero">
         <header class="jarvis-hero-head">
           <h1 class="jarvis-hero-title" data-testid="jarvis-title">Jarvis</h1>
-          <p class="jarvis-hero-subtitle">
-            Your voice and text co-pilot for the dashboard. Ask about spend, agent health, audit events, and kill switches.
-          </p>
-          <p class="jarvis-hero-readonly" data-testid="jarvis-readonly">
-            Jarvis can look things up and report, but cannot make changes. It is a read-only co-pilot.
-          </p>
         </header>
 
         <button
