@@ -5,7 +5,7 @@ import {
   currentRole,
   hasCapability,
 } from '../lib/auth';
-import { brand, DEFAULT_COMPANY_NAME } from '../lib/theme';
+import { brand, DEFAULT_COMPANY_NAME, DEFAULT_COMPANY_TAGLINE } from '../lib/theme';
 
 const STORAGE_KEY = 'cce_sidebar_collapsed';
 export const sidebarCollapsed = signal(localStorage.getItem(STORAGE_KEY) === 'true');
@@ -200,6 +200,8 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
   // keep the tasteful default gradient mark.
   const companyName = brand.value.companyName?.trim() || DEFAULT_COMPANY_NAME;
   const logoUrl = brand.value.logoUrl?.trim() || null;
+  // The subtitle is theme-driven; an unset tagline keeps the stock "Enterprise".
+  const tagline = brand.value.tagline?.trim() || DEFAULT_COMPANY_TAGLINE;
 
   return (
     <>
@@ -220,7 +222,7 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
         {!collapsed && (
           <div class="min-w-0">
             <h1 class="text-heading-sm text-primary font-bold truncate">{companyName}</h1>
-            <p class="text-overline text-muted uppercase tracking-wider">Enterprise</p>
+            <p class="text-overline text-muted uppercase tracking-wider truncate">{tagline}</p>
           </div>
         )}
       </div>

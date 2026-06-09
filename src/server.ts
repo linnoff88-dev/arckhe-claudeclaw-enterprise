@@ -35,6 +35,7 @@ import { buildObservabilityPostureRouter } from './adapters/dashboard/posture-ob
 import { buildAlertsRouter } from './adapters/dashboard/alerts.js';
 import { buildIntegrationsRouter } from './adapters/dashboard/integrations.js';
 import { buildComplianceRouter } from './adapters/dashboard/compliance.js';
+import { buildBrandingRouter } from './adapters/dashboard/branding.js';
 import { buildJarvisRouter } from './adapters/dashboard/jarvis.js';
 // Side-effect imports: register tools into the global ToolRegistry.
 // Imported here (not inside registry.ts) to avoid the circular-init
@@ -86,6 +87,10 @@ export function buildApp(env: Env): Hono {
   // control catalog against live posture evidence, /analyze runs the read-only
   // AI analyst for one control. Mounted before the /api catch-all.
   app.route('/api/compliance', buildComplianceRouter());
+  // White-label branding assets. GET /asset/:id is PUBLIC (an <img src> can't send
+  // a bearer and the logo renders pre-login); the upload/commit writes are admin.
+  // Mounted before the /api catch-all so the specific branding paths match first.
+  app.route('/api/branding', buildBrandingRouter());
   // Jarvis voice co-pilot. Mounted before the /api catch-all so the manifest +
   // text-turn routes match first. The live WS relay (attachJarvisWebSocket) is
   // wired in src/index.ts in Phase 1; Phase 0 is the text/SSE path only.

@@ -61,6 +61,10 @@ export interface Brand {
   logoUrl: string | null;
   primaryColor: string | null;
   accentColor: string | null;
+  // The small subtitle under the company name in the sidebar (was the hardcoded
+  // "Enterprise"). Null falls back to DEFAULT_COMPANY_TAGLINE so the stock look is
+  // preserved when a theme doesn't set one.
+  tagline: string | null;
 }
 
 // Defaults match index.css: --color-primary (indigo 500) and the accent
@@ -69,6 +73,10 @@ export interface Brand {
 export const DEFAULT_PRIMARY = '#6366f1';
 export const DEFAULT_ACCENT = '#06b6d4';
 export const DEFAULT_COMPANY_NAME = 'ClaudeClaw';
+// The sidebar subtitle shown under the company name when a theme doesn't set its
+// own tagline. Matches the previously-hardcoded label so the default theme is
+// visually unchanged.
+export const DEFAULT_COMPANY_TAGLINE = 'Enterprise';
 // The stock lobster favicon, identical to the runtime-overridable <link
 // rel="icon"> seeded in index.html. Used as the final fallback when neither a
 // theme iconUrl nor logoUrl is set, and to restore the icon when the default
@@ -85,6 +93,7 @@ const BRAND_KEYS = {
   logoUrl: 'cce_brand_logo_url',
   primaryColor: 'cce_brand_primary_color',
   accentColor: 'cce_brand_accent_color',
+  tagline: 'cce_brand_tagline',
 } as const;
 
 // Accept #rgb / #rrggbb only. A bad value (e.g. a stray paste) must never be
@@ -105,6 +114,7 @@ function loadCachedBrand(): Brand {
     logoUrl: read(BRAND_KEYS.logoUrl),
     primaryColor: read(BRAND_KEYS.primaryColor),
     accentColor: read(BRAND_KEYS.accentColor),
+    tagline: read(BRAND_KEYS.tagline),
   };
 }
 
@@ -238,6 +248,7 @@ export function setBrand(patch: Partial<Brand>) {
   write(BRAND_KEYS.logoUrl, next.logoUrl);
   write(BRAND_KEYS.primaryColor, next.primaryColor);
   write(BRAND_KEYS.accentColor, next.accentColor);
+  write(BRAND_KEYS.tagline, next.tagline);
   applyBrand();
 }
 
@@ -255,6 +266,7 @@ export async function refreshBrand(signal?: AbortSignal): Promise<Brand> {
     logoUrl: norm(v.logo_url),
     primaryColor: norm(v.primary_color),
     accentColor: norm(v.accent_color),
+    tagline: norm(v.tagline),
   });
   return brand.value;
 }
@@ -273,6 +285,8 @@ export async function refreshBrand(signal?: AbortSignal): Promise<Brand> {
 export interface NamedTheme {
   id: string;
   name: string;
+  /** Sidebar subtitle under the company name; falls back to "Enterprise" when unset. */
+  tagline?: string;
   logoUrl?: string;
   iconUrl?: string;
   primaryColor: string;
@@ -306,10 +320,17 @@ function isValidUrl(v: unknown): v is string {
   if (typeof v !== 'string') return false;
   const s = v.trim();
   if (!s) return false;
-  // data: URIs (e.g. the inline lobster favicon) and http(s) URLs only. Anything
-  // else (javascript:, relative paths) is rejected so a saved value can't smuggle
+  // Three accepted shapes: http(s) URLs, data:image URIs (e.g. the inline lobster
+  // favicon), and a same-origin branding-asset path served by our own public
+  // GET /api/branding/asset/<id> — that path is host-independent, so a logo
+  // uploaded in prod still resolves locally and vice-versa. Everything else
+  // (javascript:, other relative paths) is rejected so a saved value can't smuggle
   // a script into href.
-  return /^https?:\/\//i.test(s) || /^data:image\//i.test(s);
+  return (
+    /^https?:\/\//i.test(s) ||
+    /^data:image\//i.test(s) ||
+    /^\/api\/branding\/asset\/[A-Za-z0-9._-]+$/.test(s)
+  );
 }
 
 // Parse one untrusted entry into a NamedTheme, dropping it if it lacks the
@@ -324,6 +345,9 @@ function parseTheme(raw: unknown): NamedTheme | null {
   const accentColor = isHexColor(o.accentColor as string) ? (o.accentColor as string).trim() : '';
   if (!id || !name || !primaryColor || !accentColor) return null;
   const theme: NamedTheme = { id, name, primaryColor, accentColor };
+  // Optional subtitle; trimmed and length-capped so a stray paste can't blow out
+  // the header. Dropped (falls back to "Enterprise") when empty.
+  if (typeof o.tagline === 'string' && o.tagline.trim()) theme.tagline = o.tagline.trim().slice(0, 40);
   if (isValidUrl(o.logoUrl)) theme.logoUrl = (o.logoUrl as string).trim();
   if (isValidUrl(o.iconUrl)) theme.iconUrl = (o.iconUrl as string).trim();
   return theme;
@@ -425,6 +449,9 @@ export function applyTheme(theme: NamedTheme) {
     logoUrl: theme.logoUrl ?? null,
     primaryColor: isDefault ? null : theme.primaryColor,
     accentColor: isDefault ? null : theme.accentColor,
+    // Null for the default (and for any theme without one) so the sidebar shows
+    // the stock "Enterprise" via DEFAULT_COMPANY_TAGLINE.
+    tagline: isDefault ? null : (theme.tagline ?? null),
   });
   document.title = titleFor(theme);
   setFavicon(faviconFor(theme));
@@ -467,6 +494,7 @@ export interface ThemeInput {
   name: string;
   primaryColor: string;
   accentColor: string;
+  tagline?: string | null;
   logoUrl?: string | null;
   iconUrl?: string | null;
 }
@@ -482,6 +510,8 @@ function buildTheme(id: string, input: ThemeInput): NamedTheme {
   if (!isHexColor(primaryColor)) throw new Error('Primary color must be a hex value like #6366f1');
   if (!isHexColor(accentColor)) throw new Error('Accent color must be a hex value like #06b6d4');
   const theme: NamedTheme = { id, name, primaryColor, accentColor };
+  const tagline = input.tagline?.trim();
+  if (tagline) theme.tagline = tagline.slice(0, 40);
   const logo = input.logoUrl?.trim();
   if (logo) {
     if (!isValidUrl(logo)) throw new Error('Logo URL must start with http:// or https://');

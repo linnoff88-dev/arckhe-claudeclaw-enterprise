@@ -112,11 +112,14 @@ export function Settings() {
   // null = creating a new theme; otherwise the id of the theme being edited.
   const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
   const [tName, setTName] = useState('');
+  const [tTagline, setTTagline] = useState('');
   const [tLogo, setTLogo] = useState('');
   const [tIcon, setTIcon] = useState('');
   const [tPrimary, setTPrimary] = useState(DEFAULT_PRIMARY);
   const [tAccent, setTAccent] = useState(DEFAULT_ACCENT);
   const [savingTheme, setSavingTheme] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [deleteThemeId, setDeleteThemeId] = useState<string | null>(null);
   const [deletingTheme, setDeletingTheme] = useState(false);
@@ -188,6 +191,7 @@ export function Settings() {
   function openCreateTheme() {
     setEditingThemeId(null);
     setTName('');
+    setTTagline('');
     setTLogo('');
     setTIcon('');
     setTPrimary(DEFAULT_PRIMARY);
@@ -198,6 +202,7 @@ export function Settings() {
   function openEditTheme(theme: NamedTheme) {
     setEditingThemeId(theme.id);
     setTName(theme.name);
+    setTTagline(theme.tagline ?? '');
     setTLogo(theme.logoUrl ?? '');
     setTIcon(theme.iconUrl ?? '');
     setTPrimary(theme.primaryColor || DEFAULT_PRIMARY);
@@ -205,11 +210,53 @@ export function Settings() {
     setThemeModalOpen(true);
   }
 
+  // Upload a logo/favicon file: PUT it to the CORS-enabled staging bucket via a
+  // presigned URL (bypasses the 8KB WAF body cap), then commit it to the
+  // persistent curated bucket and store the returned /api/branding/asset/<id> URL
+  // in the field. Mirrors the Knowledge upload's presign-then-PUT flow.
+  async function uploadBrandingAsset(
+    file: File,
+    setUrl: (u: string) => void,
+    setBusy: (b: boolean) => void,
+  ) {
+    const ext = file.name.toLowerCase().split('.').pop() ?? '';
+    const ACCEPTED = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'];
+    if (!ACCEPTED.includes(ext)) {
+      toast('Use a PNG, JPG, GIF, WebP, SVG, or ICO image', 'error');
+      return;
+    }
+    const MAX = 2 * 1024 * 1024; // 2MB is ample for a header logo / favicon.
+    if (file.size > MAX) {
+      toast(`Image is ${(file.size / 1024 / 1024).toFixed(1)}MB, over the 2MB limit`, 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const { url, assetId, stagingKey } = await api.post<{
+        url: string;
+        assetId: string;
+        stagingKey: string;
+      }>('/branding/upload-url', { filename: file.name });
+      const put = await fetch(url, { method: 'PUT', body: file });
+      if (!put.ok) throw new Error(`Upload failed (${put.status})`);
+      const { assetUrl } = await api.post<{ assetUrl: string }>('/branding/commit', {
+        assetId,
+        stagingKey,
+      });
+      setUrl(assetUrl);
+      toast('Image uploaded', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Upload failed', 'error');
+    }
+    setBusy(false);
+  }
+
   async function saveTheme() {
     // The engine validates name/colors/URLs in buildTheme and throws precise
     // messages; we just collect the input and surface any error as a toast.
     const input: ThemeInput = {
       name: tName,
+      tagline: tTagline.trim() || null,
       primaryColor: tPrimary,
       accentColor: tAccent,
       logoUrl: tLogo.trim() || null,
@@ -635,7 +682,7 @@ export function Settings() {
               )}
             </div>
             <p class="text-body-sm text-secondary mb-4">
-              White-label the dashboard. Each theme bundles a company name, logo, favicon, and brand colors. Selecting one re-skins the whole UI live. Light and dark mode stay an independent toggle above.
+              White-label the dashboard. Each theme bundles a company name, tagline, logo, favicon, and brand colors. Upload an image or paste a URL. Selecting one re-skins the whole UI live. Light and dark mode stay an independent toggle above.
             </p>
             <div class="space-y-2">
               {themes.map((t) => {
@@ -798,22 +845,86 @@ export function Settings() {
             <p class="text-caption text-muted mt-1">Shows in the header and the browser tab title.</p>
           </div>
           <div>
-            <label class="block text-caption text-secondary font-medium mb-1">Logo URL</label>
+            <label class="block text-caption text-secondary font-medium mb-1">Tagline / subtitle</label>
             <input
-              value={tLogo}
-              onInput={(e) => setTLogo((e.target as HTMLInputElement).value)}
-              placeholder="https://example.com/logo.svg"
+              value={tTagline}
+              onInput={(e) => setTTagline((e.target as HTMLInputElement).value)}
+              placeholder="Enterprise"
+              maxLength={40}
               class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
             />
+            <p class="text-caption text-muted mt-1">Small line under the company name in the sidebar. Blank shows “Enterprise”.</p>
           </div>
           <div>
-            <label class="block text-caption text-secondary font-medium mb-1">Icon / favicon URL</label>
-            <input
-              value={tIcon}
-              onInput={(e) => setTIcon((e.target as HTMLInputElement).value)}
-              placeholder="https://example.com/favicon.png"
-              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
-            />
+            <label class="block text-caption text-secondary font-medium mb-1">Logo</label>
+            <div class="flex items-center gap-2">
+              <input
+                value={tLogo}
+                onInput={(e) => setTLogo((e.target as HTMLInputElement).value)}
+                placeholder="https://example.com/logo.svg or upload →"
+                class="flex-1 min-w-0 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+              />
+              <label
+                class={`shrink-0 cursor-pointer px-3 py-2 rounded-lg text-body-sm font-medium bg-bg-elevated border border-border text-secondary hover:bg-surface-hover transition-colors ${uploadingLogo ? 'opacity-60 pointer-events-none' : ''}`}
+              >
+                {uploadingLogo ? 'Uploading…' : 'Upload'}
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.gif,.webp,.svg,.ico"
+                  class="hidden"
+                  disabled={uploadingLogo}
+                  onChange={(e) => {
+                    const f = (e.target as HTMLInputElement).files?.[0];
+                    (e.target as HTMLInputElement).value = '';
+                    if (f) void uploadBrandingAsset(f, setTLogo, setUploadingLogo);
+                  }}
+                />
+              </label>
+            </div>
+            {tLogo && (
+              <div class="mt-2 flex items-center gap-2">
+                <img
+                  src={tLogo}
+                  alt=""
+                  class="h-8 w-auto max-w-[120px] object-contain rounded bg-bg-elevated border border-border p-1"
+                />
+                <button
+                  type="button"
+                  onClick={() => setTLogo('')}
+                  class="text-caption text-muted hover:text-danger transition-colors"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+            <p class="text-caption text-muted mt-1">Paste an image URL or upload a file (PNG, JPG, GIF, WebP, SVG, ICO; max 2MB).</p>
+          </div>
+          <div>
+            <label class="block text-caption text-secondary font-medium mb-1">Icon / favicon</label>
+            <div class="flex items-center gap-2">
+              <input
+                value={tIcon}
+                onInput={(e) => setTIcon((e.target as HTMLInputElement).value)}
+                placeholder="https://example.com/favicon.png or upload →"
+                class="flex-1 min-w-0 bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+              />
+              <label
+                class={`shrink-0 cursor-pointer px-3 py-2 rounded-lg text-body-sm font-medium bg-bg-elevated border border-border text-secondary hover:bg-surface-hover transition-colors ${uploadingIcon ? 'opacity-60 pointer-events-none' : ''}`}
+              >
+                {uploadingIcon ? 'Uploading…' : 'Upload'}
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.gif,.webp,.svg,.ico"
+                  class="hidden"
+                  disabled={uploadingIcon}
+                  onChange={(e) => {
+                    const f = (e.target as HTMLInputElement).files?.[0];
+                    (e.target as HTMLInputElement).value = '';
+                    if (f) void uploadBrandingAsset(f, setTIcon, setUploadingIcon);
+                  }}
+                />
+              </label>
+            </div>
             <p class="text-caption text-muted mt-1">Falls back to the logo, then the default, when blank.</p>
           </div>
           <div class="grid grid-cols-2 gap-4">
