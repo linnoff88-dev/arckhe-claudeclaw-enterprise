@@ -115,8 +115,21 @@ export async function downloadFile(path: string, filename: string): Promise<void
 // a skeleton even for a page you just left. We serve the last response
 // instantly while it's fresh (< TTL) and silently revalidate in the
 // background, and we drop the whole cache on ANY mutation so a write is never
-// followed by a stale read. Tunable, deliberately short.
-const CACHE_TTL_MS = 15_000;
+// followed by a stale read.
+//
+// TTL is 60s: every cache hit ALSO revalidates in the background, so a served
+// entry is at most one-visit stale, and real mutations still bust everything
+// immediately. The old 15s TTL meant any tab not revisited within 15s went
+// back to a cold skeleton — which, combined with the /tldr POST wiping the
+// cache after every tab visit (see READ_ONLY_POSTS), made EVERY tab switch a
+// cold load. That was the "couple seconds on every tab" bug.
+const CACHE_TTL_MS = 60_000;
+
+// POST endpoints that are read-shaped RPCs, not mutations: they change nothing
+// the dashboard reads back, so they must NOT invalidate the GET cache. /tldr
+// fires after every tab's data loads — letting it clear the cache guaranteed
+// the next tab switch was always cold, defeating this cache entirely.
+const READ_ONLY_POSTS = [/^\/tldr$/, /^\/compliance\/analyze$/, /^\/cost\/report(\/start)?$/];
 interface CacheEntry {
   data: unknown;
   ts: number;
@@ -167,9 +180,12 @@ async function request<T>(path: string, opts: RequestInit = {}, signal?: AbortSi
 
   // Mutations bypass the cache and invalidate every cached read on success, so
   // the post-write GET (e.g. a kill-switch toggle's reload) is always fresh.
+  // Read-shaped POSTs (TLDR, analysis) bypass the cache but PRESERVE it.
   if (method !== 'GET') {
     const out = await doFetch(signal);
-    clearApiCache();
+    if (!(method === 'POST' && READ_ONLY_POSTS.some((re) => re.test(path)))) {
+      clearApiCache();
+    }
     return out;
   }
 

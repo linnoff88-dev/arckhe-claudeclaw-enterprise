@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'preact/hooks';
 import { Route, Switch, Router } from 'wouter-preact';
-import { getToken, setToken } from './lib/api';
+import { api, getToken, setToken } from './lib/api';
 import {
   currentRole,
   loadRole,
@@ -105,6 +105,20 @@ function AppShell() {
   const [showOnboarding, setShowOnboarding] = useState(!localStorage.getItem('cce_onboarded'));
 
   useEffect(() => { loadRole(); }, []);
+
+  // Warm the GET cache for the most-visited tabs once the shell is idle, so a
+  // first click on Agents/Sessions/Audit/Kill Switches paints instantly instead
+  // of cold-fetching behind a skeleton. Fire-and-forget: failures are ignored
+  // (the tab will just fetch normally) and the 1.5s delay keeps the prefetch
+  // from competing with the landing page's own requests.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      for (const path of ['/agents', '/sessions', '/kill-switches', '/audit?days=7']) {
+        api.get(path).catch(() => {});
+      }
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
 
   return (
     <div class="min-h-screen bg-page">
