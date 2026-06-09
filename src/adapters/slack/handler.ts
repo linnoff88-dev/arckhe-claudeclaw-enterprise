@@ -527,6 +527,10 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
         : '';
     await updateMessage(channel, placeholderTs, result.text + footer);
 
+    // Guardrail-blocked exchanges are NOT persisted: keeping them poisoned the
+    // session (the guardrail re-scans the whole transcript every turn, so one
+    // blocked message blocked everything after it until /newchat).
+    if (result.blocked) return;
     const now = Math.floor(Date.now() / 1000);
     const spec = resolveModel(result.modelId);
     await appendTurns(targetAgentId, chatId, [

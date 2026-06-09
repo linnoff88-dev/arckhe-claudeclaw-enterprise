@@ -177,12 +177,15 @@ async function fireTask(task: ScheduledTask): Promise<void> {
   });
 
   // Persist as a scheduled-system turn pair so the next conversation
-  // turn has context.
-  const now = Math.floor(Date.now() / 1000);
-  await appendTurns(task.agentId, task.chatId, [
-    { role: 'user', text: `[scheduled] ${task.promptText}`, ts: now },
-    { role: 'assistant', text: result.text, ts: now },
-  ]);
+  // turn has context. Guardrail-blocked turns are skipped: a persisted block
+  // notice poisons the session and re-trips the guardrail on later turns.
+  if (!result.blocked) {
+    const now = Math.floor(Date.now() / 1000);
+    await appendTurns(task.agentId, task.chatId, [
+      { role: 'user', text: `[scheduled] ${task.promptText}`, ts: now },
+      { role: 'assistant', text: result.text, ts: now },
+    ]);
+  }
 
   // Notify the right surface.
   await deliverScheduledReply(task, result.text).catch((err) => {

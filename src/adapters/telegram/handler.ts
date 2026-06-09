@@ -318,6 +318,7 @@ async function handleMessage(
       shouldSpeakReply &&
       process.env.CCE_TTS_ENABLED !== '0' &&
       !ttsKilled.active &&
+      !result.blocked &&
       result.text
     ) {
       try {
@@ -340,7 +341,11 @@ async function handleMessage(
       }
     }
 
-    // Persist turns + context usage
+    // Persist turns + context usage. Guardrail-blocked exchanges are NOT
+    // persisted: keeping them poisoned the session (the guardrail re-scans the
+    // whole transcript every turn, so one blocked message blocked everything
+    // after it until /newchat).
+    if (result.blocked) return;
     const now = Math.floor(Date.now() / 1000);
     const spec = resolveModel(result.modelId);
     await appendTurns(targetAgentId, chatId, [

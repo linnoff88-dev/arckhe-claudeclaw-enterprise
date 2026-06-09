@@ -1561,11 +1561,16 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             toolCallCount: result.toolCallCount,
           }),
         });
-        const now = Math.floor(Date.now() / 1000);
-        await appendTurns(agentId, chatId, [
-          { role: 'user', text, ts: now },
-          { role: 'assistant', text: result.text, ts: now },
-        ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
+        // Guardrail-blocked exchanges are not persisted; a kept block notice
+        // used to poison the session and re-trip the guardrail on every
+        // subsequent turn until /newchat.
+        if (!result.blocked) {
+          const now = Math.floor(Date.now() / 1000);
+          await appendTurns(agentId, chatId, [
+            { role: 'user', text, ts: now },
+            { role: 'assistant', text: result.text, ts: now },
+          ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
+        }
         await stream.writeSSE({ event: 'done', data: 'ok' });
       } catch (err) {
         // Emit a clean code for an enforcement refusal rather than the raw
@@ -1826,7 +1831,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         surface: 'dashboard',
         userId: dashboardIdentity(c),
       });
-      if (persist) {
+      if (persist && !result.blocked) {
         const now = Math.floor(Date.now() / 1000);
         await appendTurns(agentId, chatId, [
           { role: 'user', text: body.text, ts: now },

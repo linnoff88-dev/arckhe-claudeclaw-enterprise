@@ -201,6 +201,52 @@ function isGuardrailBlock(stopReason: string | undefined): boolean {
   return stopReason === 'guardrail_intervened';
 }
 
+/**
+ * What the user sees when the guardrail intervenes. Bedrock's own block
+ * message is a cold dead-end ("This request was blocked by content policy.")
+ * that reads like the conversation is broken. This one tells the user the
+ * truth that matters, which is that nothing was saved and they can simply
+ * keep talking.
+ */
+export const GUARDRAIL_BLOCK_NOTICE =
+  'That message tripped the safety filter, so I didn’t process it. ' +
+  'Nothing was saved and the conversation is unaffected. ' +
+  'Rephrase it or just keep going.';
+
+/**
+ * Block messages that may exist in already-persisted sessions (the Bedrock
+ * messaging configured in infra, past and present, plus our own notice as a
+ * belt-and-braces guard). Sessions written before handlers learned to skip
+ * persisting blocked turns are permanently poisoned otherwise: the guardrail
+ * re-scans the whole transcript every turn, so one blocked message used to
+ * block every message after it until /newchat.
+ */
+const BLOCK_NOTICE_MARKERS = [
+  'This request was blocked by content policy.',
+  'This response was blocked by content policy.',
+  'That message tripped the safety filter and was not processed.',
+  'That reply tripped the safety filter and was withheld.',
+  GUARDRAIL_BLOCK_NOTICE,
+];
+
+/**
+ * Drop guardrail-blocked exchanges from history before they reach Bedrock.
+ * Removes the canned assistant block notice AND the user message that tripped
+ * it, so the transcript both stays role-alternating and stops carrying the
+ * content that re-trips the guardrail on every later turn.
+ */
+export function stripBlockedTurns(turns: Turn[]): Turn[] {
+  const out: Turn[] = [];
+  for (const t of turns) {
+    if (t.role === 'assistant' && BLOCK_NOTICE_MARKERS.some((m) => t.text.includes(m))) {
+      if (out.length > 0 && out[out.length - 1]?.role === 'user') out.pop();
+      continue;
+    }
+    out.push(t);
+  }
+  return out;
+}
+
 function turnsToMessages(turns: Turn[]): Message[] {
   return turns.map((t) => ({
     role: t.role,
@@ -461,8 +507,11 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   // dispatch from there.
   const t0 = Date.now();
   const userContent = buildUserContent(req.userText, req.attachments);
+  // Scrub guardrail-blocked exchanges (legacy sessions persisted them) so one
+  // tripped message can never poison every turn after it.
+  const cleanHistory = stripBlockedTurns(req.history);
   const messages: Message[] = [
-    ...turnsToMessages(req.history),
+    ...turnsToMessages(cleanHistory),
     { role: 'user', content: userContent },
   ];
 
@@ -475,7 +524,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       systemPrompt: systemPromptWithMemories,
       userText: req.userText,
       userContent,
-      history: turnsToMessages(req.history),
+      history: turnsToMessages(cleanHistory),
       guardrail:
         effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
           ? { id: effectiveGuardrailId, version: guardrailVersion }
@@ -532,10 +581,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       ...(req.userId ? { userId: req.userId } : {}),
       result: 'ok',
     });
-    const safeText = await scanOutboundReply(initial.text, {
-      agentId: req.agentId,
-      chatId: req.chatId,
-    });
+    const wasBlocked = isGuardrailBlock(initial.stopReason);
+    const safeText = wasBlocked
+      ? GUARDRAIL_BLOCK_NOTICE
+      : await scanOutboundReply(initial.text, {
+          agentId: req.agentId,
+          chatId: req.chatId,
+        });
     return {
       text: safeText,
       modelId: initial.modelId,
@@ -544,7 +596,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       inputTokens: initial.inputTokens,
       outputTokens: initial.outputTokens,
       toolCallCount: 0,
-      blocked: isGuardrailBlock(initial.stopReason),
+      blocked: wasBlocked,
     };
   }
 
@@ -708,10 +760,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     result: 'ok',
   });
 
-  const safeText = await scanOutboundReply(finalText, {
-    agentId: req.agentId,
-    chatId: req.chatId,
-  });
+  const wasBlocked = isGuardrailBlock(lastStopReason);
+  const safeText = wasBlocked
+    ? GUARDRAIL_BLOCK_NOTICE
+    : await scanOutboundReply(finalText, {
+        agentId: req.agentId,
+        chatId: req.chatId,
+      });
 
   return {
     text: safeText,
@@ -721,6 +776,6 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     inputTokens: totalIn,
     outputTokens: totalOut,
     toolCallCount,
-    blocked: isGuardrailBlock(lastStopReason),
+    blocked: wasBlocked,
   };
 }
