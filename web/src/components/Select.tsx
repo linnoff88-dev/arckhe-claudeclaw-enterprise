@@ -16,8 +16,21 @@ interface SelectProps {
 
 export function Select({ value, onChange, options, class: className = '', placeholder, size = 'sm' }: SelectProps) {
   const [open, setOpen] = useState(false);
+  // Open upward when the trigger sits too close to the viewport bottom for the
+  // list to fit below (e.g. the Jarvis model picker in the page foot) — an
+  // absolutely-positioned menu would otherwise clip off-screen.
+  const [flipUp, setFlipUp] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  function toggleOpen() {
+    if (!open && ref.current) {
+      const r = ref.current.getBoundingClientRect();
+      const estListHeight = Math.min(options.length * 38 + 10, 240); // max-h-60 cap
+      setFlipUp(window.innerHeight - r.bottom < estListHeight && r.top > estListHeight);
+    }
+    setOpen(!open);
+  }
 
   const selected = options.find((o) => o.value === value);
   const label = selected?.label ?? placeholder ?? 'Select...';
@@ -50,7 +63,7 @@ export function Select({ value, onChange, options, class: className = '', placeh
     <div ref={ref} class={`relative inline-block ${className}`}>
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={toggleOpen}
         class={`flex items-center gap-2 bg-surface border border-border rounded-lg ${pad} text-body-sm
           focus:ring-2 focus:ring-primary/50 outline-none hover:border-border-strong transition-colors
           ${!selected ? 'text-muted' : 'text-primary'}`}
@@ -66,7 +79,7 @@ export function Select({ value, onChange, options, class: className = '', placeh
       {open && (
         <div
           ref={listRef}
-          class="absolute z-50 mt-1 w-full min-w-[160px] bg-surface border border-border rounded-lg shadow-lg py-1 max-h-60 overflow-y-auto page-enter"
+          class={`absolute z-50 w-full min-w-[160px] bg-surface border border-border rounded-lg shadow-lg py-1 max-h-60 overflow-y-auto page-enter ${flipUp ? 'bottom-full mb-1' : 'top-full mt-1'}`}
           role="listbox"
           aria-activedescendant={value}
         >
