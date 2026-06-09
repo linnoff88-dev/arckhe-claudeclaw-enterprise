@@ -64,6 +64,24 @@ test('the orb renders, drags, and remembers its position', async ({ page }) => {
   expect(Math.abs(afterReload.y - after.y), 'y persists').toBeLessThan(12);
 });
 
+test('hovering the idle orb reveals contextual suggestion chips', async ({ page }) => {
+  const orb = page.getByTestId('mic-button');
+  await expect(orb).toBeVisible();
+  await orb.hover({ force: true });
+  const chips = page.getByTestId('jarvis-suggestions');
+  await expect(chips).toBeVisible();
+  // Overview (default route) carries the default suggestions, tour included.
+  await expect(chips.getByRole('button', { name: /tour of the dashboard/i })).toBeVisible();
+  await page.screenshot({ path: `${ART}/suggestion-chips.png` });
+});
+
+test('the /jarvis tab offers the guided-tour starter pill', async ({ page }) => {
+  await page.goto(`${APP_URL.replace(/\/$/, '')}/jarvis`, { waitUntil: 'domcontentloaded' });
+  const pills = page.getByTestId('jarvis-pills');
+  await expect(pills).toBeVisible();
+  await expect(pills.getByRole('button', { name: /tour of the dashboard/i })).toBeVisible();
+});
+
 test('clicking the orb opens a voice session and Jarvis greets in audio', async ({ page }) => {
   const frames: Frame[] = [];
   page.on('websocket', (ws) => {
@@ -95,8 +113,11 @@ test('clicking the orb opens a voice session and Jarvis greets in audio', async 
     .poll(() => frames.some((f) => f.type === 'audio_out'), { timeout: 25_000, message: 'greeting audio_out' })
     .toBe(true);
 
-  const greeting = frames.find((f) => f.type === 'transcript' && /sir/i.test(String(f.text ?? '')));
-  expect(greeting, 'a greeting transcript mentioning "sir"').toBeTruthy();
+  // The persona never says "sir" — just assert Jarvis spoke a real greeting line.
+  const greeting = frames.find(
+    (f) => f.type === 'transcript' && f.role === 'assistant' && String(f.text ?? '').trim().length > 0,
+  );
+  expect(greeting, 'a non-empty assistant greeting transcript').toBeTruthy();
 
   const audio = frames.find((f) => f.type === 'audio_out')!;
   expect(audio.rate, 'audio_out tagged at the Polly 16kHz rate').toBe(16000);
