@@ -24,14 +24,19 @@
 /** Voice transcript speaker. The browser labels `assistant` as "Jarvis". */
 export type TranscriptRole = 'user' | 'assistant';
 
-/** The four launch tools. navigate/read_view/highlight run in the browser; query runs server-side. */
-export type JarvisToolName = 'navigate' | 'read_view' | 'highlight' | 'query';
+/** The launch tools. navigate/read_view/highlight/show_card run in the browser; query runs server-side. */
+export type JarvisToolName = 'navigate' | 'read_view' | 'highlight' | 'show_card' | 'query';
 
 /** Tools the BROWSER executes (relay sends `tool_call`, browser replies `tool_result`). */
 export const BROWSER_SIDE_TOOLS: ReadonlySet<JarvisToolName> = new Set([
   'navigate',
   'read_view',
   'highlight',
+  // Display-only: renders a HUD insight card from model-provided text/numbers.
+  // The model has only ever seen redacted data (H1), so the card cannot carry
+  // anything the user was not already cleared to read. The browser renders it
+  // as text nodes (no markup), and the relay only needs ok/fail back.
+  'show_card',
 ]);
 
 /** Tools the RELAY executes server-side (never leaves the trust boundary). */

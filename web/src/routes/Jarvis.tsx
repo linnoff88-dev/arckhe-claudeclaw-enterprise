@@ -14,6 +14,7 @@ import {
   jarvisState,
   jarvisCaption,
   jarvisTurns,
+  jarvisNavHistory,
   jarvisEnabled,
   jarvisVoiceEnabled,
   jarvisPushToTalk,
@@ -25,7 +26,9 @@ import {
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { OrbCanvas } from '../components/OrbCanvas';
+import { JarvisSpotlight, JarvisCardLayer } from '../components/JarvisHud';
 import { Toggle } from '../components/Toggle';
+import { Navigation } from 'lucide-preact';
 import '../lib/jarvis/jarvis.css';
 
 const STATUS: Record<JarvisSessionState, string> = {
@@ -42,9 +45,9 @@ const STATUS: Record<JarvisSessionState, string> = {
 // runs it through the SAME text path as the input box (runJarvisTextTurn), so a
 // pill is just a pre-filled question, not a separate code path.
 const EXAMPLE_PROMPTS = [
+  'Give me a tour of the dashboard',
   "What's my spend today?",
   'Which agents are unhealthy?',
-  'Summarize the latest audit events',
   'Are any kill switches tripped?',
 ];
 
@@ -68,7 +71,6 @@ export function Jarvis() {
   const enabled = jarvisEnabled.value;
   const voiceEnabled = jarvisVoiceEnabled.value !== false;
   const perm = jarvisMicPermission.value;
-  const turns = jarvisTurns.value;
   const ptt = jarvisPushToTalk.value;
 
   const icon =
@@ -160,15 +162,7 @@ export function Jarvis() {
         {perm === 'denied' && <div class="jarvis-hero-hint">Microphone blocked. Allow it in your browser, or type below.</div>}
         {!voiceEnabled && <div class="jarvis-hero-hint">Voice is off right now. You can still type to Jarvis below.</div>}
 
-        {turns.length > 0 && (
-          <div class="jarvis-hero-log" role="log" aria-live="polite">
-            {turns.slice(-4).map((t) => (
-              <div key={t.id}>
-                <span class={t.role === 'user' ? 'who-you' : 'who-jarvis'}>{t.role === 'user' ? 'You' : 'Jarvis'}</span> {t.text}
-              </div>
-            ))}
-          </div>
-        )}
+        <Transcript />
       </div>
 
       <div class="jarvis-hero-foot">
@@ -217,6 +211,51 @@ export function Jarvis() {
           <span class="text-body-sm whitespace-nowrap" style={{ color: '#8fb6c8' }}>Push-to-talk</span>
         </Toggle>
       </div>
+
+      {/* The floating widget hides on /jarvis, so this page mounts its own HUD
+          layers — Jarvis can still spotlight and project cards here. */}
+      <JarvisSpotlight />
+      <JarvisCardLayer />
+    </div>
+  );
+}
+
+/**
+ * The session transcript: spoken/typed turns interleaved (by time) with the
+ * navigation moves Jarvis made, so a tour reads back as a story — "You: give me
+ * a tour" → [Overview] → "Jarvis: this is mission control…". Scrollable, pinned
+ * to the newest entry.
+ */
+function Transcript(): preact.JSX.Element | null {
+  const turns = jarvisTurns.value;
+  const navs = jarvisNavHistory.value;
+  const ref = useRef<HTMLDivElement | null>(null);
+  const entries = [
+    ...turns.map((t) => ({ ts: t.ts, key: t.id, kind: 'turn' as const, turn: t })),
+    ...navs.map((n) => ({ ts: n.ts, key: `nav-${n.ts}`, kind: 'nav' as const, nav: n })),
+  ].sort((a, b) => a.ts - b.ts);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [entries.length, turns[turns.length - 1]?.text]);
+  if (entries.length === 0) return null;
+  return (
+    <div ref={ref} class="jarvis-transcript" role="log" aria-live="polite" data-testid="jarvis-transcript">
+      {entries.map((e) =>
+        e.kind === 'turn' ? (
+          <div key={e.key} class={`jarvis-transcript-row ${e.turn.role === 'user' ? 'from-you' : 'from-jarvis'}`}>
+            <span class={e.turn.role === 'user' ? 'who-you' : 'who-jarvis'}>
+              {e.turn.role === 'user' ? 'You' : 'Jarvis'}
+            </span>{' '}
+            {e.turn.text}
+          </div>
+        ) : (
+          <div key={e.key} class="jarvis-transcript-nav">
+            <Navigation class="w-3 h-3" />
+            {e.nav.label}
+          </div>
+        ),
+      )}
     </div>
   );
 }

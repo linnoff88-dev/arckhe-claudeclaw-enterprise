@@ -281,7 +281,10 @@ interface ClientView {
   summary: string;
 }
 
-const MAX_TOOL_TURNS = 6;
+// Hard bound on Bedrock invocations per text turn. 8 leaves room for a guided
+// tour (navigate + narrate across ~5 stops, plus a query/card) while still
+// capping a runaway tool loop's cost.
+const MAX_TOOL_TURNS = 8;
 // Bound the replayed history so a crafted request can't blow up the context (and
 // thus cost). The client already caps at 16; mirror that defensively here.
 const MAX_HISTORY_TURNS = 16;
@@ -774,9 +777,29 @@ async function dispatchTool(
 
       case 'highlight': {
         const target = String(tu.input.target ?? '');
+        // Forward the optional label too — the browser renders it as the
+        // spotlight tag (plain text node, never markup).
+        const label = tu.input.label != null ? String(tu.input.label).slice(0, 40) : undefined;
         await stream.writeSSE({
           event: 'tool_call',
-          data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'highlight', input: { target } }),
+          data: JSON.stringify({
+            toolUseId: tu.toolUseId,
+            toolName: 'highlight',
+            input: label ? { target, label } : { target },
+          }),
+        });
+        return toolResult({ ok: true });
+      }
+
+      case 'show_card': {
+        // Display-only HUD card. The input came out of the model, which has only
+        // ever seen redacted data (H1), and the browser validates/clamps the
+        // shape and renders text nodes only — nothing executes, nothing is read
+        // back to the model beyond ok. Mirrors the voice path's generic
+        // browser-tool forward.
+        await stream.writeSSE({
+          event: 'tool_call',
+          data: JSON.stringify({ toolUseId: tu.toolUseId, toolName: 'show_card', input: tu.input }),
         });
         return toolResult({ ok: true });
       }
@@ -1134,6 +1157,40 @@ function buildJarvisTools(slice: ReturnType<typeof buildManifestSlice>): Bedrock
     },
     {
       toolSpec: {
+        name: 'show_card',
+        description:
+          'Display a small heads-up insight card on screen (title, a few metrics, optional trend sparkline). Display-only; pair it with a short spoken line instead of reading every number aloud.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', maxLength: 60 },
+              metrics: {
+                type: 'array',
+                maxItems: 4,
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string', maxLength: 28 },
+                    value: { type: 'string', maxLength: 24 },
+                    delta: { type: 'string', maxLength: 16 },
+                    tone: { type: 'string', enum: ['good', 'bad', 'neutral'] },
+                  },
+                  required: ['label', 'value'],
+                  additionalProperties: false,
+                },
+              },
+              spark: { type: 'array', maxItems: 31, items: { type: 'number' } },
+              footer: { type: 'string', maxLength: 80 },
+            },
+            required: ['title', 'metrics'],
+            additionalProperties: false,
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
         name: 'query',
         description: 'Read a piece of dashboard data to report it back. Read-only.',
         inputSchema: {
@@ -1234,9 +1291,14 @@ function buildSystemPrompt(
     '- navigate(route): move the dashboard to a page. Pass the closest matching route; near-misses are resolved for you.',
     '- query(resource, params?): read dashboard data to report it.',
     '- read_view(): summarize what is on screen.',
-    '- highlight(target): point at a card or row.',
+    '- highlight(target, label?): spotlight a card or row on screen. Pass a CSS selector or data-testid you saw in the view, plus a short label naming what it is.',
+    '- show_card(title, metrics, spark?, footer?): project a small heads-up card with the figures. metrics is up to four {label, value, delta?, tone?} entries; spark is an optional series of numbers drawn as a trend line (oldest first); tone marks a metric good/bad.',
+    '',
+    'CARDS — whenever your answer contains numbers or a status rollup (spend, usage, token counts, agent health, switch states), call show_card with the figures and speak only the ONE-line takeaway. The card carries the digits so you never read a list aloud. Example: query cost, then show_card({title:"Spend today", metrics:[{label:"Today",value:"$4.12"},{label:"7-day avg",value:"$3.80",delta:"+8%",tone:"neutral"}], spark:[…daily costs…]}) and say "About four dollars so far — running a touch above the weekly average." Use a card when it helps, at most one per answer.',
     '',
     `NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short, natural line (e.g. "${name ? `Memories, coming right up, ${name}.` : 'Memories, coming right up.'}"). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.`,
+    '',
+    'TOURS — if the user asks for a tour, a walkthrough, or "show me around": take them through four or five pages that matter for their role (start at Overview; favor Agents, Usage, and the most operationally interesting pages you can navigate to). For EACH stop: navigate, then say one crisp line about what the page is for — a guide who keeps moving, not a lecturer. One sentence per stop, no lists. End the tour back where it began or on Overview, with a single closing line.',
     '',
     `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
     `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,

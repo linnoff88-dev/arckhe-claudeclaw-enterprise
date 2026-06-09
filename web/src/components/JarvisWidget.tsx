@@ -12,7 +12,6 @@ import {
   jarvisState,
   jarvisCaption,
   jarvisNavChip,
-  jarvisHighlight,
   jarvisEnabled,
   jarvisVoiceEnabled,
   jarvisPushToTalk,
@@ -22,7 +21,9 @@ import {
   registerNavigate,
   loadJarvisManifest,
 } from '../lib/jarvis/tools';
+import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
+import { JarvisSpotlight, JarvisCardLayer, suggestionsForRoute } from './JarvisHud';
 import { OrbCanvas } from './OrbCanvas';
 import '../lib/jarvis/jarvis.css';
 
@@ -54,6 +55,21 @@ export function JarvisWidget(): preact.JSX.Element | null {
   const caption = jarvisCaption.value;
   const navChip = jarvisNavChip.value;
   const perm = jarvisMicPermission.value;
+  // Contextual ask-me chips: revealed while the pointer rests on the orb (or the
+  // chips themselves) and Jarvis is idle — they would fight the caption during a
+  // live exchange. The container is pointer-events-none, so hover lives on the
+  // interactive elements with a short grace timer to bridge the gap between them.
+  const [hovered, setHovered] = useState(false);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function hoverIn() {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+    setHovered(true);
+  }
+  function hoverOut() {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => setHovered(false), 500);
+  }
   useNavChipDismiss(navChip?.ts);
 
   // Apply the engine's state class to <html> for the idle breathing baseline.
@@ -181,9 +197,35 @@ export function JarvisWidget(): preact.JSX.Element | null {
         onPointerUp={onOrbPointerUp}
         onPointerCancel={onOrbPointerCancel}
         onLostPointerCapture={onOrbPointerCancel}
+        onMouseEnter={hoverIn}
+        onMouseLeave={hoverOut}
       >
         {icon}
       </button>
+
+      {hovered && state === 'idle' && !caption && (
+        <div
+          data-testid="jarvis-suggestions"
+          class="jarvis-suggestions"
+          style={captionPos}
+          onMouseEnter={hoverIn}
+          onMouseLeave={hoverOut}
+        >
+          {suggestionsForRoute(location).map((p) => (
+            <button
+              key={p}
+              type="button"
+              class="jarvis-suggestion-chip"
+              onClick={() => {
+                setHovered(false);
+                void runJarvisTextTurn(p);
+              }}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
 
       {caption && (
         <div data-testid="caption" class="jarvis-caption jarvis-caption-float text-body-sm" role="status" aria-live="polite" style={captionPos}>
@@ -209,7 +251,8 @@ export function JarvisWidget(): preact.JSX.Element | null {
         </div>
       )}
 
-      <HighlightOverlay />
+      <JarvisSpotlight />
+      <JarvisCardLayer />
     </div>
   );
 }
@@ -223,42 +266,4 @@ function useNavChipDismiss(ts: number | undefined) {
     }, 4000);
     return () => clearTimeout(t);
   }, [ts]);
-}
-
-/** Draws a reticle around the element the voice referenced; tracks scroll/resize. */
-function HighlightOverlay(): preact.JSX.Element | null {
-  const target = jarvisHighlight.value;
-  const [rect, setRect] = useState<DOMRect | null>(null);
-  useEffect(() => {
-    if (!target) {
-      setRect(null);
-      return;
-    }
-    const find = () => {
-      let el: Element | null = null;
-      try {
-        el = document.querySelector(target) ?? document.querySelector(`[data-testid="${target}"]`);
-      } catch {
-        el = null;
-      }
-      setRect(el ? el.getBoundingClientRect() : null);
-    };
-    find();
-    const t = setTimeout(() => (jarvisHighlight.value = null), 4000);
-    window.addEventListener('scroll', find, true);
-    window.addEventListener('resize', find);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('scroll', find, true);
-      window.removeEventListener('resize', find);
-    };
-  }, [target]);
-  if (!rect) return null;
-  return (
-    <div
-      class="jarvis-highlight-ring"
-      aria-hidden="true"
-      style={{ left: rect.left - 6, top: rect.top - 6, width: rect.width + 12, height: rect.height + 12 }}
-    />
-  );
 }

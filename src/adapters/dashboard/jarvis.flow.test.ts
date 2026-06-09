@@ -138,6 +138,48 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     expect(actions).toContain('jarvis_session_end');
   });
 
+  it('forwards a show_card tool_call to the browser and reports ok to the model', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    const card = {
+      title: 'Spend today',
+      metrics: [{ label: 'Today', value: '$4.12' }, { label: '7-day avg', value: '$3.80', delta: '+8%', tone: 'neutral' }],
+      spark: [2.1, 3.4, 3.9, 4.12],
+      footer: 'Under the daily cap.',
+    };
+    send
+      .mockResolvedValueOnce(streamOf([{ toolUse: { toolUseId: 't1', name: 'show_card', input: card } }], 'tool_use'))
+      .mockResolvedValueOnce(streamOf([{ text: 'About four dollars so far.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'what is my spend today' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    // The display-only card is forwarded to the browser intact …
+    expect(sse).toContain('"toolName":"show_card"');
+    expect(sse).toContain('"title":"Spend today"');
+    expect(sse).toContain('"spark":[2.1,3.4,3.9,4.12]');
+    // … and the loop continued to the narrated final turn.
+    expect(sse).toContain('About four dollars so far.');
+    expect(sse).toContain('event: done');
+  });
+
+  it('forwards the highlight label alongside the target', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    send
+      .mockResolvedValueOnce(
+        streamOf([{ toolUse: { toolUseId: 't1', name: 'highlight', input: { target: '[data-testid="cost-cap"]', label: 'Daily cost cap' } } }], 'tool_use'),
+      )
+      .mockResolvedValueOnce(streamOf([{ text: 'That control right there.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'where is the cost cap' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    expect(sse).toContain('"toolName":"highlight"');
+    expect(sse).toContain('"label":"Daily cost cap"');
+  });
+
   it('blocks the text turn (no model call) when bedrock_global is active', async () => {
     isJarvisEnabled.mockResolvedValue(true);
     isKillSwitchActive.mockImplementation(async (name: string) => ({ active: name === 'bedrock_global' }));

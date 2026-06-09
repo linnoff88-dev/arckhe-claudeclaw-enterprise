@@ -60,7 +60,65 @@ export const jarvisCaption = signal<string>('');
 export const jarvisTurns = signal<JarvisTurn[]>([]);
 export const jarvisNavChip = signal<JarvisNavEvent | null>(null);
 export const jarvisNavHistory = signal<JarvisNavEvent[]>([]);
-export const jarvisHighlight = signal<string | null>(null);
+// Spotlight request: a selector/test-id to ring on screen plus an optional short
+// label tag naming what it is. ts keys the auto-dismiss timer.
+export const jarvisHighlight = signal<{ target: string; label: string | null; ts: number } | null>(
+  null,
+);
+
+// ── HUD insight cards (show_card) ───────────────────────────────────
+// Display-only cards the model projects beside its spoken answer. Everything in
+// here is clamped on arrival (shape, lengths, counts) and rendered as TEXT NODES
+// only — a card can never carry markup or actions. Newest first, small cap.
+export interface JarvisCardMetric {
+  label: string;
+  value: string;
+  delta: string | null;
+  tone: 'good' | 'bad' | 'neutral';
+}
+export interface JarvisCard {
+  id: string;
+  title: string;
+  metrics: JarvisCardMetric[];
+  spark: number[];
+  footer: string | null;
+  ts: number;
+}
+const MAX_CARDS = 3;
+export const jarvisCards = signal<JarvisCard[]>([]);
+
+export function dismissJarvisCard(id: string): void {
+  jarvisCards.value = jarvisCards.value.filter((c) => c.id !== id);
+}
+
+/** Clamp arbitrary show_card input into a safe JarvisCard, or null if unusable. */
+function sanitizeCard(input: Record<string, unknown>): JarvisCard | null {
+  const title = String(input.title ?? '').slice(0, 60).trim();
+  if (!title) return null;
+  const rawMetrics = Array.isArray(input.metrics) ? input.metrics : [];
+  const metrics: JarvisCardMetric[] = [];
+  for (const m of rawMetrics.slice(0, 4)) {
+    if (!m || typeof m !== 'object') continue;
+    const mm = m as Record<string, unknown>;
+    const label = String(mm.label ?? '').slice(0, 28).trim();
+    const value = String(mm.value ?? '').slice(0, 24).trim();
+    if (!label || !value) continue;
+    const tone = mm.tone === 'good' || mm.tone === 'bad' ? mm.tone : 'neutral';
+    metrics.push({
+      label,
+      value,
+      delta: mm.delta != null ? String(mm.delta).slice(0, 16) : null,
+      tone,
+    });
+  }
+  if (metrics.length === 0) return null;
+  const spark = (Array.isArray(input.spark) ? input.spark : [])
+    .slice(0, 31)
+    .map(Number)
+    .filter((n) => Number.isFinite(n));
+  const footer = input.footer != null ? String(input.footer).slice(0, 80).trim() : null;
+  return { id: uid(), title, metrics, spark: spark.length >= 2 ? spark : [], footer, ts: Date.now() };
+}
 // The last on-screen summary read (by read_view or auto-read after a navigate),
 // tagged with the route it was taken on. The text path reads this (via
 // freshestViewForRoute) when building the next turn so the model carries what was
@@ -311,7 +369,19 @@ export function dispatchToolCall(toolName: string, input: Record<string, unknown
       return { ok: true, result: { route } };
     }
     case 'highlight': {
-      jarvisHighlight.value = String(input.target ?? '');
+      const target = String(input.target ?? '');
+      if (!target) return { ok: false, result: { error: 'NO_TARGET' } };
+      jarvisHighlight.value = {
+        target,
+        label: input.label != null ? String(input.label).slice(0, 40) : null,
+        ts: Date.now(),
+      };
+      return { ok: true };
+    }
+    case 'show_card': {
+      const card = sanitizeCard(input);
+      if (!card) return { ok: false, result: { error: 'BAD_CARD' } };
+      jarvisCards.value = [card, ...jarvisCards.value].slice(0, MAX_CARDS);
       return { ok: true };
     }
     case 'read_view': {
