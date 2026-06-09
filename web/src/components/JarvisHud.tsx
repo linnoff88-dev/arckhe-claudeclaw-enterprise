@@ -141,8 +141,8 @@ function CardView({ card }: { card: JarvisCard }): preact.JSX.Element {
         </button>
       </div>
       <div class="jarvis-card-metrics">
-        {card.metrics.map((m, i) => (
-          <div key={i} class="jarvis-card-metric">
+        {card.metrics.map((m) => (
+          <div key={m.label} class="jarvis-card-metric">
             <span class="jarvis-card-metric-label">{m.label}</span>
             <span class="jarvis-card-metric-value">{m.value}</span>
             {m.delta && <span class={`jarvis-card-metric-delta ${m.tone}`}>{m.delta}</span>}

@@ -1947,6 +1947,14 @@ async function runJarvisConnection(
       }
 
       if (BROWSER_SIDE_TOOLS.has(toolName as never)) {
+        // show_card is display-only and returns nothing the model needs, so it
+        // is fire-and-forget: no awaitBrowserTool round-trip (which would stall
+        // Nova's generation up to 3s when the tab is background-throttled).
+        // Mirrors the one-way text path.
+        if (toolName === 'show_card') {
+          send(ws, { type: 'tool_call', toolUseId, toolName, input });
+          return { ok: true };
+        }
         if (toolName === 'navigate') {
           const raw = String(input.route ?? '');
           // Resolve a misheard/loose target ("memories", "memory", a label) to
