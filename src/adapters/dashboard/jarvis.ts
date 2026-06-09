@@ -1291,7 +1291,7 @@ function buildSystemPrompt(
     '- navigate(route): move the dashboard to a page. Pass the closest matching route; near-misses are resolved for you.',
     '- query(resource, params?): read dashboard data to report it.',
     '- read_view(): summarize what is on screen.',
-    '- highlight(target, label?): spotlight a card or row on screen. Pass a CSS selector or data-testid you saw in the view, plus a short label naming what it is.',
+    '- highlight(target, label?): spotlight a control or card on screen. Pass the EXACT visible text of the element (e.g. "New Agent", "Kill Switches") — or a CSS selector if you know one — plus a short label naming what it is. Use it whenever you point the user at something they can see.',
     '- show_card(title, metrics, spark?, footer?): project a small heads-up card with the figures. metrics is up to four {label, value, delta?, tone?} entries; spark is an optional series of numbers drawn as a trend line (oldest first); tone marks a metric good/bad.',
     '',
     'CARDS — whenever your answer contains numbers or a status rollup (spend, usage, token counts, agent health, switch states), call show_card with the figures and speak only the ONE-line takeaway. The card carries the digits so you never read a list aloud. Example: query cost, then show_card({title:"Spend today", metrics:[{label:"Today",value:"$4.12"},{label:"7-day avg",value:"$3.80",delta:"+8%",tone:"neutral"}], spark:[…daily costs…]}) and say "About four dollars so far — running a touch above the weekly average." Use a card when it helps, at most one per answer.',

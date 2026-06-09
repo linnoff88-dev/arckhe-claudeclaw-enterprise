@@ -21,6 +21,43 @@ import {
 const SPOTLIGHT_MS = 6500;
 const CARD_TTL_MS = 25000;
 
+/**
+ * Resolve a highlight target to an on-screen element, most-precise first:
+ * CSS selector → data-testid → visible-text match. The text fallback is what
+ * makes the tool usable in practice — the model knows what a control SAYS
+ * ("New Agent") far more reliably than its selector. Matching is read-only:
+ * we only measure the element's rect to draw over it.
+ */
+function resolveSpotlightTarget(target: string): Element | null {
+  try {
+    const el = document.querySelector(target);
+    if (el) return el;
+  } catch {
+    /* not a valid selector — fall through */
+  }
+  try {
+    const el = document.querySelector(`[data-testid="${target}"]`);
+    if (el) return el;
+  } catch {
+    /* invalid attribute value — fall through */
+  }
+  const want = target.trim().toLowerCase();
+  if (!want || want.length > 60) return null;
+  const candidates = document.querySelectorAll(
+    'button, a, [role="button"], h1, h2, h3, th, label, [data-jarvis-readable]',
+  );
+  let partial: Element | null = null;
+  for (const el of candidates) {
+    const text = (el as HTMLElement).innerText?.trim().toLowerCase() ?? '';
+    if (!text || text.length > 120) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue; // not visible
+    if (text === want) return el;
+    if (!partial && text.includes(want)) partial = el;
+  }
+  return partial;
+}
+
 // ── Spotlight (cinematic highlight) ─────────────────────────────────
 /**
  * Dims the whole page through a cutout over the target and frames it with a
@@ -36,14 +73,7 @@ export function JarvisSpotlight(): preact.JSX.Element | null {
       setRect(null);
       return;
     }
-    let el: Element | null = null;
-    try {
-      el =
-        document.querySelector(hl.target) ??
-        document.querySelector(`[data-testid="${hl.target}"]`);
-    } catch {
-      el = null;
-    }
+    const el = resolveSpotlightTarget(hl.target);
     if (!el) {
       setRect(null);
       return;

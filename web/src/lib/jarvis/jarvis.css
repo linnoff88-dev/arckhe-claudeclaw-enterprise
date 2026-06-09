@@ -331,6 +331,10 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  /* keep the centered hero (orb + caption + transcript) clear of the
+     absolutely-anchored foot (pills + input) on short viewports */
+  padding-bottom: 118px;
+  box-sizing: border-box;
   background:
     radial-gradient(120% 90% at 50% 16%, rgba(43, 210, 255, 0.10), transparent 55%),
     radial-gradient(100% 100% at 50% 122%, rgba(10, 132, 200, 0.16), transparent 60%),
