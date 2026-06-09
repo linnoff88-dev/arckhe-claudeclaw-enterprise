@@ -33,6 +33,7 @@ import { logger } from '../../observability/logger.js';
 import { writeAudit } from '../../lib/audit/audit-writer.js';
 import { bedrockClient } from '../../lib/bedrock/client.js';
 import { pickDefaultModel, turnCost, novaSonicTurnCost } from '../../lib/bedrock/models.js';
+import { listPlaygroundModels } from '../../lib/bedrock/playground-catalog.js';
 import {
   authenticateDashboardToken,
   extractBearerToken,
@@ -177,13 +178,18 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
       resources: slice.resources,
       jarvisEnabled: true, // passed the fail-closed middleware gate
       voiceEnabled: isJarvisLaunchEnabled() && !voiceDisabled,
+      // Text-path model picker: the deploy's default plus the Claude models the
+      // client may choose between. Anthropic-only — the Jarvis tool loop needs
+      // reliable Converse streaming tool-use, and voice is Nova by protocol.
+      model: pickDefaultModel(process.env),
+      models: jarvisSelectableModels(),
     });
   });
 
   router.post('/text-turn', async (c) => {
     const principal = c.get('principal') as TokenPrincipal;
     const body = await c.req
-      .json<{ text?: string; history?: unknown; view?: unknown }>()
+      .json<{ text?: string; history?: unknown; view?: unknown; model?: unknown }>()
       .catch(() => null);
     const text = (body?.text ?? '').trim();
     if (!text) return c.json({ error: 'missing_text' }, 400);
@@ -192,7 +198,8 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     // sanitized here before they touch the model.
     const history = sanitizeHistory(body?.history);
     const view = sanitizeView(body?.view);
-    return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view));
+    const model = typeof body?.model === 'string' ? body.model.trim() : '';
+    return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view, model));
   });
 
   // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
@@ -279,6 +286,19 @@ interface ClientView {
   route: string;
   query: string;
   summary: string;
+}
+
+/**
+ * The Claude models the text-path picker may choose between (the manifest
+ * advertises them; the text-turn override is validated against this exact
+ * list). Anthropic-only: the Jarvis tool loop depends on Converse streaming
+ * tool-use, which the curated non-Anthropic catalog entries don't all support,
+ * and the voice path is Nova Sonic by protocol regardless.
+ */
+function jarvisSelectableModels(): Array<{ id: string; name: string }> {
+  return listPlaygroundModels(process.env)
+    .filter((m) => m.provider === 'Anthropic')
+    .map((m) => ({ id: m.id, name: m.name }));
 }
 
 // Hard bound on Bedrock invocations per text turn. 8 leaves room for a guided
@@ -382,6 +402,7 @@ async function runTextTurn(
   userText: string,
   history: HistoryTurn[] = [],
   view: ClientView | null = null,
+  modelOverride = '',
 ): Promise<void> {
   const sessionId = randomUUID();
   const startedAt = Date.now();
@@ -399,7 +420,18 @@ async function runTextTurn(
 
   let endResult: 'ok' | 'error' = 'ok';
   try {
-    const modelId = pickDefaultModel(process.env);
+    // The client may ask for a specific Claude model (the /jarvis picker), but
+    // the server decides: the override must be one of the deploy's selectable
+    // Anthropic models or it is IGNORED in favor of the default — a stale or
+    // crafted model id can never route Jarvis to an unvetted model.
+    let modelId = pickDefaultModel(process.env);
+    if (modelOverride && modelOverride !== modelId) {
+      if (jarvisSelectableModels().some((m) => m.id === modelOverride)) {
+        modelId = modelOverride;
+      } else {
+        logger.warn({ sessionId, modelOverride }, 'jarvis text-turn: unknown model override ignored');
+      }
+    }
     if (!modelId) {
       endResult = 'error';
       await stream.writeSSE({ event: 'error', data: 'no_model_configured' });

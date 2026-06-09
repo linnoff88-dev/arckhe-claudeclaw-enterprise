@@ -52,6 +52,9 @@ export interface JarvisManifest {
   resources: JarvisManifestResource[];
   jarvisEnabled: boolean;
   voiceEnabled: boolean;
+  /** The deploy's default text model + the Claude models the picker offers. */
+  model?: string;
+  models?: Array<{ id: string; name: string }>;
 }
 
 // ── Shared signals ──────────────────────────────────────────────────
@@ -131,6 +134,20 @@ export const jarvisEnabled = signal<boolean>(true);
 // Voice-specific (Phase 1).
 export const jarvisVoiceEnabled = signal<boolean>(true);
 export const jarvisPushToTalk = signal<boolean>(localStorage.getItem('cce_jarvis_ptm') === 'true');
+// Text-path model override ('' = the deploy default). Sent with every text
+// turn; the SERVER validates it against its own Anthropic allowlist and falls
+// back to the default on anything stale or unknown. Voice is Nova regardless.
+const TEXT_MODEL_KEY = 'cce_jarvis_model';
+export const jarvisTextModel = signal<string>(localStorage.getItem(TEXT_MODEL_KEY) ?? '');
+export function setJarvisTextModel(id: string): void {
+  jarvisTextModel.value = id;
+  try {
+    if (id) localStorage.setItem(TEXT_MODEL_KEY, id);
+    else localStorage.removeItem(TEXT_MODEL_KEY);
+  } catch {
+    /* storage unavailable — keep the in-memory choice */
+  }
+}
 export const jarvisMicPermission = signal<'unknown' | 'granted' | 'denied' | 'unavailable'>('unknown');
 
 // Draggable widget position (viewport px, top-left of the widget). null → use the

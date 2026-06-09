@@ -180,6 +180,36 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     expect(sse).toContain('"label":"Daily cost cap"');
   });
 
+  it('honors a valid Anthropic model override on the text turn', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.BEDROCK_HAIKU_MODEL = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+    send.mockResolvedValueOnce(streamOf([{ text: 'Quick answer.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(
+      req({ text: 'hello', model: 'us.anthropic.claude-haiku-4-5-20251001-v1:0' }),
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+    const cmd = send.mock.calls[0][0] as { input: { modelId: string } };
+    expect(cmd.input.modelId).toBe('us.anthropic.claude-haiku-4-5-20251001-v1:0');
+    delete process.env.BEDROCK_HAIKU_MODEL;
+  });
+
+  it('ignores an unknown model override and uses the default (fail-closed allowlist)', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    send.mockResolvedValueOnce(streamOf([{ text: 'Quick answer.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'hello', model: 'openai.gpt-oss-120b-1:0' }));
+    expect(res.status).toBe(200);
+    await res.text();
+    const cmd = send.mock.calls[0][0] as { input: { modelId: string } };
+    // The non-Anthropic id is in the Playground catalog but NOT in the Jarvis
+    // allowlist — the turn must run on the configured default.
+    expect(cmd.input.modelId).toBe('us.anthropic.claude-sonnet-4-6-v1:0');
+  });
+
   it('blocks the text turn (no model call) when bedrock_global is active', async () => {
     isJarvisEnabled.mockResolvedValue(true);
     isKillSwitchActive.mockImplementation(async (name: string) => ({ active: name === 'bedrock_global' }));

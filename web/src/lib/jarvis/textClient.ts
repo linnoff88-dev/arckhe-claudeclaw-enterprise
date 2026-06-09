@@ -13,6 +13,7 @@ import { getToken } from '../api';
 import {
   jarvisState,
   jarvisCaption,
+  jarvisTextModel,
   dispatchToolCall,
   pushTurn,
   streamJarvisTurn,
@@ -102,7 +103,13 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
     res = await fetch('/api/jarvis/text-turn', {
       method: 'POST',
       headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: prompt, history: priorHistory, view }),
+      body: JSON.stringify({
+        text: prompt,
+        history: priorHistory,
+        view,
+        // '' = deploy default; the server validates any explicit choice.
+        ...(jarvisTextModel.value ? { model: jarvisTextModel.value } : {}),
+      }),
     });
   } catch {
     jarvisState.value = 'error';

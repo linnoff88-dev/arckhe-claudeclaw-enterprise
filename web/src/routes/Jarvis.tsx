@@ -19,10 +19,14 @@ import {
   jarvisVoiceEnabled,
   jarvisPushToTalk,
   jarvisMicPermission,
+  jarvisManifest,
+  jarvisTextModel,
+  setJarvisTextModel,
   registerNavigate,
   loadJarvisManifest,
   type JarvisSessionState,
 } from '../lib/jarvis/tools';
+import { Select } from '../components/Select';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { OrbCanvas } from '../components/OrbCanvas';
@@ -195,6 +199,7 @@ export function Jarvis() {
             Send
           </button>
         </form>
+        <ModelPicker />
         <Toggle
           size="sm"
           checked={ptt}
@@ -212,6 +217,31 @@ export function Jarvis() {
           layers — Jarvis can still spotlight and project cards here. */}
       <JarvisSpotlight />
       <JarvisCardLayer />
+    </div>
+  );
+}
+
+/**
+ * Model picker for TYPED turns: the deploy's default Claude model plus the
+ * selectable Anthropic family from the manifest. The server re-validates the
+ * choice on every turn (an unknown id silently falls back to the default), and
+ * voice always runs on Nova Sonic regardless — hence the tooltip.
+ */
+function ModelPicker(): preact.JSX.Element | null {
+  const m = jarvisManifest.value;
+  if (!m?.models || m.models.length < 2) return null;
+  const defaultName = m.models.find((x) => x.id === m.model)?.name ?? 'Default';
+  return (
+    <div title="Model for typed Jarvis turns. Voice always uses Nova Sonic." data-testid="jarvis-model-picker">
+      <Select
+        size="sm"
+        value={jarvisTextModel.value}
+        onChange={setJarvisTextModel}
+        options={[
+          { value: '', label: `Model: ${defaultName} (default)` },
+          ...m.models.filter((x) => x.id !== m.model).map((x) => ({ value: x.id, label: `Model: ${x.name}` })),
+        ]}
+      />
     </div>
   );
 }
