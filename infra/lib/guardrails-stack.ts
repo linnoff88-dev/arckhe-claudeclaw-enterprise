@@ -44,19 +44,17 @@ export class GuardrailsStack extends Stack implements GuardrailsOutputs {
       },
       sensitiveInformationPolicyConfig: {
         piiEntitiesConfig: [
-          // Everyday PII is NOT anonymized in chat. ANONYMIZE is one-way and
-          // stateful-chat-hostile: Bedrock rewrote place names / people into
-          // literal {ADDRESS}/{NAME} placeholders, those got persisted into
-          // session history, and the model echoed them back forever ("should I
-          // live in Aussie" became unanswerable). An assistant that cannot say
-          // names, emails, or places is useless; only credential-grade PII below
-          // stays BLOCKed.
-          { type: 'EMAIL', action: 'NONE' },
-          { type: 'PHONE', action: 'NONE' },
-          { type: 'ADDRESS', action: 'NONE' },
-          { type: 'NAME', action: 'NONE' },
-          { type: 'AGE', action: 'NONE' },
-          { type: 'USERNAME', action: 'NONE' },
+          // Everyday PII (EMAIL, PHONE, ADDRESS, NAME, AGE, USERNAME,
+          // IP_ADDRESS, URL) is deliberately NOT listed. ANONYMIZE was one-way
+          // and stateful-chat-hostile: Bedrock rewrote place names / people
+          // into literal {ADDRESS}/{NAME} placeholders, those got persisted
+          // into session history, and the model echoed them back forever
+          // ("should I live in Aussie" became unanswerable). And action 'NONE'
+          // is NOT inert: verified 2026-06-09 via apply-guardrail that a
+          // NONE-listed entity still intervenes on OUTPUT. The only way to
+          // leave an entity alone is to omit it. An assistant that cannot say
+          // names, emails, or places is useless; only credential-grade PII
+          // below stays BLOCKed.
           { type: 'PASSWORD', action: 'BLOCK' },
           { type: 'AWS_ACCESS_KEY', action: 'BLOCK' },
           { type: 'AWS_SECRET_KEY', action: 'BLOCK' },
@@ -70,8 +68,6 @@ export class GuardrailsStack extends Stack implements GuardrailsOutputs {
           { type: 'CREDIT_DEBIT_CARD_CVV', action: 'BLOCK' },
           { type: 'CREDIT_DEBIT_CARD_EXPIRY', action: 'BLOCK' },
           { type: 'PIN', action: 'BLOCK' },
-          { type: 'IP_ADDRESS', action: 'NONE' },
-          { type: 'URL', action: 'NONE' },
         ],
       },
     });
