@@ -46,16 +46,37 @@ function resolveSpotlightTarget(target: string): Element | null {
   const candidates = document.querySelectorAll(
     'button, a, [role="button"], h1, h2, h3, th, label, [data-jarvis-readable]',
   );
+  // Ranked match: exact text → substring → word overlap. The fuzzy tier exists
+  // because the model often guesses a near-label ("Create Agent" for the button
+  // that says "New Agent") — for a read-only visual ring, the best near-match
+  // beats showing nothing. Overlap needs at least half the asked-for words
+  // (ignoring tiny ones) to land on a candidate.
+  const wantWords = want.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
   let partial: Element | null = null;
+  let fuzzy: Element | null = null;
+  let fuzzyScore = 0;
   for (const el of candidates) {
     const text = (el as HTMLElement).innerText?.trim().toLowerCase() ?? '';
     if (!text || text.length > 120) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue; // not visible
     if (text === want) return el;
-    if (!partial && text.includes(want)) partial = el;
+    if (!partial && (text.includes(want) || want.includes(text))) partial = el;
+    if (wantWords.length > 0) {
+      const hits = wantWords.filter((w) => text.includes(w)).length;
+      const score = hits / wantWords.length;
+      // Prefer higher overlap; on ties prefer the shorter (more specific) text.
+      if (
+        score >= 0.5 &&
+        (score > fuzzyScore ||
+          (score === fuzzyScore && fuzzy && text.length < ((fuzzy as HTMLElement).innerText?.length ?? Infinity)))
+      ) {
+        fuzzy = el;
+        fuzzyScore = score;
+      }
+    }
   }
-  return partial;
+  return partial ?? fuzzy;
 }
 
 // ── Spotlight (cinematic highlight) ─────────────────────────────────
