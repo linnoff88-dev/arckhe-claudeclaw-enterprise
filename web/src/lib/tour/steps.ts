@@ -474,6 +474,11 @@ export const TOUR_TABS: TourTab[] = [
         body: 'A read-only health check of everything this product is plugged into, Telegram bots, Slack apps, stored credentials, so you can confirm connections are alive and safely stored.',
       },
       {
+        target: 'integrations-catalog',
+        title: 'Hook up the tools you already use',
+        body: 'Salesforce, Slack, Jira, Zendesk and more, powered by AWS. Each tile opens the AWS console section where that connection is configured. OAuth tokens stay in AWS\'s secure vault, they never touch this product\'s database.',
+      },
+      {
         target: 'integrations-table',
         title: 'One row per connection',
         body: 'The badge to watch for is "soft bypass risk", it means that connection isn\'t verifying that incoming messages are genuine. The link on the row takes you to the agent\'s page where you fix it by adding a signing secret.',

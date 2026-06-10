@@ -1,8 +1,15 @@
 import { useState, useEffect } from 'preact/hooks';
 import { Link } from 'wouter-preact';
+import { ExternalLink, Store } from 'lucide-preact';
 import { api, type IntegrationEntry, type SecretPosture, type SurfaceHealth } from '../lib/api';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
+import {
+  GATEWAY_TOOLS,
+  QUICK_SUITE_TOOLS,
+  MARKETPLACE_MCP_URL,
+  type CatalogTool,
+} from '../lib/integrationCatalog';
 
 // AWS Secrets Manager console. A secret with no rotation schedule deep-links
 // here so an operator can configure rotation. Metadata-only (no value is read
@@ -36,6 +43,34 @@ const POSTURE_BADGE: Record<SecretPosture['status'], { variant: 'success' | 'war
   crit: { variant: 'danger', label: 'Critical' },
   unknown: { variant: 'muted', label: 'Unknown' },
 };
+
+// Brand marks sit on a light chip so dark logos (Notion, Zendesk, Confluence)
+// stay visible in dark mode.
+function ToolTile({ tool }: { tool: CatalogTool }) {
+  return (
+    <a
+      href={tool.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="group bg-surface border border-border rounded-xl p-4 flex flex-col gap-3 hover:border-border-strong hover:bg-surface-hover transition-colors"
+    >
+      <div class="flex items-start justify-between">
+        <span class="h-10 w-10 shrink-0 rounded-lg bg-white ring-1 ring-black/10 flex items-center justify-center">
+          {tool.logo ? (
+            <img src={tool.logo} alt={`${tool.name} logo`} class="h-6 w-6 object-contain" loading="lazy" />
+          ) : (
+            <span class="text-body-sm font-bold text-gray-700" aria-hidden="true">{tool.name[0]}</span>
+          )}
+        </span>
+        <ExternalLink class="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+      </div>
+      <div class="min-w-0">
+        <div class="text-body-sm font-medium text-primary">{tool.name}</div>
+        <p class="text-caption text-muted mt-0.5">{tool.description}</p>
+      </div>
+    </a>
+  );
+}
 
 function HealthPill({ health }: { health?: SurfaceHealth }) {
   const status = health?.status ?? 'unknown';
@@ -80,10 +115,52 @@ export function Integrations() {
       <div class="mb-6">
         <h1 data-tour="integrations-title" class="text-display-sm text-primary font-bold">Integrations</h1>
         <p class="text-body-sm text-secondary mt-1">
-          Per-agent inbound surfaces, webhook verification posture, and live surface health.
+          Connect tools to your agents, and monitor inbound surfaces, webhook verification posture, and live surface health.
           {!loading && riskyCount > 0 && ` ${riskyCount} surface${riskyCount > 1 ? 's' : ''} would accept unverified inbound (soft bypass).`}
         </p>
       </div>
+
+      <section data-tour="integrations-catalog" class="mb-8">
+        <div class="flex items-center gap-2 mb-1">
+          <h2 class="text-heading-sm font-semibold text-secondary uppercase tracking-wider">Tool catalog</h2>
+          <Badge variant="info">via AWS</Badge>
+        </div>
+        <p class="text-caption text-muted mb-4">
+          Tiles open the AWS console in a new tab (you must be signed in to the AWS account).
+          Connections and OAuth tokens live in AWS, never in this product.
+        </p>
+
+        <h3 class="text-caption text-muted font-medium uppercase tracking-wider mb-2">
+          1-click agent tools · Amazon Bedrock AgentCore Gateway
+        </h3>
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 mb-5">
+          {GATEWAY_TOOLS.map((tool) => <ToolTile key={tool.id} tool={tool} />)}
+          <a
+            href={MARKETPLACE_MCP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="group bg-surface border border-dashed border-border rounded-xl p-4 flex flex-col gap-3 hover:border-border-strong hover:bg-surface-hover transition-colors"
+          >
+            <div class="flex items-start justify-between">
+              <span class="h-10 w-10 shrink-0 rounded-lg bg-primary/10 flex items-center justify-center">
+                <Store class="h-5 w-5 text-primary" aria-hidden="true" />
+              </span>
+              <ExternalLink class="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+            </div>
+            <div class="min-w-0">
+              <div class="text-body-sm font-medium text-primary">Browse more</div>
+              <p class="text-caption text-muted mt-0.5">MCP servers on AWS Marketplace.</p>
+            </div>
+          </a>
+        </div>
+
+        <h3 class="text-caption text-muted font-medium uppercase tracking-wider mb-2">
+          Hosted MCP connectors · Amazon Quick Suite
+        </h3>
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
+          {QUICK_SUITE_TOOLS.map((tool) => <ToolTile key={tool.id} tool={tool} />)}
+        </div>
+      </section>
 
       <section data-tour="integrations-table" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Agent integrations</h2>
