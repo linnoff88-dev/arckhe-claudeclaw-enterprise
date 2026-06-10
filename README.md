@@ -375,6 +375,7 @@ All under `/api/*`. Auth is capability-based: a magic-link login + session, a be
 │   ├── adr/                            architecture decision records
 │   ├── runbooks/                       ops runbooks (deploy, rollback, kill switches, rotation...)
 │   ├── channels/, slack/               channel onboarding + Slack app manifest
+│   ├── mcp/                            connect MCP tool servers (AgentCore Gateway + vendor remote MCP)
 │   ├── diagrams/                       generated system diagrams + .excalidraw sources
 │   └── cloudfront-cutover.md, staging.md, tunnel-setup.md
 ├── buildspec.yml                       CodeBuild image-only / unified deploy
