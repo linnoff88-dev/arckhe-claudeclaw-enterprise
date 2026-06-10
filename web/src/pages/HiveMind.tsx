@@ -83,7 +83,7 @@ function CadenceConfig() {
   }
 
   return (
-    <div class="bg-surface border border-border rounded-xl p-5 mb-6 max-w-2xl">
+    <div data-tour="hive-cadence" class="bg-surface border border-border rounded-xl p-5 mb-6 max-w-2xl">
       <h2 class="text-heading-sm font-semibold text-secondary mb-1 uppercase tracking-wider">
         Auto-promote cadence
       </h2>
@@ -166,7 +166,7 @@ export function HiveMind() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Hive Mind</h1>
+        <h1 data-tour="hive-title" class="text-display-sm text-primary font-bold">Hive Mind</h1>
         <p class="text-body-sm text-secondary mt-1">Cross-agent knowledge sharing</p>
         {!loading && !loadError && notes.length > 0 && (
           <div class="mt-1">
@@ -199,7 +199,7 @@ export function HiveMind() {
           onRetry={() => load()}
         />
       ) : notes.length === 0 ? (
-        <div class="bg-surface border border-border rounded-xl p-8">
+        <div data-tour="hive-feed" class="bg-surface border border-border rounded-xl p-8">
           <EmptyState icon={<EmptyNetwork />} title="No hive entries yet" description="When agents discover information relevant to other agents, they share it here. Knowledge entries are tagged with source, confidence, and topic so any agent can search the collective memory." />
           <div class="flex items-center justify-center gap-4 mt-6 text-caption text-muted">
             <span class="px-3 py-1 border border-border rounded-lg">Agent A</span>
@@ -210,7 +210,7 @@ export function HiveMind() {
           </div>
         </div>
       ) : (
-        <div class="space-y-3">
+        <div data-tour="hive-feed" class="space-y-3">
           {notes.map((n, i) => (
             <div key={i} class="bg-surface border border-border rounded-xl p-5">
               <div class="flex items-center gap-2 mb-2 flex-wrap">

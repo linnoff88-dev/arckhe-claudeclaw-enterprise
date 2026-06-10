@@ -48,13 +48,19 @@ export function Playground() {
   const [prompt, setPrompt] = useState('');
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<Record<string, RunResult>>({});
+  // null = loading, '' = loaded fine, anything else = catalog fetch failed and
+  // the picker would otherwise render blank with no explanation.
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogReload, setCatalogReload] = useState(0);
 
   useEffect(() => {
+    setCatalogError(null);
     fetch('/api/playground/models', { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('failed'))))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: { models: Model[] }) => {
         const list = d.models ?? [];
         setModels(list);
+        setCatalogError('');
         // Pre-select the first Claude (the default model) + the contrast picks.
         const pick = new Set<string>();
         const firstClaude = list.find((m) => m.provider === 'Anthropic');
@@ -65,8 +71,10 @@ export function Playground() {
         if (pick.size === 0 && list[0]) pick.add(list[0].id);
         setSelected(pick);
       })
-      .catch(() => {});
-  }, []);
+      .catch((e: Error) => {
+        setCatalogError(e?.message || 'failed');
+      });
+  }, [catalogReload]);
 
   function authHeaders(): Record<string, string> {
     const h: Record<string, string> = {
@@ -141,7 +149,7 @@ export function Playground() {
 
   return (
     <div class="space-y-5">
-      <div>
+      <div data-tour="playground-title">
         <h1 class="text-display-sm text-primary font-bold">Model Playground</h1>
         <p class="text-body-sm text-muted mt-1">
           Send one prompt to several Bedrock models at once and compare the answers side by side.
@@ -151,6 +159,7 @@ export function Playground() {
       </div>
 
       <textarea
+        data-tour="playground-prompt"
         value={prompt}
         onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
         placeholder="Ask all selected models the same thing… e.g. 'Explain a Bloom filter in three sentences.'"
@@ -160,7 +169,7 @@ export function Playground() {
           placeholder:text-muted transition-colors resize-y"
       />
 
-      <div class="bg-bg-sunken border border-border rounded-xl p-4">
+      <div class="bg-bg-sunken border border-border rounded-xl p-4" data-tour="playground-model-picker">
         <div class="flex items-center justify-between mb-3">
           <span class="text-caption text-muted uppercase tracking-wider">
             Models · {selected.size} selected
@@ -182,6 +191,23 @@ export function Playground() {
             </button>
           </div>
         </div>
+        {catalogError === null && models.length === 0 && (
+          <p class="text-body-sm text-muted py-2">Loading the model list…</p>
+        )}
+        {!!catalogError && models.length === 0 && (
+          <div class="py-2">
+            <p class="text-body-sm text-danger">
+              Couldn't load the model list ({catalogError}). Check your connection, then retry.
+            </p>
+            <button
+              type="button"
+              class="text-caption text-primary hover:underline mt-1"
+              onClick={() => setCatalogReload((n) => n + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        )}
         <div class="space-y-3">
           {providers.map((p) => (
             <div key={p} class="flex flex-wrap items-center gap-2">
@@ -207,7 +233,7 @@ export function Playground() {
         </div>
       </div>
 
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3" data-tour="playground-run-button">
         <Button onClick={run} loading={running} disabled={!prompt.trim() || selected.size === 0}>
           {running ? 'Running…' : `Run on ${selected.size} model${selected.size === 1 ? '' : 's'}`}
         </Button>
@@ -215,7 +241,7 @@ export function Playground() {
       </div>
 
       {selectedModels.length > 0 && Object.keys(results).length > 0 && (
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" data-tour="playground-results">
           {selectedModels.map((m) => {
             const r = results[m.id];
             if (!r) return null;

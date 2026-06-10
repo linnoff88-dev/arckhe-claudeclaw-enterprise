@@ -144,10 +144,10 @@ export function Usage() {
       />
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Usage & Billing</h1>
+          <h1 data-tour="usage-title" class="text-display-sm text-primary font-bold">Usage & Billing</h1>
           <p class="text-body-sm text-secondary mt-1">Token usage and cost tracking</p>
         </div>
-        <div class="flex gap-3">
+        <div data-tour="usage-controls" class="flex gap-3">
           <Select
             value={agentId}
             onChange={setAgentId}
@@ -180,7 +180,7 @@ export function Usage() {
           class="mb-8"
         />
       ) : (
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        <div data-tour="usage-stats" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
           {loading
             ? Array.from({ length: 4 }).map((_, i) => (
                 <div key={i} class="bg-surface border border-border rounded-xl p-5">
@@ -203,7 +203,7 @@ export function Usage() {
       )}
 
       {costCap && (
-        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+        <div data-tour="usage-daily-cap" class="bg-surface border border-border rounded-xl p-5 mb-8">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-heading-sm font-semibold">Daily Cap</h2>
             <span class={`text-caption font-medium ${overCap ? 'text-danger' : 'text-muted'}`}>
@@ -270,7 +270,7 @@ export function Usage() {
       )}
 
       {data && data.rows.length > 0 && (
-        <div class="bg-surface border border-border rounded-xl overflow-hidden">
+        <div data-tour="usage-log" class="bg-surface border border-border rounded-xl overflow-hidden">
           <div class="px-5 py-4 border-b border-border">
             <h2 class="text-heading-sm font-semibold">Usage Log ({data.rows.length} entries)</h2>
           </div>

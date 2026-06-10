@@ -246,6 +246,7 @@ function SidebarContent({ collapsed, onNavClick }: { collapsed: boolean; onNavCl
                       key={item.href}
                       href={item.href}
                       onClick={onNavClick}
+                      data-tour={`nav:${item.href}`}
                       class={`flex items-center gap-3 rounded-lg transition-colors duration-fast
                         ${collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2'}
                         ${active

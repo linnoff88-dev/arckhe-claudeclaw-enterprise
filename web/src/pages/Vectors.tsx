@@ -336,7 +336,7 @@ export function Vectors() {
     <div>
       <div class="flex items-start justify-between gap-4 mb-6 flex-wrap">
         <div>
-          <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
+          <h1 data-tour="knowledge-title" class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
             Knowledge Base
             <InfoTooltip term="rag" />
           </h1>
@@ -349,7 +349,7 @@ export function Vectors() {
           </p>
         </div>
         <div class="flex items-end gap-3">
-          <div class="flex flex-col">
+          <div data-tour="knowledge-scope" class="flex flex-col">
             <label class="text-overline text-muted uppercase tracking-wider font-semibold mb-1 inline-flex items-center gap-1">
               Knowledge scope
               <InfoTooltip term="scope" />
@@ -361,6 +361,7 @@ export function Vectors() {
 
       {/* Drag-and-drop upload zone */}
       <div
+        data-tour="knowledge-upload"
         onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
         onDragEnter={(e) => { e.preventDefault(); setDragActive(true); }}
         onDragLeave={(e) => { e.preventDefault(); setDragActive(false); }}
@@ -392,7 +393,7 @@ export function Vectors() {
       )}
 
       {/* Retrieval test panel */}
-      <div class="bg-surface border border-border rounded-xl p-5 mb-6">
+      <div data-tour="knowledge-test" class="bg-surface border border-border rounded-xl p-5 mb-6">
         <h2 class="text-heading-sm font-semibold text-primary mb-1 inline-flex items-center gap-1.5">
           Test retrieval
           <InfoTooltip term="cosine" />
@@ -428,21 +429,21 @@ export function Vectors() {
       </div>
 
       {/* Grounded model test — chat / compare models using this scope's knowledge */}
-      <div class="mb-6">
+      <div data-tour="knowledge-model-test" class="mb-6">
         <KnowledgeModelTest scope={scope} />
       </div>
 
       {/* Document list */}
       {!loading && loadError ? (
-        <div class="bg-surface border border-border rounded-xl p-8">
+        <div data-tour="knowledge-docs" class="bg-surface border border-border rounded-xl p-8">
           <EmptyState icon={<EmptyBook />} title="Couldn't load documents" description={loadError} action={<Button variant="secondary" size="sm" onClick={load}>Retry</Button>} />
         </div>
       ) : !loading && docs.length === 0 ? (
-        <div class="bg-surface border border-border rounded-xl p-8 border-dashed">
+        <div data-tour="knowledge-docs" class="bg-surface border border-border rounded-xl p-8 border-dashed">
           <EmptyState icon={<EmptyBook />} title="No documents" description="Drop .pdf, .docx, .pptx, .txt, .md, .html, or audio files above to build this scope's knowledge base." />
         </div>
       ) : (
-        <div class="bg-surface border border-border rounded-xl overflow-hidden">
+        <div data-tour="knowledge-docs" class="bg-surface border border-border rounded-xl overflow-hidden">
           <div class="px-4 py-3 border-b border-border">
             <input
               value={filter}

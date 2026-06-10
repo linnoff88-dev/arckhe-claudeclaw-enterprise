@@ -203,10 +203,10 @@ export function Missions() {
     <div>
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Missions</h1>
+          <h1 data-tour="missions-title" class="text-display-sm text-primary font-bold">Missions</h1>
           <p class="text-body-sm text-secondary mt-1">Task tracking across agents</p>
         </div>
-        <div class="flex items-center gap-3">
+        <div data-tour="missions-controls" class="flex items-center gap-3">
           <Select
             value={owner}
             onChange={setOwner}
@@ -219,7 +219,7 @@ export function Missions() {
       </div>
 
       {loading ? (
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div data-tour="missions-board" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {COLUMNS.map((c) => (
             <div key={c.key} class="bg-surface border border-border rounded-xl p-4 space-y-3">
               <Skeleton height="16px" width="40%" />
@@ -235,7 +235,7 @@ export function Missions() {
           onRetry={load}
         />
       ) : (
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div data-tour="missions-board" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {COLUMNS.map((col) => {
             const items = getMissionsForColumn(col.key);
             return (

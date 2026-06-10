@@ -189,7 +189,7 @@ export function AuditLog() {
     <div>
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Audit Log</h1>
+          <h1 data-tour="audit-title" class="text-display-sm text-primary font-bold">Audit Log</h1>
           <p class="text-body-sm text-secondary mt-1">{filtered.length} events in last {days} day{days > 1 ? 's' : ''}</p>
           {!loading && !loadError && (
             <div class="mt-1">
@@ -204,7 +204,7 @@ export function AuditLog() {
             </div>
           )}
         </div>
-        <div class="flex items-center gap-3">
+        <div data-tour="audit-controls" class="flex items-center gap-3">
           <label class="flex items-center gap-2 text-body-sm text-secondary cursor-pointer">
             <input
               type="checkbox"
@@ -230,7 +230,7 @@ export function AuditLog() {
         </div>
       </div>
 
-      <div class="flex gap-3 mb-4">
+      <div data-tour="audit-filters" class="flex gap-3 mb-4">
         <input
           type="text"
           value={search}
@@ -245,7 +245,7 @@ export function AuditLog() {
         />
       </div>
 
-      <div class="bg-surface border border-border rounded-xl overflow-hidden">
+      <div data-tour="audit-table" class="bg-surface border border-border rounded-xl overflow-hidden">
         <div class="overflow-x-auto">
           <table class="w-full text-left">
             <thead>

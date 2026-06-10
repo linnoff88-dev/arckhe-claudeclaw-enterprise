@@ -84,9 +84,9 @@ export function ScheduledTasks() {
 
   return (
     <div>
-      <div class="flex items-center justify-between mb-6">
+      <div data-tour="scheduled-agent-select" class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Scheduled Tasks</h1>
+          <h1 data-tour="scheduled-title" class="text-display-sm text-primary font-bold">Scheduled Tasks</h1>
           <p class="text-body-sm text-secondary mt-1">Recurring and one-time scheduled operations</p>
         </div>
         <Select
@@ -96,7 +96,7 @@ export function ScheduledTasks() {
         />
       </div>
 
-      <div class="bg-surface border border-border rounded-xl overflow-hidden">
+      <div data-tour="scheduled-table" class="bg-surface border border-border rounded-xl overflow-hidden">
         <div class="overflow-x-auto"><table class="w-full text-left">
           <thead>
             <tr class="border-b border-border bg-surface-elevated">

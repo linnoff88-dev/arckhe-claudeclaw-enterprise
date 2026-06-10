@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'preact/hooks';
 import { api, downloadFile, type CostCap } from '../lib/api';
+import { savedTourProgress, startTour, visibleTourTabs } from '../lib/tour/engine';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
@@ -428,7 +429,7 @@ export function Settings() {
   return (
     <div>
       <div class="mb-8">
-        <h1 class="text-display-sm text-primary font-bold">Settings</h1>
+        <h1 data-tour="settings-title" class="text-display-sm text-primary font-bold">Settings</h1>
         <p class="text-body-sm text-secondary mt-1">Account configuration and data export</p>
       </div>
 
@@ -443,7 +444,7 @@ export function Settings() {
         </div>
       ) : (
         <div class="space-y-6 max-w-2xl">
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-account" class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Account</h2>
             <div class="grid grid-cols-3 gap-4">
               <div>
@@ -461,7 +462,7 @@ export function Settings() {
             </div>
           </div>
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-name" class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Your name</h2>
             <p class="text-body-sm text-secondary mb-4">First name Jarvis uses to address you. Leave blank for a neutral greeting. Applies fleet-wide within ~30 seconds.</p>
             {isAdmin ? (
@@ -530,7 +531,7 @@ export function Settings() {
             </div>
           )}
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-cost-cap" class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-heading-sm font-semibold">Daily Cost Cap</h2>
               {costCap && (
@@ -609,7 +610,7 @@ export function Settings() {
               path (src/lib/auth/dashboard-auth.ts) and is tracked as a backlog
               feature; do not re-add this control until that exists. */}
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-api-access" class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-heading-sm font-semibold">API Access</h2>
               {isAdmin && (
@@ -659,7 +660,7 @@ export function Settings() {
             )}
           </div>
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-theme-mode" class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Theme</h2>
             <div class="flex gap-2">
               {(['dark', 'light', 'system'] as const).map((t) => (
@@ -674,7 +675,7 @@ export function Settings() {
             </div>
           </div>
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-themes" class="bg-surface border border-border rounded-xl p-6">
             <div class="flex items-center justify-between mb-1">
               <h2 class="text-heading-sm font-semibold">Themes</h2>
               {isAdmin && (
@@ -752,7 +753,7 @@ export function Settings() {
             )}
           </div>
 
-          <div class="bg-surface border border-border rounded-xl p-6">
+          <div data-tour="settings-export" class="bg-surface border border-border rounded-xl p-6">
             <h2 class="text-heading-sm font-semibold mb-4">Data Export</h2>
             <div class="flex gap-3">
               <Button variant="secondary" size="sm" disabled={exporting} onClick={() => handleExport('audit/export?days=7', `audit-${new Date().toISOString().slice(0, 10)}.csv`)}>
@@ -767,12 +768,7 @@ export function Settings() {
             </div>
           </div>
 
-          <div class="bg-surface border border-border rounded-xl p-6">
-            <h2 class="text-heading-sm font-semibold mb-4">Onboarding</h2>
-            <Button variant="ghost" size="sm" onClick={() => { localStorage.removeItem('cce_onboarded'); window.location.reload(); }}>
-              Restart tour
-            </Button>
-          </div>
+          <GuidedTourCard />
         </div>
       )}
 
@@ -995,6 +991,58 @@ export function Settings() {
           </div>
         </div>
       </Modal>
+    </div>
+  );
+}
+
+/**
+ * The on-demand guided tour launcher. Self-contained (own state) so the main
+ * Settings component stays unchanged. Offers the full tab-by-tab walkthrough,
+ * resuming an interrupted one, touring a single page, and re-showing the
+ * first-run welcome screens.
+ */
+function GuidedTourCard() {
+  const [pick, setPick] = useState('');
+  const resume = savedTourProgress();
+  const tabs = visibleTourTabs();
+  return (
+    <div data-tour="settings-tour" class="bg-surface border border-border rounded-xl p-6">
+      <h2 class="text-heading-sm font-semibold mb-1">Guided tour</h2>
+      <p class="text-body-sm text-muted mb-4">
+        A step-by-step walkthrough of every page, in plain language. Take the full tour,
+        or get a refresher on a single page. You can leave at any point and resume later.
+      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <Button variant="primary" size="sm" onClick={() => startTour()}>
+          Start the full tour
+        </Button>
+        {resume && (
+          <Button variant="secondary" size="sm" onClick={() => startTour({ resume: true })}>
+            Resume from {resume.label}
+          </Button>
+        )}
+        <div class="flex items-center gap-2">
+          <Select
+            size="sm"
+            value={pick}
+            placeholder="Tour a single page…"
+            options={tabs.map((t) => ({ value: t.route, label: t.label }))}
+            onChange={(route) => {
+              setPick(route);
+              startTour({ route, single: true });
+              // Reset so re-picking the same page later still fires onChange.
+              setTimeout(() => setPick(''), 300);
+            }}
+          />
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => { localStorage.removeItem('cce_onboarded'); window.location.reload(); }}
+        >
+          Show the welcome screens again
+        </Button>
+      </div>
     </div>
   );
 }

@@ -178,7 +178,7 @@ export function DLP() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">DLP & Exfil Guard</h1>
+        <h1 data-tour="dlp-title" class="text-display-sm text-primary font-bold">DLP & Exfil Guard</h1>
         <p class="text-body-sm text-secondary mt-1">
           Data-loss prevention patterns scanned on outbound agent content.
           {!loading && ` ${patterns.length} active (${blockCount} block, ${warnCount} warn, ${customCount} custom).`}
@@ -197,7 +197,7 @@ export function DLP() {
       )}
 
       {guardOff && (
-        <div class="mb-6 rounded-xl border border-danger bg-danger/10 p-4" role="alert">
+        <div data-tour="dlp-guard-banner" class="mb-6 rounded-xl border border-danger bg-danger/10 p-4" role="alert">
           <p class="text-body-sm font-semibold text-danger">Exfil guard is OFF. Outbound scanning is disabled.</p>
           <p class="text-caption text-secondary mt-1">
             The exfil_guard_disabled kill switch is tripped, so outbound agent content is not being scanned against
@@ -217,7 +217,7 @@ export function DLP() {
         </div>
       )}
 
-      <section class="mb-8">
+      <section data-tour="dlp-patterns" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Active patterns</h2>
         {loading ? (
           <div class="space-y-2">
@@ -275,7 +275,7 @@ export function DLP() {
         )}
       </section>
 
-      <section class="mb-8">
+      <section data-tour="dlp-add" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Add a custom pattern</h2>
         <div class="bg-surface border border-border rounded-xl p-5">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -350,7 +350,7 @@ export function DLP() {
         </div>
       </section>
 
-      <section>
+      <section data-tour="dlp-test">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Test a payload</h2>
         <div class="bg-surface border border-border rounded-xl p-5 max-w-2xl">
           <textarea

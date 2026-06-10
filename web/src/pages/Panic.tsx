@@ -153,7 +153,7 @@ export function Panic() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-2">
+        <h1 data-tour="panic-title" class="text-display-sm text-primary font-bold inline-flex items-center gap-2">
           Panic
           <InfoTooltip term="panic" />
         </h1>
@@ -174,7 +174,7 @@ export function Panic() {
       {loading ? (
         <Skeleton height="200px" width="100%" />
       ) : state?.active ? (
-        <div class="bg-danger/5 border border-danger/40 rounded-xl p-6">
+        <div data-tour="panic-status" class="bg-danger/5 border border-danger/40 rounded-xl p-6">
           <div class="flex items-center gap-3 mb-4">
             <span class="w-3 h-3 rounded-full bg-danger animate-pulse" />
             <h2 class="text-heading-sm text-danger font-bold">Panic active</h2>
@@ -192,7 +192,7 @@ export function Panic() {
             <dd class="text-primary">{snapshotCount}</dd>
           </dl>
           {canControl && (
-            <div class="flex gap-4 items-center flex-wrap">
+            <div data-tour="panic-restore" class="flex gap-4 items-center flex-wrap">
               <Toggle
                 checked
                 tone="danger"
@@ -211,7 +211,7 @@ export function Panic() {
           )}
         </div>
       ) : (
-        <div class="bg-surface border border-border rounded-xl p-6">
+        <div data-tour="panic-status" class="bg-surface border border-border rounded-xl p-6">
           <div class="flex items-center gap-3 mb-4">
             <span class="w-3 h-3 rounded-full bg-success" />
             <h2 class="text-heading-sm text-primary font-bold">No panic active</h2>
@@ -239,7 +239,7 @@ export function Panic() {
           )}
           {canControl && (
             <>
-              <div class="max-w-lg mb-4">
+              <div data-tour="panic-engage" class="max-w-lg mb-4">
                 <label class="block text-caption text-secondary font-medium mb-1">Reason (optional)</label>
                 <input
                   value={reason}

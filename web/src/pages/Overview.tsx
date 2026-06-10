@@ -158,7 +158,14 @@ export function Overview() {
   const stats = [
     { label: "Today's Spend", value: costToday !== null ? `$${costToday.toFixed(2)}` : '--', color: 'text-primary', extra: deltaStr },
     { label: 'Active Agents', value: String(activeAgents), color: 'text-success' },
-    { label: 'Sessions (24h)', value: todaySessions > 0 ? String(todaySessions) : (today > 0 ? '0 (via API)' : '0'), color: 'text-primary' },
+    {
+      label: 'Sessions (24h)',
+      value: String(todaySessions),
+      color: 'text-primary',
+      // Spend with zero chat sessions = the activity came from direct API
+      // calls, which don't create sessions. Say that instead of "0 (via API)".
+      sub: todaySessions === 0 && today > 0 ? "today's spend was direct API use" : undefined,
+    },
     { label: 'Kill Switches', value: trippedSwitches > 0 ? `${trippedSwitches} tripped` : 'All clear', color: trippedSwitches > 0 ? 'text-danger' : 'text-success' },
   ];
 
@@ -212,7 +219,7 @@ export function Overview() {
           healthCounts: health?.counts,
         }}
       />
-      <div class="mb-8">
+      <div class="mb-8" data-tour="overview-title">
         <h1 class="text-display-sm text-primary font-bold">Overview</h1>
         <p class="text-body-sm text-secondary mt-1">System health at a glance</p>
         {!loading && (
@@ -225,7 +232,7 @@ export function Overview() {
         )}
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8" data-tour="overview-stats">
         {loading
           ? Array.from({ length: 4 }).map((_, i) => (
               <div key={i} class="bg-surface border border-border rounded-xl p-5">
@@ -242,6 +249,7 @@ export function Overview() {
                     <span class={`text-xs font-medium mb-1 ${delta >= 0 ? 'text-danger' : 'text-success'}`}>{s.extra}</span>
                   )}
                 </div>
+                {s.sub && <p class="text-xs text-muted mt-1">{s.sub}</p>}
                 {idx === 0 && spendValues.length > 1 && (
                   <div class="mt-2">
                     <Sparkline data={spendValues} color="var(--color-accent)" />
@@ -279,7 +287,7 @@ export function Overview() {
         </div>
       )}
 
-      <div class="flex gap-3 mb-8">
+      <div class="flex gap-3 mb-8" data-tour="overview-quick-actions">
         <Link href="/agents">
           <Button variant="primary" size="sm">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
@@ -295,7 +303,7 @@ export function Overview() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div class="bg-surface border border-border rounded-xl">
+        <div class="bg-surface border border-border rounded-xl" data-tour="overview-agents-card">
           <div class="px-5 py-4 border-b border-border flex items-center justify-between">
             <h2 class="text-heading-sm font-semibold">Agents</h2>
             <Link href="/agents" class="text-caption text-primary hover:underline">View all</Link>
@@ -326,7 +334,7 @@ export function Overview() {
           </div>
         </div>
 
-        <div class="bg-surface border border-border rounded-xl">
+        <div class="bg-surface border border-border rounded-xl" data-tour="overview-sessions-card">
           <div class="px-5 py-4 border-b border-border flex items-center justify-between">
             <h2 class="text-heading-sm font-semibold">Recent Sessions</h2>
             <Link href="/sessions" class="text-caption text-primary hover:underline">View all</Link>

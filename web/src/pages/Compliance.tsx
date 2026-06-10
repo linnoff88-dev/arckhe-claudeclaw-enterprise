@@ -323,7 +323,7 @@ function BriefPanel({ state, onClose }: { state: BriefState; onClose: () => void
 function ScoreHeader({ fw }: { fw: FrameworkResult }) {
   const total = COUNT_ORDER.reduce((s, k) => s + fw.counts[k], 0);
   return (
-    <div class="bg-surface border border-border rounded-xl p-5 mb-6">
+    <div data-tour="compliance-score" class="bg-surface border border-border rounded-xl p-5 mb-6">
       <div class="flex items-start gap-6 flex-wrap">
         <div class="shrink-0">
           <div class={`text-display-md font-bold leading-none ${scoreColor(fw.score)}`}>{fw.score}%</div>
@@ -556,7 +556,7 @@ export function Compliance() {
 
       <div class="mb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Compliance</h1>
+          <h1 data-tour="compliance-title" class="text-display-sm text-primary font-bold">Compliance</h1>
           <p class="text-body-sm text-secondary mt-1 max-w-2xl">
             SOC 2 and HIPAA coverage scored against your live AWS posture. Re-scan any time, generate a
             remediation brief to paste into Claude Code, fix a batch, then scan again. Repeat until only
@@ -564,10 +564,10 @@ export function Compliance() {
           </p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <button onClick={() => generateBrief()} disabled={!summary} class="text-caption font-medium px-3 py-1.5 rounded-lg border border-primary/40 text-primary hover:bg-primary/5 transition-colors disabled:opacity-50">
+          <button data-tour="compliance-brief" onClick={() => generateBrief()} disabled={!summary} class="text-caption font-medium px-3 py-1.5 rounded-lg border border-primary/40 text-primary hover:bg-primary/5 transition-colors disabled:opacity-50">
             Remediation brief
           </button>
-          <button onClick={runScan} disabled={scanning} class="text-caption font-medium px-3 py-1.5 rounded-lg bg-primary text-white hover:opacity-90 transition-opacity disabled:opacity-50">
+          <button data-tour="compliance-rescan" onClick={runScan} disabled={scanning} class="text-caption font-medium px-3 py-1.5 rounded-lg bg-primary text-white hover:opacity-90 transition-opacity disabled:opacity-50">
             {scanning ? 'Scanning…' : 'Re-scan'}
           </button>
         </div>
@@ -581,7 +581,7 @@ export function Compliance() {
         </div>
       )}
 
-      <div class="border-b border-border mb-6" role="tablist" aria-label="Compliance frameworks">
+      <div data-tour="compliance-tabs" class="border-b border-border mb-6" role="tablist" aria-label="Compliance frameworks">
         <div class="flex gap-1 -mb-px overflow-x-auto">
           {(summary?.frameworks ?? []).map((fw) => {
             const isActive = fw.id === active;

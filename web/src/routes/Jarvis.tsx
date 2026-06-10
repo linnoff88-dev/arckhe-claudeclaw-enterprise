@@ -125,12 +125,13 @@ export function Jarvis() {
     <div data-testid="jarvis-console" class="jarvis-stage">
       <div class="jarvis-hero">
         <header class="jarvis-hero-head">
-          <h1 class="jarvis-hero-title" data-testid="jarvis-title">Jarvis</h1>
+          <h1 class="jarvis-hero-title" data-testid="jarvis-title" data-tour="jarvis-title">Jarvis</h1>
         </header>
 
         <button
           class="jarvis-hero-orb"
           data-testid="mic-button"
+          data-tour="jarvis-orb"
           type="button"
           aria-label={`Jarvis (${state})`}
           onClick={ptt ? undefined : onOrb}
@@ -166,7 +167,7 @@ export function Jarvis() {
       </div>
 
       <div class="jarvis-hero-foot">
-        <div class="jarvis-hero-pills" data-testid="jarvis-pills">
+        <div class="jarvis-hero-pills" data-testid="jarvis-pills" data-tour="jarvis-pills">
           {EXAMPLE_PROMPTS.map((p) => (
             <button
               key={p}
@@ -182,6 +183,7 @@ export function Jarvis() {
         <form onSubmit={submitText} class="flex gap-2 w-full max-w-md">
           <input
             data-testid="jarvis-input"
+            data-tour="jarvis-input"
             value={input}
             onInput={(e) => setInput((e.target as HTMLInputElement).value)}
             placeholder="…or type to Jarvis"
@@ -232,7 +234,7 @@ function ModelPicker(): preact.JSX.Element | null {
   if (!m?.models || m.models.length < 2) return null;
   const defaultName = m.models.find((x) => x.id === m.model)?.name ?? 'Default';
   return (
-    <div title="Model for typed Jarvis turns. Voice always uses Nova Sonic." data-testid="jarvis-model-picker">
+    <div title="Model for typed Jarvis turns. Voice always uses Nova Sonic." data-testid="jarvis-model-picker" data-tour="jarvis-model-picker">
       <Select
         size="sm"
         value={jarvisTextModel.value}
@@ -266,7 +268,7 @@ function Transcript(): preact.JSX.Element | null {
   }, [entries.length, turns[turns.length - 1]?.text]);
   if (entries.length === 0) return null;
   return (
-    <div ref={ref} class="jarvis-transcript" role="log" aria-live="polite" data-testid="jarvis-transcript">
+    <div ref={ref} class="jarvis-transcript" role="log" aria-live="polite" data-testid="jarvis-transcript" data-tour="jarvis-transcript">
       {entries.map((e) =>
         e.kind === 'turn' ? (
           <div key={e.key} class={`jarvis-transcript-row ${e.turn.role === 'user' ? 'from-you' : 'from-jarvis'}`}>

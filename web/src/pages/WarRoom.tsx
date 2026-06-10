@@ -556,13 +556,13 @@ export function WarRoom() {
   return (
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
       <div class="mb-4">
-        <h1 class="text-display-sm text-primary font-bold">War Room</h1>
+        <h1 data-tour="warroom-title" class="text-display-sm text-primary font-bold">War Room</h1>
         <p class="text-body-sm text-secondary mt-1">Multi-agent collaborative sessions</p>
       </div>
 
       <div class="flex-1 flex gap-4 min-h-0">
         <div class="w-72 bg-surface border border-border rounded-xl flex flex-col shrink-0">
-          <div class="p-4 border-b border-border">
+          <div data-tour="warroom-new-room" class="p-4 border-b border-border">
             <h3 class="text-heading-sm font-semibold mb-3">Rooms</h3>
             <div class="space-y-2">
               <input
@@ -590,7 +590,7 @@ export function WarRoom() {
               </Button>
             </div>
           </div>
-          <div class="flex-1 overflow-y-auto p-2 space-y-1">
+          <div data-tour="warroom-rooms" class="flex-1 overflow-y-auto p-2 space-y-1">
             {rooms.map((r) => {
               const isSel = selectedRoom === r.id;
               const confirming = confirmDelete === r.id;
@@ -658,7 +658,7 @@ export function WarRoom() {
           </div>
         </div>
 
-        <div class="flex-1 flex flex-col bg-surface border border-border rounded-xl min-w-0">
+        <div data-tour="warroom-chat" class="flex-1 flex flex-col bg-surface border border-border rounded-xl min-w-0">
           {selectedRoom ? (
             <>
               <div class="px-4 py-3 border-b border-border flex items-center gap-2">
@@ -724,7 +724,7 @@ export function WarRoom() {
               {/* Composer: tag helper + input in one bordered block with clean
                   spacing (the old negative margin made the chips overlap the
                   input). The whole block is disabled once the room has ended. */}
-              <div class="border-t border-border p-4 space-y-2">
+              <div data-tour="warroom-composer" class="border-t border-border p-4 space-y-2">
                 {selectedStatus === 'live' && selectedRoomObj?.agents?.length ? (
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-caption text-muted mr-1">Tag an agent to direct your question:</span>

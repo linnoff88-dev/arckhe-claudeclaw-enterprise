@@ -13,6 +13,8 @@ import { ToastContainer } from './components/Toast';
 import { JarvisWidget } from './components/JarvisWidget';
 import { EmptyState } from './components/EmptyState';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { TourOverlay } from './components/TourOverlay';
+import { startTour } from './lib/tour/engine';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 import { Overview } from './pages/Overview';
@@ -216,7 +218,17 @@ function AppShell() {
       </div>
       <ToastContainer />
       <JarvisWidget />
-      {showOnboarding && <OnboardingWizard onComplete={() => setShowOnboarding(false)} />}
+      <TourOverlay />
+      {showOnboarding && (
+        <OnboardingWizard
+          onComplete={(takeTour) => {
+            setShowOnboarding(false);
+            // Hand off to the full guided tour when the user opts in. Deferred a
+            // tick so the wizard unmounts before the overlay measures the page.
+            if (takeTour) setTimeout(() => startTour(), 50);
+          }}
+        />
+      )}
     </div>
   );
 }

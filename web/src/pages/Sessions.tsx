@@ -136,7 +136,7 @@ export function Sessions() {
       />
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Sessions</h1>
+          <h1 data-tour="sessions-title" class="text-display-sm text-primary font-bold">Sessions</h1>
           <p class="text-body-sm text-secondary mt-1">{sessions.length} conversations</p>
           {!loading && !loadError && (
             <div class="mt-1">
@@ -150,7 +150,7 @@ export function Sessions() {
             </div>
           )}
         </div>
-        <div class="flex gap-3">
+        <div data-tour="sessions-controls" class="flex gap-3">
           <Select
             value={filterAgent}
             onChange={setFilterAgent}
@@ -162,7 +162,7 @@ export function Sessions() {
         </div>
       </div>
 
-      <div class="bg-surface border border-border rounded-xl overflow-hidden">
+      <div data-tour="sessions-table" class="bg-surface border border-border rounded-xl overflow-hidden">
         <div class="overflow-x-auto"><table class="w-full text-left">
           <thead>
             <tr class="border-b border-border bg-surface-elevated">

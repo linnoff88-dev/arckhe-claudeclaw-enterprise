@@ -128,18 +128,18 @@ export function RateLimits() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Rate Limits</h1>
+        <h1 data-tour="rate-limits-title" class="text-display-sm text-primary font-bold">Rate Limits</h1>
         <p class="text-body-sm text-secondary mt-1">
           Per-user and per-agent request quotas, plus the scheduler minimum interval. Set a specific
           identity to override the default for one user or agent. Reads are operator; edits are admin.
         </p>
       </div>
 
-      <section class="mb-8">
+      <section data-tour="rate-limits-policy" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Policy</h2>
         <div class="bg-surface border border-border rounded-xl p-5 max-w-2xl">
           <div class="flex flex-col sm:flex-row sm:items-start gap-4 mb-4">
-            <div class="w-full max-w-xs">
+            <div data-tour="rate-limits-scope" class="w-full max-w-xs">
               <label class="block text-caption text-secondary font-medium mb-1">Scope</label>
               <Select
                 value={scope}
@@ -205,7 +205,7 @@ export function RateLimits() {
             </div>
           )}
 
-          <div class="mt-4 flex items-center justify-between gap-4">
+          <div data-tour="rate-limits-save" class="mt-4 flex items-center justify-between gap-4">
             <div class="text-caption text-muted">
               {policy && (
                 <span>
@@ -229,7 +229,7 @@ export function RateLimits() {
         </div>
       </section>
 
-      <section>
+      <section data-tour="rate-limits-usage">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Live usage</h2>
         <div class="bg-surface border border-border rounded-xl p-5 max-w-2xl">
           <label class="block text-caption text-secondary font-medium mb-1">Identity</label>

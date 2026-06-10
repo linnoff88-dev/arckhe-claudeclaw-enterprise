@@ -231,23 +231,27 @@ export function Chat() {
   return (
     <div class="flex flex-col h-[calc(100vh-var(--header-height)-3rem)]">
       <div class="flex items-center gap-3 mb-4 flex-wrap">
-        <h1 class="text-display-sm text-primary font-bold">Chat</h1>
-        <Select
-          value={agentId}
-          onChange={selectAgent}
-          options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
-        />
-        {models.length > 0 && (
+        <h1 class="text-display-sm text-primary font-bold" data-tour="chat-title">Chat</h1>
+        <span data-tour="chat-agent-picker">
           <Select
-            value={modelId}
-            onChange={setModelId}
-            options={[
-              { value: '', label: 'Agent default' },
-              ...models.map((m) => ({ value: m.id, label: modelOptionLabel(m) })),
-            ]}
+            value={agentId}
+            onChange={selectAgent}
+            options={agents.map((a) => ({ value: a.id, label: a.displayName }))}
           />
+        </span>
+        {models.length > 0 && (
+          <span data-tour="chat-model-picker">
+            <Select
+              value={modelId}
+              onChange={setModelId}
+              options={[
+                { value: '', label: 'Agent default' },
+                ...models.map((m) => ({ value: m.id, label: modelOptionLabel(m) })),
+              ]}
+            />
+          </span>
         )}
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ml-auto flex items-center gap-2" data-tour="chat-new-chat">
           <span class="hidden sm:inline-flex items-center gap-1 text-caption text-muted font-mono">
             {chatId}
             <InfoTooltip term="dashboard:" />
@@ -263,7 +267,7 @@ export function Chat() {
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto bg-bg-sunken rounded-xl border border-border p-4 space-y-4">
+      <div class="flex-1 overflow-y-auto bg-bg-sunken rounded-xl border border-border p-4 space-y-4" data-tour="chat-messages">
         {messages.length === 0 && !streaming && (
           <EmptyState
             icon={<EmptyChat />}
@@ -314,6 +318,7 @@ export function Chat() {
         class="mt-4 flex gap-3"
       >
         <input
+          data-tour="chat-input"
           value={input}
           onInput={(e) => setInput((e.target as HTMLInputElement).value)}
           placeholder={`Message ${agents.find((a) => a.id === agentId)?.displayName ?? 'agent'}...`}

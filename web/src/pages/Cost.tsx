@@ -678,7 +678,7 @@ export function Cost() {
       />
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Cost &amp; Spend</h1>
+          <h1 data-tour="cost-title" class="text-display-sm text-primary font-bold">Cost &amp; Spend</h1>
           <p class="text-body-sm text-secondary mt-1">
             Live AWS spend, month-end projection, and automated waste detection
           </p>
@@ -699,7 +699,7 @@ export function Cost() {
       )}
 
       {/* Headline stats */}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div data-tour="cost-stats" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         {loading
           ? Array.from({ length: 4 }).map((_, i) => (
               <div key={i} class="bg-surface border border-border rounded-xl p-5">
@@ -744,7 +744,7 @@ export function Cost() {
           AWS CLI plan for Claude Code. Emphasized (red) when over budget, which
           is exactly when a high projected number warrants a closer look. */}
       {s?.available && (
-        <div class={`rounded-xl p-5 mb-8 border ${overBudget ? 'bg-danger/5 border-danger/30' : 'bg-surface border-border'}`}>
+        <div data-tour="cost-report" class={`rounded-xl p-5 mb-8 border ${overBudget ? 'bg-danger/5 border-danger/30' : 'bg-surface border-border'}`}>
           <div class="flex items-start justify-between gap-4 flex-wrap">
             <div class="min-w-0">
               <h2 class="text-heading-sm font-semibold inline-flex items-center gap-2">
@@ -782,7 +782,7 @@ export function Cost() {
 
       {/* Spending cap — requires cost:write (cost-cap edits + AWS budget sync). */}
       {canEditCap && (
-        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+        <div data-tour="cost-cap" class="bg-surface border border-border rounded-xl p-5 mb-8">
           <div class="flex items-start justify-between gap-4 flex-wrap">
             <div class="min-w-0">
               <h2 class="text-heading-sm font-semibold inline-flex items-center gap-1.5">
@@ -870,7 +870,7 @@ export function Cost() {
 
       {/* By-service breakdown */}
       {s?.available && s.byService.length > 0 && (
-        <div class="bg-surface border border-border rounded-xl p-5 mb-8">
+        <div data-tour="cost-services" class="bg-surface border border-border rounded-xl p-5 mb-8">
           <h2 class="text-heading-sm font-semibold mb-4">Where the money goes (month to date)</h2>
           <div class="space-y-2.5">
             {s.byService.slice(0, 14).map((svc) => {
@@ -899,7 +899,7 @@ export function Cost() {
       )}
 
       {/* Cost risks / waste detection */}
-      <div class="bg-surface border border-border rounded-xl overflow-hidden">
+      <div data-tour="cost-risks" class="bg-surface border border-border rounded-xl overflow-hidden">
         <div class="px-5 py-4 border-b border-border flex items-center justify-between">
           <h2 class="text-heading-sm font-semibold">Cost risks</h2>
           {risks && (

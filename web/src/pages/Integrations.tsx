@@ -78,14 +78,14 @@ export function Integrations() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Integrations</h1>
+        <h1 data-tour="integrations-title" class="text-display-sm text-primary font-bold">Integrations</h1>
         <p class="text-body-sm text-secondary mt-1">
           Per-agent inbound surfaces, webhook verification posture, and live surface health.
           {!loading && riskyCount > 0 && ` ${riskyCount} surface${riskyCount > 1 ? 's' : ''} would accept unverified inbound (soft bypass).`}
         </p>
       </div>
 
-      <section class="mb-8">
+      <section data-tour="integrations-table" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Agent integrations</h2>
         {loading ? (
           <div class="space-y-2">
@@ -160,7 +160,7 @@ export function Integrations() {
         )}
       </section>
 
-      <section>
+      <section data-tour="integrations-secrets">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Secrets posture</h2>
         <p class="text-caption text-muted mb-4">
           Metadata only: secret name, last-rotated date, and rotation schedule. Secret values are never read or shown.

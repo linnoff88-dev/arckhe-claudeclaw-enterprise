@@ -177,14 +177,14 @@ export function SecurityPosture() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Security Posture</h1>
+        <h1 data-tour="posture-title" class="text-display-sm text-primary font-bold">Security Posture</h1>
         <p class="text-body-sm text-secondary mt-1">
           Read-only view of AWS network, encryption, IAM, and observability posture.
           Cards refresh from live describe APIs and degrade to grey when a check cannot be read.
         </p>
       </div>
 
-      <div class="border-b border-border mb-6" role="tablist" aria-label="Security posture areas">
+      <div data-tour="posture-tabs" class="border-b border-border mb-6" role="tablist" aria-label="Security posture areas">
         <div class="flex gap-1 -mb-px overflow-x-auto">
           {TABS.map((tab) => {
             const isActive = tab.id === active;
@@ -206,7 +206,7 @@ export function SecurityPosture() {
         </div>
       </div>
 
-      <section role="tabpanel" aria-label={activeTab.label}>
+      <section data-tour="posture-cards" role="tabpanel" aria-label={activeTab.label}>
         <TabPanel tab={activeTab} />
         {/* The IAM copilot drafts AND can apply IAM policies + arms the
             iam/apply_enabled config — a security mutation. Old gate was admin;

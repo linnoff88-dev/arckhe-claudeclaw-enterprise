@@ -162,7 +162,7 @@ export function KillSwitches() {
     <div>
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
+          <h1 data-tour="kill-switches-title" class="text-display-sm text-primary font-bold inline-flex items-center gap-1.5">
             Kill Switches
             <InfoTooltip term="kill switch" />
           </h1>
@@ -174,6 +174,7 @@ export function KillSwitches() {
       </div>
 
       <input
+        data-tour="kill-switches-search"
         type="text"
         value={search}
         onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
@@ -192,7 +193,7 @@ export function KillSwitches() {
             ))}
           </div>
         : grouped.map((g) => (
-            <div key={g.category} class="mb-8">
+            <div key={g.category} data-tour="kill-switches-group" class="mb-8">
               <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">{g.category}</h2>
               <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {g.items.map((s) => {
@@ -268,7 +269,7 @@ export function KillSwitches() {
         danger
       >
         {killConfirm && (
-          <div class="space-y-4">
+          <div data-tour="kill-switches-confirm" class="space-y-4">
             <p class="text-body-sm text-secondary">
               {INVERTED_SWITCHES.has(killConfirm.name)
                 ? `This disables "${killConfirm.name}". ${killConfirm.description || ''}`

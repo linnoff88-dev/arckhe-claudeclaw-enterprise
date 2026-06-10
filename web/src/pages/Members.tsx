@@ -346,9 +346,9 @@ export default function Members() {
 
   return (
     <div>
-      <div class="flex items-center justify-between mb-6">
+      <div data-tour="members-invite" class="flex items-center justify-between mb-6">
         <div>
-          <h1 class="text-display-sm text-primary font-bold">Team</h1>
+          <h1 data-tour="members-title" class="text-display-sm text-primary font-bold">Team</h1>
           <p class="text-body-sm text-secondary mt-1">
             Manage members, invites, and permission profiles. Invites and profile changes are
             admin-only and re-checked on the server.
@@ -376,7 +376,7 @@ export default function Members() {
       {!loadError && (
         <>
       {/* ── Members table ──────────────────────────────────────────────────── */}
-      <section class="mb-10">
+      <section data-tour="members-table" class="mb-10">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">
           Members
         </h2>
@@ -470,7 +470,7 @@ export default function Members() {
       </section>
 
       {/* ── Permission profiles ────────────────────────────────────────────── */}
-      <section>
+      <section data-tour="members-profiles">
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-heading-sm font-semibold text-secondary uppercase tracking-wider">
             Permission profiles

@@ -79,11 +79,11 @@ export function Memories() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Memory Browser (Admin)</h1>
+        <h1 data-tour="memories-title" class="text-display-sm text-primary font-bold">Memory Browser (Admin)</h1>
         <p class="text-body-sm text-secondary mt-1">Browse agent memory entries across all conversations. All dashboard operators have admin read access.</p>
       </div>
 
-      <div class="flex gap-3 mb-6">
+      <div data-tour="memories-agent-select" class="flex gap-3 mb-6">
         <Select
           value={agentId}
           onChange={setAgentId}
@@ -92,7 +92,7 @@ export function Memories() {
       </div>
 
       {!chatId && !loading && (
-        <div class="mb-6">
+        <div data-tour="memories-sessions" class="mb-6">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-heading-sm font-semibold text-primary">Select a session</h2>
             <button
@@ -181,7 +181,7 @@ export function Memories() {
           onRetry={() => load(chatId)}
         />
       ) : chatId && memories.length > 0 ? (
-        <div class="space-y-3">
+        <div data-tour="memories-list" class="space-y-3">
           {memories.map((m, i) => (
             <div key={i} class="bg-surface border border-border rounded-xl p-5">
               <div class="flex items-center gap-2 mb-2">

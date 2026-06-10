@@ -18,10 +18,15 @@ const STEPS = [
     title: 'Safety & Monitoring',
     body: 'Kill Switches give you emergency control over agent behavior. The Audit Log tracks every action. Usage shows your spend and token consumption.',
   },
+  {
+    title: 'Want the full walkthrough?',
+    body: 'We can walk you through every page, one at a time, pointing at the actual buttons and explaining what they do in plain language. It takes a few minutes and you can leave at any point. You can also start it later from Settings.',
+  },
 ];
 
 interface OnboardingWizardProps {
-  onComplete: () => void;
+  /** takeTour=true when the user chose the full guided tour on the last step. */
+  onComplete: (takeTour?: boolean) => void;
 }
 
 export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
@@ -29,9 +34,9 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   const current = STEPS[step];
   const isLast = step === STEPS.length - 1;
 
-  const finish = () => {
+  const finish = (takeTour = false) => {
     localStorage.setItem('cce_onboarded', 'true');
-    onComplete();
+    onComplete(takeTour);
   };
 
   return (
@@ -42,7 +47,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
             {STEPS.map((_, i) => (
               <div
                 key={i}
-                class={`w-2 h-2 rounded-full transition-colors ${i === step ? 'bg-accent' : i < step ? 'bg-success' : 'bg-border'}`}
+                class={`w-2 h-2 rounded-full transition-colors ${i === step ? 'bg-primary' : i < step ? 'bg-success' : 'bg-border'}`}
               />
             ))}
           </div>
@@ -51,8 +56,8 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         <h2 class="text-lg font-semibold text-primary mb-2">{current.title}</h2>
         <p class="text-sm text-secondary leading-relaxed mb-6">{current.body}</p>
         <div class="flex items-center justify-between">
-          <button onClick={finish} class="text-xs text-muted hover:text-secondary transition-colors">
-            Skip tour
+          <button onClick={() => finish(false)} class="text-xs text-muted hover:text-secondary transition-colors">
+            Skip
           </button>
           <div class="flex gap-2">
             {step > 0 && (
@@ -61,9 +66,14 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
               </Button>
             )}
             {isLast ? (
-              <Button variant="primary" size="sm" onClick={finish}>
-                Get started
-              </Button>
+              <>
+                <Button variant="secondary" size="sm" onClick={() => finish(false)}>
+                  Maybe later
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => finish(true)}>
+                  Start the guided tour
+                </Button>
+              </>
             ) : (
               <Button variant="primary" size="sm" onClick={() => setStep(step + 1)}>
                 Next

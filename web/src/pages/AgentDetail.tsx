@@ -138,12 +138,12 @@ export function AgentDetail() {
   return (
     <div>
       <Link href="/agents" class="text-caption text-primary hover:underline mb-4 inline-block">&larr; Back to agents</Link>
-      <div class="flex items-center gap-3 mb-6">
+      <div class="flex items-center gap-3 mb-6" data-tour="agent-detail-title">
         <h1 class="text-display-sm font-bold text-primary">{agent.displayName}</h1>
         <StatusDot status={agent.status === 'active' ? 'active' : 'inactive'} label={agent.status} />
       </div>
 
-      <div class="flex gap-1 mb-6 border-b border-border overflow-x-auto" role="tablist">
+      <div class="flex gap-1 mb-6 border-b border-border overflow-x-auto" role="tablist" data-tour="agent-detail-tabs">
         {tabs.map((t) => (
           <button
             key={t.key}
@@ -158,7 +158,7 @@ export function AgentDetail() {
         ))}
       </div>
 
-      <div class="page-enter" role="tabpanel">
+      <div class="page-enter" role="tabpanel" data-tour="agent-detail-panel">
         {tab === 'overview' && <OverviewTab agent={agent} onRefresh={refresh} onGoToConnections={() => setTab('connections')} />}
         {tab === 'prompt' && <SystemPromptTab agentId={agentId} />}
         {tab === 'chat' && <ChatTab agentId={agentId} />}
@@ -206,7 +206,7 @@ function OverviewTab({ agent, onRefresh, onGoToConnections }: { agent: AgentInfo
   return (
     <div class="max-w-xl space-y-6">
       {notConnected && (
-        <div class="bg-primary/5 border-2 border-primary/30 rounded-xl p-5">
+        <div class="bg-primary/5 border-2 border-primary/30 rounded-xl p-5" data-tour="agent-detail-connect-banner">
           <p class="text-body font-semibold text-primary mb-1">Connect this agent to start chatting</p>
           <p class="text-body-sm text-secondary mb-3">It is not on Telegram or Slack yet. Connecting takes about a minute, with step-by-step instructions.</p>
           <Button onClick={onGoToConnections}>Connect a channel →</Button>

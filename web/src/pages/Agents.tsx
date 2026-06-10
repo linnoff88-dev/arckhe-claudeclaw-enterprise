@@ -77,20 +77,22 @@ export function Agents() {
         }}
       />
       <div class="flex items-center justify-between mb-6">
-        <div>
+        <div data-tour="agents-title">
           <h1 class="text-display-sm text-primary font-bold">Agents</h1>
           <p class="text-body-sm text-secondary mt-1">
             {agents.length} configured
             {activeCount > 0 && <span class="text-success ml-1">({activeCount} active)</span>}
           </p>
         </div>
-        <Button onClick={() => setWizardOpen(true)}>
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-          New Agent
-        </Button>
+        <span data-tour="agents-new-button">
+          <Button onClick={() => setWizardOpen(true)}>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+            New Agent
+          </Button>
+        </span>
       </div>
 
-      <div class="flex gap-3 mb-6">
+      <div class="flex gap-3 mb-6" data-tour="agents-filters">
         <input
           value={search}
           onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
@@ -126,7 +128,7 @@ export function Agents() {
           />
         )
       ) : (
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5" data-tour="agents-grid">
           {filtered.map((a) => (
             <AgentCard key={a.id} agent={a} onRefresh={refresh} />
           ))}

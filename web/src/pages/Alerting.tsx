@@ -118,7 +118,7 @@ export function Alerting() {
   return (
     <div>
       <div class="mb-6">
-        <h1 class="text-display-sm text-primary font-bold">Alerting</h1>
+        <h1 data-tour="alerting-title" class="text-display-sm text-primary font-bold">Alerting</h1>
         <p class="text-body-sm text-secondary mt-1">
           Route ops alarms to email. Recipients subscribe to the shared SNS ops-alerts topic that
           backs every CloudWatch alarm below.
@@ -128,7 +128,7 @@ export function Alerting() {
 
       <section class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Email recipients</h2>
-        <div class="bg-surface border border-border rounded-xl p-5">
+        <div data-tour="alerting-subscribe" class="bg-surface border border-border rounded-xl p-5">
           <div class="flex flex-col sm:flex-row sm:items-end gap-3">
             <div class="flex-1">
               <label class="block text-caption text-secondary font-medium mb-1">Add a recipient</label>
@@ -156,7 +156,7 @@ export function Alerting() {
           </p>
         </div>
 
-        <div class="mt-4">
+        <div data-tour="alerting-recipients" class="mt-4">
           {loading ? (
             <div class="space-y-2">
               {Array.from({ length: 2 }).map((_, i) => (
@@ -237,7 +237,7 @@ export function Alerting() {
         </div>
       </section>
 
-      <section>
+      <section data-tour="alerting-alarms">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Configured alarms</h2>
         {loading ? (
           <div class="space-y-3">
