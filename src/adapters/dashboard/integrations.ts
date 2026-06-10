@@ -19,6 +19,10 @@ import {
 } from '../../lib/auth/dashboard-auth.js';
 import { getIntegrationsInventory } from '../../lib/state/integrations-inventory.js';
 import { getSecurityPosture, type PostureCard } from '../../lib/security/posture-repo.js';
+import { listMcpServers, saveMcpServers } from '../../lib/mcp/servers-repo.js';
+import { probeMcpServer } from '../../lib/mcp/mcp-tools.js';
+import type { McpServerConfig } from '../../lib/mcp/types.js';
+import { writeAudit } from '../../lib/audit/audit-writer.js';
 
 type IntegrationsEnv = { Variables: { principal: TokenPrincipal } };
 
@@ -98,6 +102,77 @@ export function buildIntegrationsRouter(): Hono<IntegrationsEnv> {
       .filter((card) => card.id.startsWith('secret-'))
       .map(cardToSecretPosture);
     return c.json({ generatedAt: new Date().toISOString(), secrets });
+  });
+
+  // ── MCP servers (AgentCore gateways / remote MCP endpoints) ────────────
+  // Agents call tools on these servers; the registry lives in runtime-config
+  // so edits reach every task within seconds, no redeploy.
+
+  /** bearerToken never leaves the API — the UI only learns whether one is set. */
+  function redact(s: McpServerConfig): Omit<McpServerConfig, 'bearerToken'> & { hasBearerToken: boolean } {
+    const { bearerToken, ...rest } = s;
+    return { ...rest, hasBearerToken: Boolean(bearerToken) };
+  }
+
+  // List configured MCP servers. Operator-readable.
+  router.get('/mcp', async (c) => {
+    const principal = c.get('principal');
+    if (ROLE_RANK[principal.role] < ROLE_RANK.operator) {
+      return c.json({ error: 'forbidden', requiredRole: 'operator', yourRole: principal.role }, 403);
+    }
+    const servers = await listMcpServers().catch(() => [] as McpServerConfig[]);
+    return c.json({ servers: servers.map(redact) });
+  });
+
+  // Replace the server list. Admin-only; audited.
+  router.put('/mcp', async (c) => {
+    const principal = c.get('principal');
+    if (ROLE_RANK[principal.role] < ROLE_RANK.admin) {
+      return c.json({ error: 'forbidden', requiredRole: 'admin', yourRole: principal.role }, 403);
+    }
+    let body: { servers?: unknown };
+    try {
+      body = (await c.req.json()) as { servers?: unknown };
+    } catch {
+      return c.json({ error: 'invalid JSON body' }, 400);
+    }
+    if (!Array.isArray(body.servers)) {
+      return c.json({ error: 'body must be { servers: McpServerConfig[] }' }, 400);
+    }
+    // A PUT without a bearerToken keeps the stored one (so the UI can edit a
+    // server without re-entering the secret it can never read back).
+    const existing = await listMcpServers();
+    const merged = (body.servers as McpServerConfig[]).map((s) => {
+      if (s?.auth === 'bearer' && !s.bearerToken) {
+        const prev = existing.find((e) => e.id === s.id);
+        if (prev?.bearerToken) return { ...s, bearerToken: prev.bearerToken };
+      }
+      return s;
+    });
+    try {
+      const saved = await saveMcpServers(merged, principal.label ?? principal.role);
+      void writeAudit({
+        action: 'mcp_servers_updated',
+        surface: 'dashboard',
+        operatorLabel: principal.label,
+        detail: { count: saved.length, ids: saved.map((s) => s.id) },
+        result: 'ok',
+      });
+      return c.json({ servers: saved.map(redact) });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'save failed' }, 400);
+    }
+  });
+
+  // Live probe: tools/list against the real endpoint, no cache. Surfaces the
+  // exact transport/auth error when a gateway is misconfigured. Operator+.
+  router.post('/mcp/:id/probe', async (c) => {
+    const principal = c.get('principal');
+    if (ROLE_RANK[principal.role] < ROLE_RANK.operator) {
+      return c.json({ error: 'forbidden', requiredRole: 'operator', yourRole: principal.role }, 403);
+    }
+    const result = await probeMcpServer(c.req.param('id'));
+    return c.json(result, result.ok ? 200 : 502);
   });
 
   return router;

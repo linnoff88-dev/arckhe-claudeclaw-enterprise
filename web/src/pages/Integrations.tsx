@@ -1,8 +1,16 @@
 import { useState, useEffect } from 'preact/hooks';
 import { Link } from 'wouter-preact';
-import { ExternalLink, Store } from 'lucide-preact';
-import { api, type IntegrationEntry, type SecretPosture, type SurfaceHealth } from '../lib/api';
+import { ExternalLink, Store, Plug, Trash2 } from 'lucide-preact';
+import {
+  api,
+  type IntegrationEntry,
+  type SecretPosture,
+  type SurfaceHealth,
+  type McpServerEntry,
+  type McpProbeResult,
+} from '../lib/api';
 import { Badge } from '../components/Badge';
+import { Button } from '../components/Button';
 import { Skeleton } from '../components/Skeleton';
 import {
   GATEWAY_TOOLS,
@@ -71,6 +79,194 @@ function ToolTile({ tool }: { tool: CatalogTool }) {
         <p class="text-caption text-muted mt-0.5">{tool.description}</p>
       </div>
     </a>
+  );
+}
+
+const AUTH_LABEL: Record<McpServerEntry['auth'], string> = {
+  iam: 'AWS IAM',
+  bearer: 'Bearer token',
+  none: 'No auth',
+};
+
+const INPUT_CLASS =
+  'w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50';
+
+const EMPTY_DRAFT = { id: '', name: '', url: '', auth: 'iam' as McpServerEntry['auth'], bearerToken: '', agents: '' };
+
+// Live MCP servers wired into agent turns. List/probe are operator reads;
+// save is admin (the backend enforces; a 403 here surfaces as the save error).
+function McpServersSection() {
+  const [servers, setServers] = useState<McpServerEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [probes, setProbes] = useState<Record<string, McpProbeResult | 'loading'>>({});
+  const [showForm, setShowForm] = useState(false);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    api.integrations.mcpList(ac.signal)
+      .then((d) => setServers(d?.servers ?? []))
+      .catch((err) => {
+        if (!ac.signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load MCP servers');
+      })
+      .finally(() => { if (!ac.signal.aborted) setLoading(false); });
+    return () => ac.abort();
+  }, []);
+
+  const save = async (next: McpServerEntry[]) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const d = await api.integrations.mcpSave(next);
+      setServers(d?.servers ?? next);
+      setShowForm(false);
+      setDraft(EMPTY_DRAFT);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addDraft = () => {
+    const agents = draft.agents.split(',').map((a) => a.trim()).filter(Boolean);
+    const entry: McpServerEntry = {
+      id: draft.id.trim().toLowerCase(),
+      name: draft.name.trim() || draft.id.trim(),
+      url: draft.url.trim(),
+      auth: draft.auth,
+      ...(draft.auth === 'bearer' && draft.bearerToken ? { bearerToken: draft.bearerToken } : {}),
+      enabled: true,
+      agents,
+    };
+    void save([...servers.filter((s) => s.id !== entry.id), entry]);
+  };
+
+  const probe = async (id: string) => {
+    setProbes((p) => ({ ...p, [id]: 'loading' }));
+    try {
+      const result = await api.integrations.mcpProbe(id);
+      setProbes((p) => ({ ...p, [id]: result }));
+    } catch (err) {
+      setProbes((p) => ({
+        ...p,
+        [id]: { ok: false, tools: [], error: err instanceof Error ? err.message : 'probe failed' },
+      }));
+    }
+  };
+
+  return (
+    <section data-tour="integrations-mcp" class="mb-8">
+      <div class="flex items-center justify-between mb-1">
+        <div class="flex items-center gap-2">
+          <h2 class="text-heading-sm font-semibold text-secondary uppercase tracking-wider">Agent tool servers</h2>
+          <Badge variant="info">MCP</Badge>
+        </div>
+        <Button size="sm" variant="secondary" onClick={() => setShowForm((v) => !v)}>
+          {showForm ? 'Cancel' : 'Add server'}
+        </Button>
+      </div>
+      <p class="text-caption text-muted mb-4">
+        Tools on these servers are offered to agents live, on every turn, from any surface (Telegram,
+        Slack, dashboard chat). AgentCore gateways authenticate with the task's IAM role; no stored secrets.
+      </p>
+
+      {error && <p class="text-caption text-danger mb-3">{error}</p>}
+
+      {showForm && (
+        <div class="bg-surface border border-border rounded-xl p-4 mb-4 grid gap-3 sm:grid-cols-2">
+          <input class={INPUT_CLASS} placeholder="id (e.g. aws-gateway)" value={draft.id}
+            onInput={(e) => setDraft({ ...draft, id: (e.target as HTMLInputElement).value })} />
+          <input class={INPUT_CLASS} placeholder="Display name" value={draft.name}
+            onInput={(e) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })} />
+          <input class={`${INPUT_CLASS} sm:col-span-2 font-mono`} placeholder="https://...gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp" value={draft.url}
+            onInput={(e) => setDraft({ ...draft, url: (e.target as HTMLInputElement).value })} />
+          <select class={INPUT_CLASS} value={draft.auth}
+            onChange={(e) => setDraft({ ...draft, auth: (e.target as HTMLSelectElement).value as McpServerEntry['auth'] })}>
+            <option value="iam">AWS IAM (AgentCore Gateway)</option>
+            <option value="bearer">Bearer token</option>
+            <option value="none">No auth</option>
+          </select>
+          <input class={INPUT_CLASS} placeholder="Agent ids, comma-separated (empty = all agents)" value={draft.agents}
+            onInput={(e) => setDraft({ ...draft, agents: (e.target as HTMLInputElement).value })} />
+          {draft.auth === 'bearer' && (
+            <input class={`${INPUT_CLASS} sm:col-span-2`} type="password" placeholder="Bearer token (stored server-side, never shown again)" value={draft.bearerToken}
+              onInput={(e) => setDraft({ ...draft, bearerToken: (e.target as HTMLInputElement).value })} />
+          )}
+          <div class="sm:col-span-2">
+            <Button size="sm" loading={saving} disabled={!draft.id.trim() || !draft.url.trim()} onClick={addDraft}>
+              Save server
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <Skeleton height="72px" width="100%" />
+      ) : servers.length === 0 ? (
+        <div class="bg-surface border border-dashed border-border rounded-xl p-5 text-body-sm text-muted">
+          No MCP servers connected yet. Add your AgentCore gateway URL and its tools become live for agents
+          within seconds, no redeploy.
+        </div>
+      ) : (
+        <div class="space-y-3">
+          {servers.map((s) => {
+            const probeState = probes[s.id];
+            return (
+              <div key={s.id} class="bg-surface border border-border rounded-xl p-4">
+                <div class="flex items-start gap-3 flex-wrap">
+                  <span class="h-10 w-10 shrink-0 rounded-lg bg-primary/10 flex items-center justify-center">
+                    <Plug class="h-5 w-5 text-primary" aria-hidden="true" />
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="text-body-sm font-medium text-primary">{s.name}</span>
+                      <Badge variant={s.enabled ? 'success' : 'muted'}>{s.enabled ? 'Enabled' : 'Disabled'}</Badge>
+                      <Badge variant="info">{AUTH_LABEL[s.auth]}</Badge>
+                      <Badge variant="default">
+                        {s.agents.length === 0 ? 'all agents' : s.agents.join(', ')}
+                      </Badge>
+                    </div>
+                    <p class="text-caption text-muted font-mono mt-1 truncate">{s.url}</p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <Button size="sm" variant="secondary" loading={probeState === 'loading'} onClick={() => void probe(s.id)}>
+                      Test tools
+                    </Button>
+                    <Button size="sm" variant="secondary"
+                      onClick={() => void save(servers.map((x) => x.id === s.id ? { ...x, enabled: !x.enabled } : x))}>
+                      {s.enabled ? 'Disable' : 'Enable'}
+                    </Button>
+                    <Button size="sm" variant="ghost" icon={<Trash2 class="h-3.5 w-3.5" />}
+                      onClick={() => void save(servers.filter((x) => x.id !== s.id))}>
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+                {probeState && probeState !== 'loading' && (
+                  <div class="mt-3 pl-12">
+                    {probeState.ok ? (
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <Badge variant="success">{probeState.tools.length} tool{probeState.tools.length === 1 ? '' : 's'} live</Badge>
+                        {probeState.tools.map((t) => (
+                          <span key={t.name} class="text-caption text-secondary font-mono" title={t.description ?? ''}>
+                            {t.name}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p class="text-caption text-danger">{probeState.error}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -183,6 +379,8 @@ export function Integrations() {
           <ExternalLink class="h-3.5 w-3.5 shrink-0 text-muted opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
         </a>
       </section>
+
+      <McpServersSection />
 
       <section data-tour="integrations-table" class="mb-8">
         <h2 class="text-heading-sm font-semibold text-secondary mb-4 uppercase tracking-wider">Agent integrations</h2>

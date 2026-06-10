@@ -139,7 +139,10 @@ export interface AuditEvent {
     | 'login_success'
     | 'login_failure'
     | 'user_role_changed'
-    | 'user_disabled';
+    | 'user_disabled'
+    // MCP server registry changes (AgentCore gateways / remote MCP servers an
+    // agent can call tools on). Config-tier write, always worth a trail.
+    | 'mcp_servers_updated';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */

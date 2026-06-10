@@ -27,6 +27,7 @@ import {
 import { pickDefaultModel, turnCost, resolveModelInvocation } from '../lib/bedrock/models.js';
 import { loadAgent } from '../lib/config/agent-loader.js';
 import { tools } from '../lib/tools/registry.js';
+import { mcpToolsFor, isMcpToolName, invokeMcpTool } from '../lib/mcp/mcp-tools.js';
 import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
 import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
@@ -473,8 +474,13 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     isKillSwitchActive('tool_use'),
     isKillSwitchActive('tool_dispatch_disabled'),
   ]);
+  // MCP tools (AgentCore gateways / remote MCP servers) ride the same kill
+  // switches as built-ins. mcpToolsFor fails soft to [] so an unreachable
+  // gateway can never block a turn.
   const toolList: BedrockTool[] =
-    toolsKilled.active || dispatchKilled.active ? [] : tools.listFor(req.agentId);
+    toolsKilled.active || dispatchKilled.active
+      ? []
+      : [...tools.listFor(req.agentId), ...(await mcpToolsFor(req.agentId))];
 
   // Guardrail kill switch OR a per-turn skip (War Room): drop the configured
   // guardrail. req.skipGuardrail is scoped to this one turn, so it never
@@ -692,11 +698,14 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         { agentId: req.agentId, chatId: req.chatId, tool: tu.name, args },
         'invoking tool',
       );
-      const result = await tools.invoke(tu.name ?? '', args, {
+      const toolCtx = {
         agentId: req.agentId,
         chatId: req.chatId,
         ...(req.userId ? { userId: req.userId } : {}),
-      });
+      };
+      const result = isMcpToolName(tu.name ?? '')
+        ? await invokeMcpTool(tu.name ?? '', args, toolCtx)
+        : await tools.invoke(tu.name ?? '', args, toolCtx);
       toolResults.push({
         toolResult: {
           toolUseId: tu.toolUseId ?? '',

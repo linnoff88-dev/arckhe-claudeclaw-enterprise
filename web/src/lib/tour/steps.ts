@@ -479,6 +479,12 @@ export const TOUR_TABS: TourTab[] = [
         body: 'Slack, Salesforce, Jira, Zendesk and a dozen more. Each tile opens the AWS gateway wizard where you pick the provider and attach its OAuth client, about a two-minute setup per tool. Tokens stay in AWS\'s secure vault, they never touch this product\'s database.',
       },
       {
+        target: 'integrations-mcp',
+        title: 'Live tools for your agents',
+        body: 'Connect an MCP server here (like your AgentCore gateway) and its tools are offered to agents on every turn, from Telegram, Slack, or this dashboard. "Test tools" pings the server live so you can confirm what agents will see.',
+        optional: true,
+      },
+      {
         target: 'integrations-table',
         title: 'One row per connection',
         body: 'The badge to watch for is "soft bypass risk", it means that connection isn\'t verifying that incoming messages are genuine. The link on the row takes you to the agent\'s page where you fix it by adding a signing secret.',

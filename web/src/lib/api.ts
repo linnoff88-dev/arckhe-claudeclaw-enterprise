@@ -349,6 +349,28 @@ export interface SecretsPostureResponse {
   secrets: SecretPosture[];
 }
 
+// One MCP server agents can call tools on. Mirrors McpServerConfig in
+// src/lib/mcp/types.ts, except the bearer token is write-only: the API returns
+// hasBearerToken and never the value.
+export interface McpServerEntry {
+  id: string;
+  name: string;
+  url: string;
+  auth: 'iam' | 'bearer' | 'none';
+  /** Write-only; omit to keep the stored token when editing. */
+  bearerToken?: string;
+  hasBearerToken?: boolean;
+  enabled: boolean;
+  /** Agent ids that get this server's tools. Empty = every agent. */
+  agents: string[];
+}
+
+export interface McpProbeResult {
+  ok: boolean;
+  tools: { name: string; description?: string }[];
+  error?: string;
+}
+
 // AWS cost summary. Mirrors GET /api/cost/summary (CostSummary in
 // src/lib/aws/cost-reader.ts). `available` is false when Cost Explorer is
 // denied/errored, in which case `note` explains why and the figures are 0.
@@ -804,6 +826,23 @@ export const api = {
     list: (signal?: AbortSignal) => request<IntegrationsResponse>('/integrations', {}, signal),
     secretsPosture: (signal?: AbortSignal) =>
       request<SecretsPostureResponse>('/integrations/secrets-posture', {}, signal),
+    // MCP servers agents can call tools on (AgentCore gateways / remote MCPs).
+    // list is operator+, save is admin (server-enforced), probe does a live
+    // tools/list against the endpoint and surfaces the transport error verbatim.
+    mcpList: (signal?: AbortSignal) =>
+      request<{ servers: McpServerEntry[] }>('/integrations/mcp', {}, signal),
+    mcpSave: (servers: McpServerEntry[], signal?: AbortSignal) =>
+      request<{ servers: McpServerEntry[] }>(
+        '/integrations/mcp',
+        { method: 'PUT', body: JSON.stringify({ servers }) },
+        signal,
+      ),
+    mcpProbe: (id: string, signal?: AbortSignal) =>
+      request<McpProbeResult>(
+        `/integrations/mcp/${encodeURIComponent(id)}/probe`,
+        { method: 'POST', body: '{}' },
+        signal,
+      ),
   },
 
   // Jarvis voice canary allowlist. Both routes are admin-gated server-side and
