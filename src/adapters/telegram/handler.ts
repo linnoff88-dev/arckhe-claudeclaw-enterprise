@@ -39,6 +39,7 @@ import { getMeeting } from '../../lib/warroom/meetings-repo.js';
 import { orchestrateWarroomTurn } from '../../lib/warroom/orchestrator.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
+import { humanizeToolName } from '../../lib/tools/humanize.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 const SHOW_CONTEXT = process.env.CCE_SHOW_CONTEXT_USAGE === '1';
@@ -283,6 +284,23 @@ async function handleMessage(
     void sendChatAction(botAgentId, replyChatId, 'typing');
   };
 
+  // Live tool status: tool dispatch produces no text chunks, so without this
+  // the placeholder sits silent at "…" while the agent works Slack/gateway
+  // tools. Tool events are rare (max 5/turn) so they bypass the edit throttle;
+  // lastSent resets so the next real text chunk repaints over the status.
+  const onToolEvent = ({ name, callIndex }: { name: string; callIndex: number }): void => {
+    const label = humanizeToolName(name);
+    lastSent = '';
+    lastEditAt = Date.now();
+    void editMessage(
+      botAgentId,
+      replyChatId,
+      placeholderId,
+      `⚙️ ${label}…${callIndex > 0 ? ` (step ${callIndex + 1})` : ''}`,
+    );
+    void sendChatAction(botAgentId, replyChatId, 'typing');
+  };
+
   try {
     const result = await runAgentTurn({
       agentId: targetAgentId,
@@ -291,6 +309,7 @@ async function handleMessage(
       history,
       modelOverride,
       onChunk,
+      onToolEvent,
       surface: 'telegram',
       ...(userId ? { userId } : {}),
       ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),

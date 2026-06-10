@@ -60,6 +60,14 @@ export interface AgentTurnRequest {
   history: Turn[];
   modelOverride?: string;
   onChunk?: (cumulativeText: string) => void;
+  /**
+   * Fired right before each tool call dispatches, so surfaces can show live
+   * "working on it" status (Telegram edits its placeholder message). `name` is
+   * the raw tool name (mcp__slack__slack_search_public, web_search, ...);
+   * humanizeToolName() turns it into display copy. Errors in the callback are
+   * swallowed — status UX must never break a turn.
+   */
+  onToolEvent?: (event: { name: string; callIndex: number }) => void;
   surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
   /** Inline attachments (image, PDF) sent with the user message. */
   attachments?: AttachmentBlock[];
@@ -698,6 +706,11 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         { agentId: req.agentId, chatId: req.chatId, tool: tu.name, args },
         'invoking tool',
       );
+      try {
+        req.onToolEvent?.({ name: tu.name ?? '', callIndex: toolCallCount });
+      } catch {
+        // Status callbacks are best-effort; a surface bug must not kill the turn.
+      }
       const toolCtx = {
         agentId: req.agentId,
         chatId: req.chatId,
