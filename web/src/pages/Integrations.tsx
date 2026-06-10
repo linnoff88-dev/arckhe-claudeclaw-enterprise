@@ -6,7 +6,9 @@ import { Badge } from '../components/Badge';
 import { Skeleton } from '../components/Skeleton';
 import {
   GATEWAY_TOOLS,
-  QUICK_SUITE_TOOLS,
+  QUICK_SUITE_SAMPLE_LOGOS,
+  QUICK_SUITE_EXTRA_COUNT,
+  QUICK_SUITE_URL,
   MARKETPLACE_MCP_URL,
   type CatalogTool,
 } from '../lib/integrationCatalog';
@@ -123,16 +125,14 @@ export function Integrations() {
       <section data-tour="integrations-catalog" class="mb-8">
         <div class="flex items-center gap-2 mb-1">
           <h2 class="text-heading-sm font-semibold text-secondary uppercase tracking-wider">Tool catalog</h2>
-          <Badge variant="info">via AWS</Badge>
+          <Badge variant="info">Amazon Bedrock AgentCore Gateway</Badge>
         </div>
         <p class="text-caption text-muted mb-4">
-          Tiles open the AWS console in a new tab (you must be signed in to the AWS account).
+          Every tile opens the AgentCore gateway wizard in the AWS console (new tab, AWS sign-in required).
+          Pick the provider in step 3 "Add targets", attach its OAuth client, and the tool becomes callable by agents.
           Connections and OAuth tokens live in AWS, never in this product.
         </p>
 
-        <h3 class="text-caption text-muted font-medium uppercase tracking-wider mb-2">
-          1-click agent tools · Amazon Bedrock AgentCore Gateway
-        </h3>
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 mb-5">
           {GATEWAY_TOOLS.map((tool) => <ToolTile key={tool.id} tool={tool} />)}
           <a
@@ -154,12 +154,34 @@ export function Integrations() {
           </a>
         </div>
 
-        <h3 class="text-caption text-muted font-medium uppercase tracking-wider mb-2">
-          Hosted MCP connectors · Amazon Quick Suite
-        </h3>
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
-          {QUICK_SUITE_TOOLS.map((tool) => <ToolTile key={tool.id} tool={tool} />)}
-        </div>
+        <a
+          href={QUICK_SUITE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="group bg-surface border border-border rounded-xl p-4 flex items-center gap-4 hover:border-border-strong hover:bg-surface-hover transition-colors"
+        >
+          <div class="flex -space-x-2 shrink-0">
+            {QUICK_SUITE_SAMPLE_LOGOS.map(({ name, logo }) => (
+              <span key={name} class="h-8 w-8 rounded-lg bg-white ring-1 ring-black/10 flex items-center justify-center">
+                <img src={logo} alt={`${name} logo`} class="h-4 w-4 object-contain" loading="lazy" />
+              </span>
+            ))}
+            <span class="h-8 w-8 rounded-lg bg-surface-elevated ring-1 ring-black/10 flex items-center justify-center text-caption text-muted font-medium">
+              +{QUICK_SUITE_EXTRA_COUNT}
+            </span>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-body-sm font-medium text-primary">Amazon Quick Suite connectors</span>
+              <Badge variant="muted">separate product</Badge>
+            </div>
+            <p class="text-caption text-muted mt-0.5">
+              Notion, Linear, HubSpot, Zapier and more connect inside Amazon Quick Suite, AWS's workspace product
+              with its own sign-up. They are not configurable from this dashboard.
+            </p>
+          </div>
+          <ExternalLink class="h-3.5 w-3.5 shrink-0 text-muted opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+        </a>
       </section>
 
       <section data-tour="integrations-table" class="mb-8">

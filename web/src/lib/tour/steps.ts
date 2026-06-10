@@ -476,7 +476,7 @@ export const TOUR_TABS: TourTab[] = [
       {
         target: 'integrations-catalog',
         title: 'Hook up the tools you already use',
-        body: 'Salesforce, Slack, Jira, Zendesk and more, powered by AWS. Each tile opens the AWS console section where that connection is configured. OAuth tokens stay in AWS\'s secure vault, they never touch this product\'s database.',
+        body: 'Slack, Salesforce, Jira, Zendesk and a dozen more. Each tile opens the AWS gateway wizard where you pick the provider and attach its OAuth client, about a two-minute setup per tool. Tokens stay in AWS\'s secure vault, they never touch this product\'s database.',
       },
       {
         target: 'integrations-table',
