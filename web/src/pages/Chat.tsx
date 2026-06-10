@@ -89,6 +89,9 @@ export function Chat() {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState('');
+  // Live tool-call status, mirroring Telegram/Slack (CLAUDE.md "Chat surface
+  // parity"). Shown while the agent works a tool; cleared when text resumes.
+  const [toolStatus, setToolStatus] = useState('');
   const [newChatOpen, setNewChatOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -136,6 +139,7 @@ export function Chat() {
     setMessages((prev) => [...prev, userMsg]);
     setStreaming(true);
     setStreamText('');
+    setToolStatus('');
 
     try {
       const token = getToken();
@@ -171,6 +175,13 @@ export function Chat() {
         } else if (curEvent === 'chunk') {
           fullText = curData; // cumulative plain text for the live preview
           setStreamText(curData);
+          setToolStatus(''); // text resumed; drop the tool-status line
+        } else if (curEvent === 'tool') {
+          // { label, step } — show what the agent is doing during tool dispatch.
+          try {
+            const t = JSON.parse(curData);
+            setToolStatus(t.step > 1 ? `${t.label}… (step ${t.step})` : `${t.label}…`);
+          } catch { /* ignore malformed tool event */ }
         } else if (curEvent === 'error') {
           // Plain-text error message from the SSE writer; surfaced as an error bubble.
           errorText = curData;
@@ -209,6 +220,7 @@ export function Chat() {
         const partial = (!isReply && fullText) ? `${fullText}\n\n${msg}` : msg;
         setMessages((prev) => [...prev, { role: 'assistant', text: partial, ts: Date.now() / 1000, error: true }]);
         setStreamText('');
+        setToolStatus('');
         setStreaming(false);
         return;
       }
@@ -225,6 +237,7 @@ export function Chat() {
       setMessages((prev) => [...prev, { role: 'assistant', text: 'Error: Failed to get response.', ts: Date.now() / 1000, error: true }]);
     }
     setStreamText('');
+    setToolStatus('');
     setStreaming(false);
   }
 
@@ -299,7 +312,16 @@ export function Chat() {
             </div>
           </div>
         )}
-        {streaming && !streamText && (
+        {streaming && !streamText && toolStatus && (
+          <div class="flex justify-start">
+            <div class="rounded-xl rounded-bl-sm px-4 py-3 bg-surface border border-border text-body-sm text-secondary flex items-center gap-2">
+              <span>⚙️</span>
+              <span>{toolStatus}</span>
+              <span class="inline-block w-2 h-4 bg-primary/40 animate-pulse" />
+            </div>
+          </div>
+        )}
+        {streaming && !streamText && !toolStatus && (
           <div class="flex justify-start">
             <div class="rounded-xl rounded-bl-sm px-4 py-3 bg-surface border border-border">
               <div class="flex gap-1">

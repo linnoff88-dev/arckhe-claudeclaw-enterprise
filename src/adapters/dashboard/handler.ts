@@ -66,6 +66,7 @@ import {
 import { verifyMagicToken } from '../../lib/auth/magic-link.js';
 import { checkAndConsume, checkAndConsumeStrict } from '../../lib/state/rate-limits-repo.js';
 import { sendInviteEmail, sendLoginEmail } from '../../lib/email/invite-email.js';
+import { humanizeToolName } from '../../lib/tools/humanize.js';
 import { ddb } from '../../lib/state/ddb.js';
 import { writeAudit, type AuditEvent } from '../../lib/audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
@@ -1551,6 +1552,15 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           onChunk: (cumulative) => {
             // fire and forget; await would serialize the stream
             void stream.writeSSE({ event: 'chunk', data: cumulative });
+          },
+          // Live tool status, mirroring Telegram/Slack (CLAUDE.md "Chat surface
+          // parity"). Tool dispatch emits no chunks, so without this the Chat
+          // tab shows only the typing dots while the agent works tools.
+          onToolEvent: ({ name, callIndex }) => {
+            void stream.writeSSE({
+              event: 'tool',
+              data: JSON.stringify({ label: humanizeToolName(name), step: callIndex + 1 }),
+            });
           },
         });
         await stream.writeSSE({
