@@ -104,10 +104,10 @@ function CadenceConfig() {
               value={cadence}
               disabled={!canWrite}
               onInput={(e) => setCadence((e.target as HTMLInputElement).value)}
-              placeholder="e.g. 20"
+              placeholder="default: 8"
               class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent disabled:opacity-60 disabled:cursor-not-allowed"
             />
-            <p class="text-overline text-muted mt-1">Positive whole number of turns</p>
+            <p class="text-overline text-muted mt-1">Whole number of turns, 2–20. Blank = default (8)</p>
           </div>
           <div>
             <label class="block text-caption text-secondary font-medium mb-1">Min confidence to promote</label>
@@ -119,10 +119,10 @@ function CadenceConfig() {
               value={minConf}
               disabled={!canWrite}
               onInput={(e) => setMinConf((e.target as HTMLInputElement).value)}
-              placeholder="e.g. 0.7"
+              placeholder="default: 0.6"
               class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm font-mono text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent disabled:opacity-60 disabled:cursor-not-allowed"
             />
-            <p class="text-overline text-muted mt-1">Between 0 and 1</p>
+            <p class="text-overline text-muted mt-1">Between 0 and 1. Blank = default (0.6)</p>
           </div>
         </div>
       )}

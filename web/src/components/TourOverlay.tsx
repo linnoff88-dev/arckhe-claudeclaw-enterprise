@@ -179,19 +179,29 @@ export function TourOverlay(): preact.JSX.Element | null {
 
   return (
     <div class="fixed inset-0 z-[70]" data-testid="tour-overlay" role="dialog" aria-modal="true" aria-label="Guided tour">
-      {/* Backdrop. With a spotlight, the cutout div's giant box-shadow does the
-          dimming so the target stays at full brightness; otherwise a flat dim. */}
+      {/* Backdrop. With a spotlight, four dim strips surround the target so it
+          stays at full brightness (a giant box-shadow "cutout" does not paint
+          reliably in Chromium at viewport-scale spreads); otherwise a flat dim. */}
       {spot ? (
-        <div
-          class="absolute rounded-xl pointer-events-none transition-all duration-200 ease-out"
-          style={{
-            left: spot.left - pad,
-            top: spot.top - pad,
-            width: spot.width + pad * 2,
-            height: spot.height + pad * 2,
-            boxShadow: '0 0 0 9999px rgba(0,0,0,0.62), 0 0 0 2px var(--color-primary, #6366f1)',
-          }}
-        />
+        (() => {
+          const x0 = Math.max(0, spot.left - pad);
+          const y0 = Math.max(0, spot.top - pad);
+          const x1 = Math.min(vw, spot.right + pad);
+          const y1 = Math.min(vh, spot.bottom + pad);
+          const dim = 'absolute bg-black/60 pointer-events-none';
+          return (
+            <>
+              <div class={dim} style={{ left: 0, top: 0, width: vw, height: y0 }} />
+              <div class={dim} style={{ left: 0, top: y1, width: vw, height: Math.max(0, vh - y1) }} />
+              <div class={dim} style={{ left: 0, top: y0, width: x0, height: y1 - y0 }} />
+              <div class={dim} style={{ left: x1, top: y0, width: Math.max(0, vw - x1), height: y1 - y0 }} />
+              <div
+                class="absolute rounded-xl pointer-events-none border-2"
+                style={{ left: x0, top: y0, width: x1 - x0, height: y1 - y0, borderColor: 'var(--color-primary, #6366f1)' }}
+              />
+            </>
+          );
+        })()
       ) : (
         <div class="absolute inset-0 bg-black/60" />
       )}
