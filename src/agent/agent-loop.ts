@@ -41,7 +41,11 @@ import { checkAndConsume } from '../lib/state/rate-limits-repo.js';
 import { scanForExfil, redactMatches, getActivePatterns } from '../lib/safety/exfil-guard.js';
 
 
-const TOOL_TURN_LIMIT = 5;
+// Max tool-dispatch rounds before we force a final answer. Agents now carry
+// many MCP tools and sometimes spend a round or two finding the right call
+// (e.g. Slack: search to find a DM channel, then read it), so 5 was too tight
+// — turns were hitting the cap mid-work and returning "(no response)".
+const TOOL_TURN_LIMIT = 8;
 
 export interface AttachmentBlock {
   /** image or document */
@@ -728,6 +732,65 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       });
     }
     messages.push({ role: 'user', content: toolResults });
+  }
+
+  // If we exhausted the tool-turn budget while the model was still calling
+  // tools (lastStopReason === 'tool_use') and never produced prose, the data is
+  // sitting in the messages array but the user would get "(no response)". Do
+  // ONE final synthesis call with NO tools so the model must answer in words
+  // from what it already gathered. This is the difference between "(no
+  // response)" and a real answer when an agent fumbles a few tool calls.
+  if (!lastText && lastStopReason === 'tool_use') {
+    try {
+      const synth = await bedrockClient().send(
+        new ConverseCommand({
+          modelId: invocation.modelId,
+          system: cachedSystem,
+          messages: [
+            ...messages,
+            {
+              role: 'user',
+              content: [
+                {
+                  text: 'Answer my last request now, in words, using what you found above. Do not call any more tools.',
+                },
+              ],
+            },
+          ],
+          inferenceConfig: modelRejectsTemperature(modelId)
+            ? { maxTokens: 1024 }
+            : { maxTokens: 1024, temperature: 0.7 },
+          ...(invocation.anthropicBeta
+            ? { additionalModelRequestFields: { anthropic_beta: invocation.anthropicBeta } }
+            : {}),
+          ...(effectiveGuardrailId && effectiveGuardrailId !== 'REPLACE_ME'
+            ? { guardrailConfig: { guardrailIdentifier: effectiveGuardrailId, guardrailVersion } }
+            : {}),
+        }),
+      );
+      totalIn += synth.usage?.inputTokens ?? 0;
+      totalOut += synth.usage?.outputTokens ?? 0;
+      totalCacheRead += synth.usage?.cacheReadInputTokens ?? 0;
+      totalCacheWrite += synth.usage?.cacheWriteInputTokens ?? 0;
+      const synthText = (synth.output?.message?.content ?? [])
+        .filter((b): b is { text: string } => 'text' in b)
+        .map((b) => b.text)
+        .join('')
+        .trim();
+      if (synthText) {
+        lastText = synthText;
+        if (req.onChunk) req.onChunk(synthText);
+        logger.info(
+          { agentId: req.agentId, chatId: req.chatId, toolCallCount },
+          'forced synthesis after tool-budget exhaustion',
+        );
+      }
+    } catch (err) {
+      logger.warn(
+        { agentId: req.agentId, chatId: req.chatId, err: err instanceof Error ? err.message : String(err) },
+        'forced-synthesis call failed; falling back to placeholder text',
+      );
+    }
   }
 
   const finalText = lastText || '(no response)';
