@@ -31,6 +31,7 @@ import { resolveModel } from '../../lib/bedrock/models.js';
 import { resolveOwnerChatId } from '../../lib/identity/owner-alias.js';
 import { resolveCanonical } from '../../lib/state/identities-repo.js';
 import { getSlackAgentCredsAsync } from './multi-agent.js';
+import { humanizeToolName } from '../../lib/tools/humanize.js';
 
 const SHOW_FOOTER = process.env.CCE_SHOW_FOOTER === '1';
 const SHOW_CONTEXT = process.env.CCE_SHOW_CONTEXT_USAGE === '1';
@@ -376,6 +377,19 @@ async function handlePerAgentSlackEvent(
     lastEditAt = now;
     void updateMessage(channel, placeholderTs, text, botToken);
   };
+  // Live tool status: tool dispatch emits no text, so without this the
+  // placeholder sits silent at "…" while the agent works MCP/gateway tools.
+  // Mirrors the Telegram surface (see CLAUDE.md "Chat surface parity").
+  const onToolEvent = ({ name, callIndex }: { name: string; callIndex: number }): void => {
+    lastSent = '';
+    lastEditAt = Date.now();
+    void updateMessage(
+      channel,
+      placeholderTs,
+      `⚙️ ${humanizeToolName(name)}…${callIndex > 0 ? ` (step ${callIndex + 1})` : ''}`,
+      botToken,
+    );
+  };
 
   try {
     const result = await runAgentTurn({
@@ -385,6 +399,7 @@ async function handlePerAgentSlackEvent(
       history,
       modelOverride,
       onChunk,
+      onToolEvent,
       surface: 'slack',
       ...(ev.user ? { userId: ev.user } : {}),
     });
@@ -502,6 +517,18 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
     lastEditAt = now;
     void updateMessage(channel, placeholderTs, text);
   };
+  // Live tool status: tool dispatch emits no text, so without this the
+  // placeholder sits silent at "…" while the agent works MCP/gateway tools.
+  // Mirrors the Telegram surface (see CLAUDE.md "Chat surface parity").
+  const onToolEvent = ({ name, callIndex }: { name: string; callIndex: number }): void => {
+    lastSent = '';
+    lastEditAt = Date.now();
+    void updateMessage(
+      channel,
+      placeholderTs,
+      `⚙️ ${humanizeToolName(name)}…${callIndex > 0 ? ` (step ${callIndex + 1})` : ''}`,
+    );
+  };
 
   try {
     const result = await runAgentTurn({
@@ -511,6 +538,7 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       history,
       modelOverride,
       onChunk,
+      onToolEvent,
       surface: 'slack',
       ...(userId ? { userId } : {}),
     });
