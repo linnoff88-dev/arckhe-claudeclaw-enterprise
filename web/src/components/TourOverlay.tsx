@@ -13,7 +13,7 @@
  *    card, so a missing anchor can never strand the user.
  */
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'wouter-preact';
 import { Button } from './Button';
 import {
@@ -65,6 +65,8 @@ export function TourOverlay(): preact.JSX.Element | null {
   const [location, setLocation] = useLocation();
   const [res, setRes] = useState<Resolution>({ kind: 'pending' });
   const [rect, setRect] = useState<DOMRect | null>(null);
+  // Measured card height for placement; 0 = not yet measured for this step.
+  const [cardH, setCardH] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
   // Identity of the step being resolved, so stale polls can't clobber state.
   const stepKey = st ? `${st.tabIdx}:${st.stepIdx}` : '';
@@ -132,6 +134,18 @@ export function TourOverlay(): preact.JSX.Element | null {
     };
   }, [res]);
 
+  // Measure the rendered card so placement can use its real height (step copy
+  // varies a lot). Re-measures per step and once resolution settles.
+  useLayoutEffect(() => {
+    setCardH(0);
+  }, [stepKey]);
+  useLayoutEffect(() => {
+    if (cardRef.current) {
+      const h = cardRef.current.offsetHeight;
+      if (h && h !== cardH) setCardH(h);
+    }
+  });
+
   // Keyboard: ← back, → / Enter next, Esc exit.
   useEffect(() => {
     if (!st) return;
@@ -161,18 +175,22 @@ export function TourOverlay(): preact.JSX.Element | null {
   const isLast = st.tabIdx === st.tabs.length - 1 && lastStepOfTab;
   const nextLabel = isLast ? 'Finish' : lastStepOfTab ? `Next: ${st.tabs[st.tabIdx + 1]?.label ?? 'Done'}` : 'Next';
 
-  // Tooltip placement: under the spotlight when there's room, else above,
-  // clamped to the viewport. Centered when there is no target.
+  // Tooltip placement: under the spotlight when the MEASURED card fits there,
+  // else above it, else clamped inside the viewport (overlapping the spotlight
+  // as a last resort — a reachable Next button beats a pristine spotlight).
+  // cardH comes from a post-render measure; until it lands we use an estimate,
+  // so a long step can never push the controls below the fold.
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const cardW = Math.min(400, vw - 24);
+  const h = cardH || 260;
   let cardStyle: Record<string, string | number>;
   if (spot) {
-    const below = spot.bottom + pad + 220 < vh || spot.top < vh / 3;
     const left = Math.max(12, Math.min(spot.left, vw - cardW - 12));
-    cardStyle = below
-      ? { left, top: Math.min(spot.bottom + pad + 12, vh - 200), width: cardW }
-      : { left, bottom: vh - spot.top + pad + 12, width: cardW };
+    let top = spot.bottom + pad + 12; // preferred: below the spotlight
+    if (top + h > vh - 12) top = spot.top - pad - 12 - h; // flip above
+    top = Math.max(12, Math.min(top, vh - h - 12)); // final clamp on-screen
+    cardStyle = { left, top, width: cardW };
   } else {
     cardStyle = { left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: cardW };
   }
