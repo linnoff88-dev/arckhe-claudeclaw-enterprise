@@ -21,9 +21,11 @@ What "mirror it" covers: streaming/placeholder behavior, live tool-call status
 throttle logic. If a surface genuinely can't support a feature, say so in the PR
 and leave a code comment at the skipped call site rather than silently omitting.
 
-> Known gap to close: the live "⚙️ working on it" tool status (added via
-> `onToolEvent`) is wired in Telegram only. Slack and dashboard chat still go
-> quiet during tool dispatch. Mirror it.
+> Reference example: live tool status (`onToolEvent`) is implemented on all
+> three surfaces and is a good template for the parity pattern — Telegram and
+> Slack edit their placeholder message; dashboard chat emits a `tool` SSE event
+> that the Chat tab renders. Match this shape when adding the next cross-surface
+> feature.
 
 ## Agent tool servers (MCP)
 
