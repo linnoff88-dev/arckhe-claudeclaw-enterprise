@@ -110,12 +110,22 @@ function AppShell() {
 
   // Warm the GET cache for the most-visited tabs once the shell is idle, so a
   // first click on Agents/Sessions/Audit/Kill Switches paints instantly instead
-  // of cold-fetching behind a skeleton. Fire-and-forget: failures are ignored
-  // (the tab will just fetch normally) and the 1.5s delay keeps the prefetch
-  // from competing with the landing page's own requests.
+  // of cold-fetching behind a skeleton. The last two entries are the Overview's
+  // OWN unique reads (its other three are shared with the tabs above) — without
+  // them, returning to the landing page was the one cold tab switch left, gated
+  // on the slowest endpoint. Fire-and-forget: failures are ignored (the tab
+  // will just fetch normally) and the 1.5s delay keeps the prefetch from
+  // competing with the landing page's own requests.
   useEffect(() => {
     const t = setTimeout(() => {
-      for (const path of ['/agents', '/sessions', '/kill-switches', '/audit?days=7']) {
+      for (const path of [
+        '/agents',
+        '/sessions',
+        '/kill-switches',
+        '/audit?days=7',
+        '/cost-today',
+        '/usage/daily?agentId=all&days=7',
+      ]) {
         api.get(path).catch(() => {});
       }
     }, 1500);

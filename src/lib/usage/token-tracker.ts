@@ -281,76 +281,76 @@ export async function getUsageByDay(
   agentId: string,
   days: number,
 ): Promise<DailyAggregate[]> {
-  const results: DailyAggregate[] = [];
-  const today = new Date();
-  for (let i = 0; i < days; i++) {
-    const d = new Date(today);
-    d.setUTCDate(today.getUTCDate() - i);
-    const day = d.toISOString().slice(0, 10);
+  // Sum one day-partition, following pagination (sequential by necessity —
+  // each page's ExclusiveStartKey comes from the previous page). A failed
+  // partition logs and contributes zeros, preserving the old fail-soft
+  // behaviour where a bad day rendered as zero rather than breaking the page.
+  const sumPartition = async (
+    pk: string,
+  ): Promise<{ inputTokens: number; outputTokens: number; costUsd: number; calls: number }> => {
     let inputTokens = 0;
     let outputTokens = 0;
     let costUsd = 0;
     let calls = 0;
     try {
       let exclusiveStartKey: Record<string, unknown> | undefined;
-      const pk = agentId === 'all'
-        ? null
-        : `AGENT#${agentId}#DAY#${day}`;
-      if (pk) {
-        do {
-          const out = await ddb().send(
-            new QueryCommand({
-              TableName: TABLE,
-              KeyConditionExpression: 'PK = :pk',
-              ExpressionAttributeValues: { ':pk': pk },
-              ProjectionExpression: 'inputTokens, outputTokens, costUsd',
-              ExclusiveStartKey: exclusiveStartKey,
-            }),
-          );
-          for (const item of out.Items ?? []) {
-            inputTokens += Number(item.inputTokens ?? 0);
-            outputTokens += Number(item.outputTokens ?? 0);
-            costUsd += Number(item.costUsd ?? 0);
-            calls += 1;
-          }
-          exclusiveStartKey = out.LastEvaluatedKey;
-        } while (exclusiveStartKey);
-      } else {
-        // 'all' walks the same authoritative partition set getDailyCostUsd
-        // uses, so the synthetic jarvis/playground partitions are included and
-        // the "All Agents" view matches the daily total instead of reporting
-        // false zeros for that spend. This is a display read, so an incomplete
-        // partition set just degrades coverage; `complete` is ignored here.
-        const agents = (await usageAgentPartitions()).partitions;
-        for (const aid of agents) {
-          let startKey: Record<string, unknown> | undefined;
-          do {
-            const out = await ddb().send(
-              new QueryCommand({
-                TableName: TABLE,
-                KeyConditionExpression: 'PK = :pk',
-                ExpressionAttributeValues: { ':pk': `AGENT#${aid}#DAY#${day}` },
-                ProjectionExpression: 'inputTokens, outputTokens, costUsd',
-                ExclusiveStartKey: startKey,
-              }),
-            );
-            for (const item of out.Items ?? []) {
-              inputTokens += Number(item.inputTokens ?? 0);
-              outputTokens += Number(item.outputTokens ?? 0);
-              costUsd += Number(item.costUsd ?? 0);
-              calls += 1;
-            }
-            startKey = out.LastEvaluatedKey;
-          } while (startKey);
+      do {
+        const out = await ddb().send(
+          new QueryCommand({
+            TableName: TABLE,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': pk },
+            ProjectionExpression: 'inputTokens, outputTokens, costUsd',
+            ExclusiveStartKey: exclusiveStartKey,
+          }),
+        );
+        for (const item of out.Items ?? []) {
+          inputTokens += Number(item.inputTokens ?? 0);
+          outputTokens += Number(item.outputTokens ?? 0);
+          costUsd += Number(item.costUsd ?? 0);
+          calls += 1;
         }
-      }
+        exclusiveStartKey = out.LastEvaluatedKey;
+      } while (exclusiveStartKey);
     } catch (err) {
       logger.warn(
-        { agentId, day, errMessage: err instanceof Error ? err.message : String(err) },
+        { pk, errMessage: err instanceof Error ? err.message : String(err) },
         'daily aggregate query failed',
       );
     }
-    results.push({ date: day, inputTokens, outputTokens, costUsd, calls });
-  }
+    return { inputTokens, outputTokens, costUsd, calls };
+  };
+
+  // 'all' walks the same authoritative partition set getDailyCostUsd uses, so
+  // the synthetic jarvis/playground partitions are included and the "All
+  // Agents" view matches the daily total instead of reporting false zeros for
+  // that spend. This is a display read, so an incomplete partition set just
+  // degrades coverage; `complete` is ignored here. Fetched ONCE, not per day.
+  const agentIds = agentId === 'all'
+    ? (await usageAgentPartitions()).partitions
+    : [agentId];
+
+  const today = new Date();
+  // Fan out every day × agent partition concurrently — this read used to walk
+  // them one query at a time (~50 sequential round-trips for the Overview's
+  // 7-day all-agents summary, ~550ms of latency) and gated the Overview paint.
+  // The SDK's socket pool naturally caps in-flight requests, so no explicit
+  // concurrency limiter is needed at this fan-out size.
+  const results = await Promise.all(
+    Array.from({ length: days }, (_, i) => {
+      const d = new Date(today);
+      d.setUTCDate(today.getUTCDate() - i);
+      const day = d.toISOString().slice(0, 10);
+      return Promise.all(
+        agentIds.map((aid) => sumPartition(`AGENT#${aid}#DAY#${day}`)),
+      ).then((parts) => ({
+        date: day,
+        inputTokens: parts.reduce((s, p) => s + p.inputTokens, 0),
+        outputTokens: parts.reduce((s, p) => s + p.outputTokens, 0),
+        costUsd: parts.reduce((s, p) => s + p.costUsd, 0),
+        calls: parts.reduce((s, p) => s + p.calls, 0),
+      }));
+    }),
+  );
   return results.reverse();
 }
