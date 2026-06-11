@@ -319,6 +319,20 @@
   background: rgba(43, 210, 255, 0.18);
   border-color: rgba(43, 210, 255, 0.5);
 }
+/* Routine chips: saved one-click flows. Accent border + play glyph so "run my
+   routine" reads differently from the ask-me-a-question suggestions below. */
+.jarvis-routine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(43, 210, 255, 0.45);
+  background: rgba(43, 210, 255, 0.1);
+  font-weight: 500;
+}
+.jarvis-routine-chip:hover {
+  background: rgba(43, 210, 255, 0.26);
+  border-color: rgba(43, 210, 255, 0.7);
+}
 
 /* ── Immersive /jarvis stage (the hero experience) ───────────────── */
 .jarvis-stage {

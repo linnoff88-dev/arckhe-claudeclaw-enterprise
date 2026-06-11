@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'wouter-preact';
-import { Mic, MicOff, Loader2, Volume2 } from 'lucide-preact';
+import { Mic, MicOff, Loader2, Volume2, Play } from 'lucide-preact';
 import {
   jarvisState,
   jarvisCaption,
@@ -21,6 +21,7 @@ import {
   registerNavigate,
   loadJarvisManifest,
 } from '../lib/jarvis/tools';
+import { jarvisRoutines, loadJarvisRoutines } from '../lib/jarvis/routines';
 import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { JarvisSpotlight, JarvisCardLayer, suggestionsForRoute } from './JarvisHud';
@@ -45,6 +46,7 @@ export function JarvisWidget(): preact.JSX.Element | null {
   useEffect(() => {
     registerNavigate(setLocation);
     void loadJarvisManifest();
+    void loadJarvisRoutines();
     // Shared client — do NOT disconnect on unmount; the /jarvis hero orb may own
     // the same live session (the widget is global and effectively never unmounts).
     clientRef.current = getVoiceClient();
@@ -231,6 +233,23 @@ export function JarvisWidget(): preact.JSX.Element | null {
           onMouseEnter={hoverIn}
           onMouseLeave={hoverOut}
         >
+          {jarvisRoutines.value
+            .filter((r) => r.showOnHover)
+            .map((r) => (
+              <button
+                key={`routine-${r.id}`}
+                type="button"
+                class="jarvis-suggestion-chip jarvis-routine-chip"
+                title={r.prompt}
+                onClick={() => {
+                  setHovered(false);
+                  void runJarvisTextTurn(r.prompt);
+                }}
+              >
+                <Play class="w-3 h-3" />
+                {r.name}
+              </button>
+            ))}
           {suggestionsForRoute(location).map((p) => (
             <button
               key={p}

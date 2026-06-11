@@ -123,6 +123,8 @@ export interface AuditEvent {
     | 'jarvis_session_killed'
     | 'jarvis_canary_add'
     | 'jarvis_canary_remove'
+    | 'jarvis_routine_save'
+    | 'jarvis_routine_delete'
     | 'iam_apply'
     // Cost remediation: a real AWS mutation applied from the Cost tab (delete
     // NAT/LB/volume/endpoint, release EIP). 'blocked' = pre-flight refused or

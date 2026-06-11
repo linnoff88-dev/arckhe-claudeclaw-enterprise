@@ -32,7 +32,17 @@ import { runJarvisTextTurn } from '../lib/jarvis/textClient';
 import { OrbCanvas } from '../components/OrbCanvas';
 import { JarvisSpotlight, JarvisCardLayer } from '../components/JarvisHud';
 import { Toggle } from '../components/Toggle';
-import { Navigation } from 'lucide-preact';
+import { Navigation, Play, Pencil, Trash2 } from 'lucide-preact';
+import {
+  jarvisRoutines,
+  loadJarvisRoutines,
+  saveJarvisRoutine,
+  deleteJarvisRoutine,
+  routineIdFromName,
+  type JarvisRoutine,
+} from '../lib/jarvis/routines';
+import { hasRole } from '../lib/auth';
+import { toast } from '../components/Toast';
 import '../lib/jarvis/jarvis.css';
 
 const STATUS: Record<JarvisSessionState, string> = {
@@ -63,6 +73,7 @@ export function Jarvis() {
   useEffect(() => {
     registerNavigate(setLocation);
     void loadJarvisManifest();
+    void loadJarvisRoutines();
     clientRef.current = getVoiceClient();
     const root = document.documentElement;
     if (!root.className.includes('jarvis-')) root.classList.add('jarvis-idle');
@@ -122,6 +133,7 @@ export function Jarvis() {
         : '';
 
   return (
+    <>
     <div data-testid="jarvis-console" class="jarvis-stage">
       <div class="jarvis-hero">
         <header class="jarvis-hero-head">
@@ -168,6 +180,19 @@ export function Jarvis() {
 
       <div class="jarvis-hero-foot">
         <div class="jarvis-hero-pills" data-testid="jarvis-pills" data-tour="jarvis-pills">
+          {jarvisRoutines.value.map((r) => (
+            <button
+              key={`routine-${r.id}`}
+              type="button"
+              class="jarvis-hero-pill jarvis-routine-chip"
+              title={r.prompt}
+              disabled={!enabled || state === 'thinking'}
+              onClick={() => void sendPrompt(r.prompt)}
+            >
+              <Play class="w-3 h-3" />
+              {r.name}
+            </button>
+          ))}
           {EXAMPLE_PROMPTS.map((p) => (
             <button
               key={p}
@@ -219,6 +244,201 @@ export function Jarvis() {
           layers — Jarvis can still spotlight and project cards here. */}
       <JarvisSpotlight />
       <JarvisCardLayer />
+    </div>
+
+    <RoutinesCard />
+    </>
+  );
+}
+
+// Seeded template so the first routine is one click, not a blank textarea.
+const TEMPLATE_ROUTINE = {
+  name: 'Morning brief',
+  prompt:
+    'Give me my morning brief. Start on the Overview tab and summarize system health and anything that needs my attention. Then go to the Cost tab and break down today’s spend versus the weekly average, calling out what is driving it. Finish by summarizing the recent agent conversations from Sessions.',
+};
+
+/**
+ * Routines: named saved prompts that show as one-click chips on the orb's hover
+ * popup and as pills above. Stored server-side (runtime-config) so they follow
+ * the account across browsers; writes are admin-gated by the backend, so the
+ * editor only renders for admins. A routine RUNS through the normal text-turn
+ * path — same read-only tools, same audit trail as a typed question.
+ */
+function RoutinesCard(): preact.JSX.Element | null {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [showOnHover, setShowOnHover] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!hasRole('admin')) return null;
+  const routines = jarvisRoutines.value;
+
+  function openForm(r?: JarvisRoutine) {
+    setEditingId(r?.id ?? null);
+    setName(r?.name ?? '');
+    setPrompt(r?.prompt ?? '');
+    setShowOnHover(r?.showOnHover ?? true);
+    setFormOpen(true);
+  }
+
+  async function save(e: Event) {
+    e.preventDefault();
+    const id = editingId ?? routineIdFromName(name);
+    if (!id) {
+      toast('Give the routine a name first.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await saveJarvisRoutine(id, { name, prompt, showOnHover });
+      setFormOpen(false);
+      toast('Routine saved. It now shows on the orb’s hover popup.', 'success');
+    } catch (err) {
+      toast(`Could not save the routine: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(r: JarvisRoutine) {
+    if (!confirm(`Delete the routine “${r.name}”?`)) return;
+    try {
+      await deleteJarvisRoutine(r.id);
+      toast('Routine deleted.', 'success');
+    } catch (err) {
+      toast(`Could not delete the routine: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  }
+
+  const inputClass =
+    'w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm text-primary placeholder:text-muted outline-none focus:ring-1 focus:ring-accent';
+
+  return (
+    <div class="bg-surface border border-border rounded-xl p-5 mt-6" data-testid="jarvis-routines-card">
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h2 class="text-h3 text-primary">Routines</h2>
+          <p class="text-body-sm text-muted mt-1">
+            Saved flows Jarvis runs in one click, from the orb&rsquo;s hover popup on any tab or the pills
+            above. Read-only and audited, exactly like a typed question.
+          </p>
+        </div>
+        <div class="flex gap-2">
+          {routines.length === 0 && (
+            <button
+              type="button"
+              class="px-3 py-1.5 rounded-lg text-body-sm border border-border text-secondary hover:text-primary hover:border-accent"
+              onClick={() => {
+                openForm();
+                setName(TEMPLATE_ROUTINE.name);
+                setPrompt(TEMPLATE_ROUTINE.prompt);
+              }}
+            >
+              Start from template
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="routine-new"
+            class="px-3 py-1.5 rounded-lg text-body-sm font-medium bg-accent/15 border border-accent/40 text-primary hover:bg-accent/25"
+            onClick={() => openForm()}
+          >
+            New routine
+          </button>
+        </div>
+      </div>
+
+      {routines.length > 0 && (
+        <ul class="mt-4 divide-y divide-border">
+          {routines.map((r) => (
+            <li key={r.id} class="py-3 flex items-center gap-3" data-testid={`routine-row-${r.id}`}>
+              <div class="min-w-0 flex-1">
+                <div class="text-body-sm font-medium text-primary">{r.name}</div>
+                <div class="text-caption text-muted truncate" title={r.prompt}>{r.prompt}</div>
+              </div>
+              <Toggle
+                size="sm"
+                checked={r.showOnHover}
+                ariaLabel={`Show ${r.name} on orb hover`}
+                onChange={(on) =>
+                  void saveJarvisRoutine(r.id, { name: r.name, prompt: r.prompt, showOnHover: on }).catch(() =>
+                    toast('Could not update the routine.', 'error'),
+                  )
+                }
+              >
+                <span class="text-caption text-muted whitespace-nowrap">On hover</span>
+              </Toggle>
+              <button
+                type="button"
+                class="p-1.5 rounded-lg text-muted hover:text-primary"
+                aria-label={`Run ${r.name}`}
+                title="Run now"
+                onClick={() => void runJarvisTextTurn(r.prompt)}
+              >
+                <Play class="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                class="p-1.5 rounded-lg text-muted hover:text-primary"
+                aria-label={`Edit ${r.name}`}
+                onClick={() => openForm(r)}
+              >
+                <Pencil class="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                class="p-1.5 rounded-lg text-muted hover:text-danger"
+                aria-label={`Delete ${r.name}`}
+                onClick={() => void remove(r)}
+              >
+                <Trash2 class="w-4 h-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {formOpen && (
+        <form onSubmit={save} class="mt-4 grid gap-3 max-w-2xl" data-testid="routine-form">
+          <input
+            class={inputClass}
+            value={name}
+            maxLength={60}
+            placeholder="Name (shows on the chip), e.g. Morning brief"
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+          />
+          <textarea
+            class={`${inputClass} min-h-28`}
+            value={prompt}
+            maxLength={2000}
+            placeholder="What should Jarvis do? Plain English, multi-step is fine."
+            onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
+          />
+          <div class="flex items-center gap-4">
+            <Toggle size="sm" checked={showOnHover} ariaLabel="Show on orb hover" onChange={setShowOnHover}>
+              <span class="text-body-sm text-secondary">Show on orb hover</span>
+            </Toggle>
+            <div class="flex-1" />
+            <button
+              type="button"
+              class="px-3 py-1.5 rounded-lg text-body-sm text-muted hover:text-primary"
+              onClick={() => setFormOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              data-testid="routine-save"
+              disabled={busy || !name.trim() || !prompt.trim()}
+              class="px-4 py-1.5 rounded-lg text-body-sm font-medium bg-accent/15 border border-accent/40 text-primary hover:bg-accent/25 disabled:opacity-40"
+            >
+              {editingId ? 'Save changes' : 'Create routine'}
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

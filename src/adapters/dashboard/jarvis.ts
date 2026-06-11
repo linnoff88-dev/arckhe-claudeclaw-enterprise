@@ -55,6 +55,14 @@ import {
   type JarvisResource,
 } from '../../lib/jarvis/route-manifest.js';
 import { publishInvalidation } from '../../lib/config/invalidation-publisher.js';
+import {
+  listRoutines,
+  saveRoutine,
+  deleteRoutine,
+  validateRoutine,
+  ROUTINE_ID_RE,
+  type RoutineInput,
+} from '../../lib/jarvis/jarvis-routines.js';
 import { authorizeRead, type QueryParams } from '../../lib/jarvis/authorize-read.js';
 import { redactForModel, WITHHELD_PLACEHOLDER } from '../../lib/jarvis/safe-egress.js';
 import { emitJarvisMetric } from '../../observability/emf-jarvis.js';
@@ -253,6 +261,60 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
       operatorLabel: principal.label,
       result: 'ok',
       detail: { origin: 'jarvis', tokenHash },
+    });
+    return c.json({ ok: true });
+  });
+
+  // ── Routines: named saved prompts, surfaced as one-click chips on the orb ──
+  // Reads are open to any role passing the gate (chips render for everyone);
+  // writes are admin-only. Execution is NOT here — clicking a chip submits the
+  // routine's prompt through the normal /text-turn path, so the read-only tool
+  // loop, RBAC manifest, and audit trail apply exactly as for a typed question.
+  router.get('/routines', async (c) => {
+    const routines = await listRoutines();
+    return c.json({ routines });
+  });
+
+  router.put('/routines/:id', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    if (ROLE_RANK[principal.role] < ROLE_RANK.admin) return c.json({ error: 'forbidden' }, 403);
+    const id = c.req.param('id');
+    const body = await c.req.json<RoutineInput>().catch(() => ({}) as RoutineInput);
+    const invalid = validateRoutine(id, body);
+    if (invalid) return c.json({ error: invalid }, 400);
+    const routine = await saveRoutine(
+      id,
+      {
+        name: body.name as string,
+        prompt: body.prompt as string,
+        showOnHover: body.showOnHover !== false,
+      },
+      principal.label,
+    );
+    void writeAudit({
+      action: 'jarvis_routine_save',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', routineId: id, name: routine.name },
+    });
+    return c.json({ routine });
+  });
+
+  router.delete('/routines/:id', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    if (ROLE_RANK[principal.role] < ROLE_RANK.admin) return c.json({ error: 'forbidden' }, 403);
+    const id = c.req.param('id');
+    if (!ROUTINE_ID_RE.test(id)) return c.json({ error: 'invalid_id' }, 400);
+    await deleteRoutine(id);
+    void writeAudit({
+      action: 'jarvis_routine_delete',
+      surface: 'dashboard',
+      userId: principal.hashPrefix16,
+      operatorLabel: principal.label,
+      result: 'ok',
+      detail: { origin: 'jarvis', routineId: id },
     });
     return c.json({ ok: true });
   });
