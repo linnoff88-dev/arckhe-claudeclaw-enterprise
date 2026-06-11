@@ -50,6 +50,15 @@ export function JarvisWidget(): preact.JSX.Element | null {
     clientRef.current = getVoiceClient();
   }, []);
 
+  // Re-render on resize so the position clamp below tracks the live viewport
+  // (a dragged orb must follow the window edge in, not vanish past it).
+  const [, setViewportTick] = useState(0);
+  useEffect(() => {
+    const onResize = () => setViewportTick((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const state = jarvisState.value;
   const enabled = jarvisEnabled.value;
   const caption = jarvisCaption.value;
@@ -107,7 +116,18 @@ export function JarvisWidget(): preact.JSX.Element | null {
 
   const ptt = jarvisPushToTalk.value;
   const voiceOff = jarvisVoiceEnabled.value === false;
-  const pos = jarvisWidgetPos.value;
+  // Clamp the restored position to the CURRENT viewport. The drag handler clamps
+  // live moves, but the persisted value is replayed verbatim — a position saved
+  // on a larger window would otherwise park the orb off-screen ("where did my
+  // Jarvis go?"). Clamped at render (not written back) so shrinking a window
+  // never destroys the position the user chose on the big one.
+  const rawPos = jarvisWidgetPos.value;
+  const pos = rawPos
+    ? {
+        x: Math.max(4, Math.min(window.innerWidth - HALO - 4, rawPos.x)),
+        y: Math.max(4, Math.min(window.innerHeight - HALO - 4, rawPos.y)),
+      }
+    : null;
 
   // Float the caption off the orb box so it never overlaps the glow ring and never
   // runs off-screen: above by default, flipped below when the orb is near the top;
