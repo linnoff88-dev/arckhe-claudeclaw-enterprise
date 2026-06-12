@@ -26,6 +26,7 @@ import {
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
 import { verifyTelegramSecret } from './verify.js';
 import { synthesize } from '../../lib/polly/synth.js';
+import { transcodeToOpusOgg } from '../../lib/audio/opus.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
@@ -341,14 +342,17 @@ async function handleMessage(
       result.text
     ) {
       try {
-        const audio = await synthesize({ text: result.text });
+        // Polly can't emit Opus, which Telegram voice notes require — synth MP3
+        // then transcode to OGG/Opus via ffmpeg so the note actually plays.
+        const mp3 = await synthesize({ text: result.text, format: 'mp3' });
+        const opus = await transcodeToOpusOgg(mp3.bytes);
         await sendVoice(
           botAgentId,
           replyChatId,
           {
-            bytes: audio.bytes,
+            bytes: opus,
             filename: 'reply.ogg',
-            contentType: audio.contentType,
+            contentType: 'audio/ogg',
           },
           { replyToMessageId: replyTo },
         );

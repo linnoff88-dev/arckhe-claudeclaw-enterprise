@@ -60,6 +60,10 @@ COPY --from=web /app/dist/web dist/web
 # ─────────────────────────────────────────────────────────────────────
 FROM public.ecr.aws/docker/library/node:20-alpine AS runtime
 
+# ffmpeg: transcode Polly TTS (MP3) to OGG/Opus for Telegram voice notes, which
+# only play if they're Opus. Installed as root before we drop to the node user.
+RUN apk add --no-cache ffmpeg
+
 # Run as a non-root user. The node base image ships a `node` UID 1000.
 USER node
 WORKDIR /home/node/app

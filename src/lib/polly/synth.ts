@@ -5,7 +5,9 @@
  * Neural voice when available (gender-neutral "Ruth"), falls back to
  * Standard "Joanna" if the engine isn't available in the region.
  *
- * Output: OGG/Opus (Telegram's preferred voice format) or MP3.
+ * Output: MP3 or OGG/Vorbis. Polly CANNOT emit Opus, which Telegram voice
+ * notes require — the Telegram path synthesizes MP3 here and transcodes to
+ * OGG/Opus via lib/audio/opus.ts (ffmpeg) before sending.
  */
 
 import {
