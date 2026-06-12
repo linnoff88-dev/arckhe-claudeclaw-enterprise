@@ -20,9 +20,10 @@ import {
   parseInteractivePayload,
 } from './interactive-dispatch.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
-import { postMessage, updateMessage, describeSenderError } from './send.js';
+import { postMessage, updateMessage, describeSenderError, defaultBotToken } from './send.js';
 import type { SlackEventCallback, SlackInbound } from './types.js';
-import { runAgentTurn } from '../../agent/agent-loop.js';
+import { processSlackFiles, stageLabel } from './media.js';
+import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
 import { appendTurns, getSession } from '../../lib/state/sessions-repo.js';
@@ -100,17 +101,21 @@ export function buildSlackRouter(): Hono {
       return c.json({ ok: true, duplicate: true });
     }
 
-    // Drop bot messages (avoid feedback loops) and non-text events
+    // Drop bot messages (avoid feedback loops) and contentless events.
+    // File-only messages (no text) are real content — they carry files[].
     const ev = callback.event;
     if (ev.bot_id) return c.json({ ok: true, ignored: 'bot_message' });
-    if (!ev.text || !ev.channel) return c.json({ ok: true, ignored: 'no_text' });
+    if ((!ev.text && !ev.files?.length) || !ev.channel) {
+      return c.json({ ok: true, ignored: 'no_text' });
+    }
 
     logger.info(
       {
         type: ev.type,
         channel: ev.channel,
         channelType: ev.channel_type,
-        text: truncateForLog(ev.text, 80),
+        text: truncateForLog(ev.text ?? '', 80),
+        files: ev.files?.length ?? 0,
       },
       'slack event received',
     );
@@ -281,11 +286,11 @@ export function buildSlackRouter(): Hono {
       }
     }
 
-    // Event callback
+    // Event callback. File-only messages (no text) are real content.
     if (payload.type !== 'event_callback') return c.text('ok');
     const callback = payload as SlackEventCallback;
     const event = callback.event;
-    if (!event || event.bot_id || !event.text) return c.text('ok');
+    if (!event || event.bot_id || (!event.text && !event.files?.length)) return c.text('ok');
 
     const eventId = callback.event_id ?? '';
     if (eventId && !rememberEvent(`${agentId}:${eventId}`)) return c.text('ok');
@@ -330,22 +335,25 @@ async function handlePerAgentSlackEvent(
     if (canonical) chatId = `user:${canonical}`;
   }
 
-  const userText = rawText;
+  let userText = rawText;
   const agent = await loadAgent(agentId);
 
   // Slash commands (/model, /newchat, /status, ...) run before the agent turn —
   // same as the main Slack app's message path. Without this, a per-agent app
   // forwarded every "/..." straight to the model as chat text, so /model (and
   // the rest) silently no-oped. Scoped to THIS agent, which is exactly the agent
-  // the user is addressing on a per-agent bot.
-  const cmd = await runCommand(agentId, chatId, userText);
-  if (cmd && cmd.reply) {
-    await postMessage(channel, cmd.reply, {
-      threadTs: ev.thread_ts,
-      persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
-      tokenOverride: botToken,
-    });
-    return;
+  // the user is addressing on a per-agent bot. Skipped when files are attached —
+  // a caption starting with '/' is data, not a command.
+  if (!ev.files?.length) {
+    const cmd = await runCommand(agentId, chatId, userText);
+    if (cmd && cmd.reply) {
+      await postMessage(channel, cmd.reply, {
+        threadTs: ev.thread_ts,
+        persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
+        tokenOverride: botToken,
+      });
+      return;
+    }
   }
 
   const session = await getSession(agentId, chatId);
@@ -366,6 +374,36 @@ async function handlePerAgentSlackEvent(
     return;
   }
   const placeholderTs = placeholder.ts;
+
+  // File attachments: download with THIS app's bot token (per-agent identity),
+  // then run the shared media pipeline — parity with the main Slack path.
+  let attachmentBlocks: AttachmentBlock[] = [];
+  const kbConfirmations: string[] = [];
+  if (ev.files?.length) {
+    const fileResult = await processSlackFiles({
+      files: ev.files,
+      botToken,
+      agentId,
+      targetAgentId: agentId,
+      chatId,
+      onStage: (stage, fileName) =>
+        void updateMessage(channel, placeholderTs, stageLabel(stage, fileName), botToken),
+    });
+    if (fileResult.blocks.length === 0 && fileResult.transcripts.length === 0) {
+      const ackLines = fileResult.acks.length
+        ? fileResult.acks
+        : ["I couldn't fetch that file from Slack — the app may be missing the files:read scope."];
+      await updateMessage(channel, placeholderTs, ackLines.join('\n'), botToken);
+      return;
+    }
+    attachmentBlocks = fileResult.blocks;
+    for (const t of fileResult.transcripts) {
+      userText = userText ? `${userText}\n\n[transcribed audio] ${t}` : t;
+    }
+    kbConfirmations.push(...fileResult.kbConfirmations, ...fileResult.acks);
+    if (!userText) userText = 'What is this?';
+    void updateMessage(channel, placeholderTs, '…', botToken);
+  }
 
   let lastEditAt = 0;
   let lastSent = '';
@@ -402,6 +440,7 @@ async function handlePerAgentSlackEvent(
       onToolEvent,
       surface: 'slack',
       ...(ev.user ? { userId: ev.user } : {}),
+      ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });
 
     const modelSpec = resolveModel(result.modelId);
@@ -415,6 +454,15 @@ async function handlePerAgentSlackEvent(
         ? `\n\n_ctx: ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} (${contextPct}%)_`
         : '';
     await updateMessage(channel, placeholderTs, result.text + footer, botToken);
+
+    // KB confirmations as a separate thread reply — parity with main path.
+    if (kbConfirmations.length > 0) {
+      void postMessage(channel, kbConfirmations.join('\n'), {
+        threadTs: ev.thread_ts,
+        persona: { displayName: agent.displayName, iconUrl: agent.iconUrl },
+        tokenOverride: botToken,
+      }).catch(() => {});
+    }
 
     const now = Math.floor(Date.now() / 1000);
     const spec = resolveModel(result.modelId);
@@ -468,13 +516,17 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
   const sticky = (await getSession('main', chatId))?.turns.length ? 'main' : undefined;
   const picked = pickAgent(rawText, sticky);
   const targetAgentId = picked.agentId;
-  const userText = picked.cleanText || rawText;
+  let userText = picked.cleanText || rawText;
 
-  // Slash command routing inside a regular message (rare, but supported)
-  const cmd = await runCommand(targetAgentId, chatId, userText);
-  if (cmd && cmd.reply) {
-    await postMessage(channel, cmd.reply, { threadTs: ev.thread_ts });
-    return;
+  // Slash command routing inside a regular message (rare, but supported).
+  // Skipped when files are attached — a caption starting with '/' is data,
+  // not a command (parity with the Telegram handler).
+  if (!ev.files?.length) {
+    const cmd = await runCommand(targetAgentId, chatId, userText);
+    if (cmd && cmd.reply) {
+      await postMessage(channel, cmd.reply, { threadTs: ev.thread_ts });
+      return;
+    }
   }
 
   // Load context — try new key, fall back to pre-v3 legacy key.
@@ -506,6 +558,43 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
     return;
   }
   const placeholderTs = placeholder.ts;
+
+  // File attachments: download with the main bot token, run the shared media
+  // pipeline (S3 store, inline blocks, Transcribe, KB auto-ingest). The
+  // placeholder doubles as the stage indicator while files process.
+  let attachmentBlocks: AttachmentBlock[] = [];
+  const kbConfirmations: string[] = [];
+  if (ev.files?.length) {
+    const token = defaultBotToken();
+    const fileResult = token
+      ? await processSlackFiles({
+          files: ev.files,
+          botToken: token,
+          agentId: 'main',
+          targetAgentId,
+          chatId,
+          onStage: (stage, fileName) =>
+            void updateMessage(channel, placeholderTs, stageLabel(stage, fileName)),
+        })
+      : null;
+    if (!fileResult || (fileResult.blocks.length === 0 && fileResult.transcripts.length === 0)) {
+      // Nothing the model can see this turn. KB-only docs land here too —
+      // their acks already carry the "indexed, ask me anything" line.
+      const ackLines = fileResult?.acks.length
+        ? fileResult.acks
+        : ["I couldn't fetch that file from Slack — the app may be missing the files:read scope."];
+      await updateMessage(channel, placeholderTs, ackLines.join('\n'));
+      return;
+    }
+    attachmentBlocks = fileResult.blocks;
+    for (const t of fileResult.transcripts) {
+      userText = userText ? `${userText}\n\n[transcribed audio] ${t}` : t;
+    }
+    kbConfirmations.push(...fileResult.kbConfirmations, ...fileResult.acks);
+    if (!userText) userText = 'What is this?';
+    // Repaint the placeholder back to "thinking" after the stage labels.
+    void updateMessage(channel, placeholderTs, '…');
+  }
 
   let lastEditAt = 0;
   let lastSent = '';
@@ -541,6 +630,7 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       onToolEvent,
       surface: 'slack',
       ...(userId ? { userId } : {}),
+      ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });
 
     const modelSpec = resolveModel(result.modelId);
@@ -554,6 +644,14 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
         ? `\n\n_ctx: ${fmtTokens(result.inputTokens)}/${fmtTokens(modelSpec.contextWindow)} (${contextPct}%)_`
         : '';
     await updateMessage(channel, placeholderTs, result.text + footer);
+
+    // Knowledge-base confirmations: a separate thread reply (not a footer)
+    // so they survive footer flags — parity with the Telegram follow-up.
+    if (kbConfirmations.length > 0 && !result.blocked) {
+      void postMessage(channel, kbConfirmations.join('\n'), {
+        threadTs: ev.thread_ts,
+      }).catch(() => {});
+    }
 
     // Guardrail-blocked exchanges are NOT persisted: keeping them poisoned the
     // session (the guardrail re-scans the whole transcript every turn, so one

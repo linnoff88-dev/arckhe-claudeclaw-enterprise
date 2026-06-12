@@ -100,7 +100,12 @@ export type KillSwitchName =
   // §1b H7/H8/H11.
   | 'jarvis_disabled'
   | 'jarvis_voice_disabled'
-  | 'jarvis_canary_mode';
+  | 'jarvis_canary_mode'
+  // chat media: auto KB ingest of files dropped in chat + video understanding.
+  // media_upload_disabled already stops ALL media downloads upstream; these
+  // scope finer (ingest-only / video-only).
+  | 'chat_kb_ingest_disabled'
+  | 'video_processing_disabled';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -141,6 +146,8 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'jarvis_disabled',
   'jarvis_voice_disabled',
   'jarvis_canary_mode',
+  'chat_kb_ingest_disabled',
+  'video_processing_disabled',
 ];
 
 interface CacheEntry {
@@ -271,7 +278,9 @@ export const KILL_SWITCH_META: Record<KillSwitchName, KillSwitchMeta> = {
   slack_posting: { description: 'Block outbound Slack message sends.', category: 'Integrations' },
   slack_signature_check_disabled: { description: 'Skip HMAC verification on Slack webhooks. Break-glass only.', category: 'Integrations' },
   telegram_signature_check_disabled: { description: 'Skip signature verification on Telegram webhooks. Break-glass only.', category: 'Integrations' },
-  media_upload_disabled: { description: 'Refuse Telegram media downloads and processing.', category: 'Integrations' },
+  media_upload_disabled: { description: 'Refuse chat media downloads and processing (Telegram, Slack, dashboard chat).', category: 'Integrations' },
+  chat_kb_ingest_disabled: { description: 'Stop auto-ingesting chat-dropped documents into the knowledge base. Inline analysis still works.', category: 'Integrations' },
+  video_processing_disabled: { description: 'Disable video understanding (transcript + keyframes) for chat-uploaded videos. Files are still stored.', category: 'Integrations' },
   image_gen_disabled: { description: 'Disable image generation add-on.', category: 'Integrations' },
   tts_disabled: { description: 'Disable text-to-speech add-on.', category: 'Integrations' },
   email_send_disabled: { description: 'Disable email send add-on.', category: 'Integrations' },

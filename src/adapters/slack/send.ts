@@ -15,6 +15,11 @@ function botToken(): string | undefined {
   return process.env.SLACK_BOT_TOKEN || undefined;
 }
 
+/** Main-app bot token (env). File downloads need it as a Bearer header. */
+export function defaultBotToken(): string | undefined {
+  return botToken();
+}
+
 export interface SlackPostOptions {
   threadTs?: string;
   persona?: { displayName?: string; iconUrl?: string };

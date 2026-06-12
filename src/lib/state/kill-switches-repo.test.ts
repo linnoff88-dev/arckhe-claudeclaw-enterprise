@@ -2,8 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { ALL_KILL_SWITCHES, KILL_SWITCH_META, type KillSwitchName } from './kill-switches-repo.js';
 
 describe('kill switches inventory', () => {
-  it('exports all 38 named switches (19 pre-v5.6 + 14 v5.6 + 2 v5.7 + 3 jarvis)', () => {
-    expect(ALL_KILL_SWITCHES.length).toBe(38);
+  it('exports all 40 named switches (19 pre-v5.6 + 14 v5.6 + 2 v5.7 + 3 jarvis + 2 chat media)', () => {
+    expect(ALL_KILL_SWITCHES.length).toBe(40);
+  });
+
+  it('includes the chat media switches', () => {
+    const media: KillSwitchName[] = ['chat_kb_ingest_disabled', 'video_processing_disabled'];
+    for (const s of media) {
+      expect(ALL_KILL_SWITCHES).toContain(s);
+      expect(KILL_SWITCH_META[s].category).toBe('Integrations');
+    }
   });
 
   it('includes the 3 Jarvis switches', () => {

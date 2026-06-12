@@ -447,6 +447,9 @@ export function generateSlackManifest(
           'im:history',
           'chat:write',
           'chat:write.customize',
+          // files:read powers chat file uploads (downloading url_private).
+          // Existing apps need a reinstall after adding this scope.
+          'files:read',
         ],
       },
     },

@@ -29,6 +29,7 @@ import { synthesize } from '../../lib/polly/synth.js';
 import { transcodeToOpusOgg } from '../../lib/audio/opus.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
+import { buildKbConfirmation } from '../../lib/media/process.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
@@ -207,11 +208,16 @@ async function handleMessage(
     }
   }
 
-  // Media path: download + store + decide if we can analyze inline
+  // Media path: download + store + decide if we can analyze inline. The
+  // pipeline also auto-ingests documents into the knowledge base (scoped to
+  // the picked agent), so the file is queryable later from any surface.
   let attachmentBlocks: AttachmentBlock[] = [];
+  let kbConfirmation: string | undefined;
   if (attachment) {
     void sendChatAction(botAgentId, replyChatId, 'upload_document');
-    const media = await downloadAndStore(botAgentId, chatId, attachment);
+    const media = await downloadAndStore(botAgentId, chatId, attachment, {
+      targetAgentId,
+    });
     if (!media) {
       await sendMessage(
         botAgentId,
@@ -223,6 +229,8 @@ async function handleMessage(
     }
     if (media.ackText) {
       // Non-analyzable media (large doc, transcribe failure) — ack + stop.
+      // KB-only docs (docx/pptx/txt/…) land here too: the ack already
+      // carries the "indexed, ask me anything" line.
       await sendMessage(botAgentId, replyChatId, media.ackText, {
         replyToMessageId: replyTo,
       });
@@ -236,20 +244,13 @@ async function handleMessage(
         ? `${userText}\n\n[transcribed audio] ${media.transcript}`
         : media.transcript;
     }
-    // Analyzable media — feed into the agent loop as an inline block.
-    if (media.imageFormat && media.base64) {
-      attachmentBlocks.push({
-        kind: 'image',
-        format: media.imageFormat,
-        bytes: Buffer.from(media.base64, 'base64'),
-      });
-    } else if (media.docFormat === 'pdf' && media.base64) {
-      attachmentBlocks.push({
-        kind: 'document',
-        format: 'pdf',
-        name: 'attachment.pdf',
-        bytes: Buffer.from(media.base64, 'base64'),
-      });
+    // Analyzable media — inline blocks built by the shared pipeline.
+    attachmentBlocks = media.blocks;
+    if (media.kb) {
+      kbConfirmation = buildKbConfirmation(
+        media.kb,
+        attachment.fileName ?? 'the file',
+      );
     }
     if (!userText) userText = 'What is this?';
   }
@@ -329,6 +330,12 @@ async function handleMessage(
         : '';
     const finalText = decorateForStream(result.text, agent.personaPrefix) + footer;
     await editMessage(botAgentId, replyChatId, placeholderId, finalText);
+
+    // Knowledge-base confirmation: a separate follow-up message (not a
+    // footer) so it survives footer flags and is visible at a glance.
+    if (kbConfirmation && !result.blocked) {
+      void sendMessage(botAgentId, replyChatId, kbConfirmation).catch(() => {});
+    }
 
     // Voice reply: if the user spoke and TTS is enabled, follow up with
     // a voice note. We send the text edit first so the user always sees

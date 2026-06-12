@@ -15,6 +15,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -161,6 +162,34 @@ export async function putDocument(
       },
     }),
   );
+}
+
+/**
+ * Cheap existence probe used by chat-upload dedup: same file re-sent (on any
+ * surface) maps to the same content-hash docId, so a HeadObject hit means we
+ * can skip extraction + embedding entirely. Fails open (false) on non-404
+ * errors so a transient S3 blip re-ingests rather than silently skipping.
+ */
+export async function documentExists(
+  scope: string,
+  docId: string,
+): Promise<boolean> {
+  if (!BUCKET) return false;
+  try {
+    await s3().send(
+      new HeadObjectCommand({ Bucket: BUCKET, Key: keyFor(scope, docId) }),
+    );
+    return true;
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name !== 'NotFound' && name !== 'NoSuchKey' && name !== '404') {
+      logger.warn(
+        { scope, docId, errMessage: err instanceof Error ? err.message : String(err) },
+        'documentExists probe failed; treating as missing',
+      );
+    }
+    return false;
+  }
 }
 
 export async function deleteDocument(

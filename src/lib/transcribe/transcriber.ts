@@ -50,7 +50,11 @@ export type TranscribeMimeType =
   | 'audio/mp4'
   | 'audio/x-m4a'
   | 'audio/webm'
-  | 'audio/flac';
+  | 'audio/flac'
+  // Transcribe ingests mp4/webm containers natively, so chat-uploaded videos
+  // go straight in from their raw S3 URI — no audio extraction needed.
+  | 'video/mp4'
+  | 'video/webm';
 
 const FORMAT_MAP: Record<string, MediaFormat> = {
   'audio/ogg': 'ogg',
@@ -63,6 +67,8 @@ const FORMAT_MAP: Record<string, MediaFormat> = {
   'audio/x-m4a': 'mp4',
   'audio/webm': 'webm',
   'audio/flac': 'flac',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
 };
 
 export interface TranscribeRequest {
@@ -74,6 +80,11 @@ export interface TranscribeRequest {
   languageCode?: string;
   /** Job name suffix for traceability (chatId is a good choice). */
   jobNameSuffix?: string;
+  /**
+   * Poll deadline. Defaults to 60s (voice notes); video callers pass a
+   * longer window since a 10-minute recording can take minutes to process.
+   */
+  maxWaitMs?: number;
 }
 
 export interface TranscribeResult {
@@ -91,8 +102,8 @@ export class TranscribeUnsupportedFormatError extends Error {
 }
 
 export class TranscribeTimeoutError extends Error {
-  constructor(public jobName: string) {
-    super(`Transcribe job did not complete within ${MAX_WAIT_MS}ms: ${jobName}`);
+  constructor(public jobName: string, waitedMs: number = MAX_WAIT_MS) {
+    super(`Transcribe job did not complete within ${waitedMs}ms: ${jobName}`);
     this.name = 'TranscribeTimeoutError';
   }
 }
@@ -139,7 +150,8 @@ export async function transcribeAudio(
 
   // Poll until the job finishes. Transcribe charges per second of
   // audio, not per second of wall clock, so the loop overhead is free.
-  const deadline = Date.now() + MAX_WAIT_MS;
+  const maxWaitMs = req.maxWaitMs ?? MAX_WAIT_MS;
+  const deadline = Date.now() + maxWaitMs;
   let lastStatus = 'IN_PROGRESS';
   while (Date.now() < deadline) {
     await sleep(POLL_INTERVAL_MS);
@@ -165,7 +177,7 @@ export async function transcribeAudio(
       );
     }
   }
-  throw new TranscribeTimeoutError(jobName);
+  throw new TranscribeTimeoutError(jobName, maxWaitMs);
 }
 
 interface TranscriptJson {

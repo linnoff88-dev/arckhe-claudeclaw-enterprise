@@ -3,6 +3,22 @@
  * the handler reads and ignore the rest.
  */
 
+/**
+ * File attachment on a message event (subtype file_share). Downloading
+ * url_private requires the bot token as a Bearer header AND the app's
+ * `files:read` scope.
+ */
+export interface SlackFile {
+  id: string;
+  name?: string;
+  title?: string;
+  mimetype?: string;
+  filetype?: string;
+  size?: number;
+  url_private?: string;
+  url_private_download?: string;
+}
+
 export interface SlackBaseEvent {
   type: string;
   ts: string;
@@ -13,6 +29,8 @@ export interface SlackBaseEvent {
   team?: string;
   channel_type?: 'channel' | 'im' | 'group' | 'mpim';
   thread_ts?: string;
+  subtype?: string;
+  files?: SlackFile[];
 }
 
 export interface SlackEventCallback {
