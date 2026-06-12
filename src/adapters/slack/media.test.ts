@@ -8,11 +8,15 @@ const { getConfigMock, processMediaMock } = vi.hoisted(() => ({
 vi.mock('../../lib/state/runtime-config-repo.js', () => ({
   getConfig: getConfigMock,
 }));
-vi.mock('../../lib/media/process.js', () => ({
-  processMedia: processMediaMock,
-  buildKbConfirmation: (kb: { chunks: number }, name: string) =>
-    `indexed ${name} (${kb.chunks})`,
-}));
+vi.mock('../../lib/media/process.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../lib/media/process.js')>();
+  return {
+    ...actual, // keep kindForMime/stageLabel — only the pipeline is stubbed
+    processMedia: processMediaMock,
+    buildKbConfirmation: (kb: { chunks: number }, name: string) =>
+      `indexed ${name} (${kb.chunks})`,
+  };
+});
 
 import { classifySlackFile, downloadSlackFile, processSlackFiles } from './media.js';
 import type { SlackFile } from './types.js';

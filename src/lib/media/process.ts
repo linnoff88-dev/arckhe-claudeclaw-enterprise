@@ -43,6 +43,15 @@ import {
 export type { ChatSurface } from './chat-kb-ingest.js';
 export { buildKbConfirmation } from './chat-kb-ingest.js';
 
+/** Classify a chat upload by MIME type — shared by Slack + dashboard. */
+export function kindForMime(mimeType?: string): MediaKind {
+  const mt = (mimeType ?? '').toLowerCase();
+  if (mt.startsWith('image/')) return 'photo';
+  if (mt.startsWith('audio/')) return 'audio';
+  if (mt.startsWith('video/')) return 'video';
+  return 'document';
+}
+
 /** Display copy for pipeline stages — surfaces edit their placeholder with it. */
 export function stageLabel(stage: MediaStage, fileName: string): string {
   switch (stage) {

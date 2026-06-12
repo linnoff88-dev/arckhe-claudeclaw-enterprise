@@ -13,8 +13,9 @@ import { InfoTooltip } from '../components/InfoTooltip';
 interface Agent { id: string; displayName: string; status: string }
 // `error` marks an assistant turn the stream failed mid-flight. It renders in a
 // red bubble (and as a " [error: ...]" suffix when text had already streamed)
-// instead of a silent blank reply.
-interface Message { role: 'user' | 'assistant'; text: string; ts: number; error?: boolean }
+// instead of a silent blank reply. `kb` carries knowledge-base confirmations
+// ("Indexed report.pdf…") rendered as chips under the assistant bubble.
+interface Message { role: 'user' | 'assistant'; text: string; ts: number; error?: boolean; kb?: string[] }
 interface Model { label: string; id: string; contextWindow: number; family: string; isDefault: boolean }
 
 // Friendly names for the env-driven model labels the backend returns.
@@ -93,6 +94,10 @@ export function Chat() {
   // parity"). Shown while the agent works a tool; cleared when text resumes.
   const [toolStatus, setToolStatus] = useState('');
   const [newChatOpen, setNewChatOpen] = useState(false);
+  // Files staged for the next send (uploaded via presigned PUT on send, which
+  // bypasses the CloudFront WAF 8KB body cap — same pattern as Knowledge).
+  const [files, setFiles] = useState<File[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -133,9 +138,18 @@ export function Chat() {
 
   async function send() {
     const text = input.trim();
-    if (!text || streaming || !agentId) return;
+    const sendFiles = files;
+    if ((!text && sendFiles.length === 0) || streaming || !agentId) return;
     setInput('');
-    const userMsg: Message = { role: 'user', text, ts: Date.now() / 1000 };
+    setFiles([]);
+    const fileNote = sendFiles.length > 0
+      ? sendFiles.map((f) => `📎 ${f.name}`).join('\n')
+      : '';
+    const userMsg: Message = {
+      role: 'user',
+      text: text ? (fileNote ? `${text}\n${fileNote}` : text) : fileNote,
+      ts: Date.now() / 1000,
+    };
     setMessages((prev) => [...prev, userMsg]);
     setStreaming(true);
     setStreamText('');
@@ -143,10 +157,34 @@ export function Chat() {
 
     try {
       const token = getToken();
+      // Stage each file straight to S3 via a presigned PUT (the JSON body to
+      // the stream endpoint then carries only small s3Key references, far
+      // under the WAF 8KB cap).
+      const attachments: Array<{ s3Key: string; fileName: string; mimeType?: string }> = [];
+      for (const f of sendFiles) {
+        setToolStatus(`Uploading ${f.name}…`);
+        const presign = await fetch('/api/vectors/upload-url', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: f.name }),
+        });
+        if (!presign.ok) throw new Error('Upload failed');
+        const { url, key } = await presign.json();
+        const put = await fetch(url, { method: 'PUT', body: f });
+        if (!put.ok) throw new Error('Upload failed');
+        attachments.push({ s3Key: key, fileName: f.name, ...(f.type ? { mimeType: f.type } : {}) });
+      }
+      setToolStatus('');
       const res = await fetch('/api/test-turn/stream', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, agentId, chatId, ...(modelId ? { modelOverride: modelId } : {}) }),
+        body: JSON.stringify({
+          text,
+          agentId,
+          chatId,
+          ...(modelId ? { modelOverride: modelId } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+        }),
       });
       if (!res.ok || !res.body) throw new Error('Stream failed');
 
@@ -158,6 +196,7 @@ export function Chat() {
       // turn fails mid-stream. We capture it here and surface it as a red bubble
       // after the loop instead of pushing an empty assistant reply.
       let errorText = '';
+      const kbChips: string[] = [];
       let curEvent = 'chunk'; // SSE without an event: line defaults to "message"; we treat bare data as a chunk
       let curData = '';
       let buffer = '';
@@ -182,6 +221,19 @@ export function Chat() {
             const t = JSON.parse(curData);
             setToolStatus(t.step > 1 ? `${t.label}… (step ${t.step})` : `${t.label}…`);
           } catch { /* ignore malformed tool event */ }
+        } else if (curEvent === 'media') {
+          // { fileName, stage, label } — media pipeline progress (transcribe,
+          // frames, indexing). Rides the same status row as tool events.
+          try {
+            const m = JSON.parse(curData);
+            setToolStatus(m.label ?? `Processing ${m.fileName}…`);
+          } catch { /* ignore malformed media event */ }
+        } else if (curEvent === 'kb') {
+          // { text } — knowledge-base confirmation chip for the final bubble.
+          try {
+            const k = JSON.parse(curData);
+            if (k.text) kbChips.push(k.text);
+          } catch { /* ignore malformed kb event */ }
         } else if (curEvent === 'error') {
           // Plain-text error message from the SSE writer; surfaced as an error bubble.
           errorText = curData;
@@ -232,7 +284,12 @@ export function Chat() {
           fullText = parsed.text ?? fullText;
         } catch { /* not JSON (e.g. a raw chunk); use raw text */ }
       }
-      setMessages((prev) => [...prev, { role: 'assistant', text: fullText, ts: Date.now() / 1000 }]);
+      setMessages((prev) => [...prev, {
+        role: 'assistant',
+        text: fullText,
+        ts: Date.now() / 1000,
+        ...(kbChips.length > 0 ? { kb: kbChips } : {}),
+      }]);
     } catch {
       setMessages((prev) => [...prev, { role: 'assistant', text: 'Error: Failed to get response.', ts: Date.now() / 1000, error: true }]);
     }
@@ -301,6 +358,15 @@ export function Chat() {
                     ? <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>
                     : <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />)
                 : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
+              {m.kb && m.kb.length > 0 && (
+                <div class="mt-2 space-y-1">
+                  {m.kb.map((k, j) => (
+                    <div key={j} class="text-caption text-secondary bg-bg-sunken border border-border rounded-lg px-2 py-1">
+                      {k}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ))}
@@ -335,10 +401,49 @@ export function Chat() {
         <div ref={messagesEndRef} />
       </div>
 
+      {files.length > 0 && (
+        <div class="mt-3 flex flex-wrap gap-2">
+          {files.map((f, i) => (
+            <span key={i} class="inline-flex items-center gap-1.5 text-caption bg-surface border border-border rounded-lg px-2 py-1">
+              📎 {f.name}
+              <button
+                type="button"
+                class="text-muted hover:text-danger transition-colors"
+                aria-label={`Remove ${f.name}`}
+                onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       <form
         onSubmit={(e) => { e.preventDefault(); send(); }}
         class="mt-4 flex gap-3"
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/*,video/*,audio/*,.pdf,.docx,.pptx,.txt,.md,.csv"
+          class="hidden"
+          onChange={(e) => {
+            const list = (e.target as HTMLInputElement).files;
+            if (list) setFiles((prev) => [...prev, ...Array.from(list)].slice(0, 3));
+            (e.target as HTMLInputElement).value = '';
+          }}
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={streaming}
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="Attach files"
+        >
+          📎
+        </Button>
         <input
           data-tour="chat-input"
           value={input}
@@ -350,7 +455,7 @@ export function Chat() {
             placeholder:text-muted disabled:opacity-50 transition-colors"
           autoFocus
         />
-        <Button type="submit" loading={streaming} disabled={!input.trim()}>
+        <Button type="submit" loading={streaming} disabled={!input.trim() && files.length === 0}>
           Send
         </Button>
       </form>

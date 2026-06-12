@@ -19,6 +19,7 @@ import type { SlackFile } from './types.js';
 import {
   processMedia,
   buildKbConfirmation,
+  kindForMime,
   type MediaKind,
   type MediaStage,
 } from '../../lib/media/process.js';
@@ -30,11 +31,7 @@ const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const MAX_FILES_PER_MESSAGE = 3;
 
 export function classifySlackFile(f: SlackFile): MediaKind {
-  const mt = (f.mimetype ?? '').toLowerCase();
-  if (mt.startsWith('image/')) return 'photo';
-  if (mt.startsWith('audio/')) return 'audio';
-  if (mt.startsWith('video/')) return 'video';
-  return 'document';
+  return kindForMime(f.mimetype);
 }
 
 export async function downloadSlackFile(

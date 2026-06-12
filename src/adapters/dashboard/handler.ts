@@ -79,7 +79,8 @@ import {
   KILL_SWITCH_META,
   type KillSwitchName,
 } from '../../lib/state/kill-switches-repo.js';
-import { runAgentTurn, KillSwitchActiveError, CostCapExceededError } from '../../agent/agent-loop.js';
+import { runAgentTurn, KillSwitchActiveError, CostCapExceededError, type AttachmentBlock } from '../../agent/agent-loop.js';
+import { processMedia, buildKbConfirmation, kindForMime, stageLabel } from '../../lib/media/process.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
@@ -1529,22 +1530,105 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       return c.json({ error: 'forbidden', requiredCapability: 'chat:read' }, 403);
     }
     const body = await c.req
-      .json<{ text?: string; agentId?: string; chatId?: string; modelOverride?: string }>()
+      .json<{
+        text?: string;
+        agentId?: string;
+        chatId?: string;
+        modelOverride?: string;
+        /** Pre-staged uploads (presigned PUT to the vectors staging bucket). */
+        attachments?: Array<{ s3Key?: string; fileName?: string; mimeType?: string }>;
+      }>()
       .catch(() => null);
     const text = body?.text ?? '';
     const agentId = body?.agentId ?? 'main';
     const chatId = safeDashboardChatId(body?.chatId);
-    if (!text) {
+    const rawAttachments = Array.isArray(body?.attachments)
+      ? body.attachments.slice(0, 3)
+      : [];
+    // File-only sends are allowed (parity with Telegram/Slack file drops).
+    if (!text && rawAttachments.length === 0) {
       return c.json({ error: 'missing_text' }, 400);
     }
+    // Validate staging keys up front — only presigned-upload keys are ever
+    // read back (prevents pointing the loader at arbitrary bucket objects).
+    for (const a of rawAttachments) {
+      if (!a?.s3Key || !isUploadKey(a.s3Key)) {
+        return c.json({ error: 'invalid_upload_key' }, 400);
+      }
+    }
     return streamSSE(c, async (stream) => {
-      // Command? send the reply as a single event and close.
-      const cmd = await runCommand(agentId, chatId, text);
-      if (cmd?.reply) {
-        await stream.writeSSE({ event: 'reply', data: cmd.reply });
-        await stream.writeSSE({ event: 'done', data: 'command' });
+      // Command? send the reply as a single event and close. Skipped for
+      // attachment turns — a caption starting with '/' is data, not a command
+      // (parity with Telegram/Slack).
+      if (rawAttachments.length === 0) {
+        const cmd = await runCommand(agentId, chatId, text);
+        if (cmd?.reply) {
+          await stream.writeSSE({ event: 'reply', data: cmd.reply });
+          await stream.writeSSE({ event: 'done', data: 'command' });
+          return;
+        }
+      }
+
+      // Attachments: load staged bytes, run the shared media pipeline
+      // (raw-bucket archival, inline blocks, Transcribe, KB auto-ingest),
+      // narrate stages over SSE, then clean up the staging object.
+      let userText = text;
+      const attachmentBlocks: AttachmentBlock[] = [];
+      const kbConfirmations: string[] = [];
+      const acks: string[] = [];
+      for (const a of rawAttachments) {
+        const s3Key = a.s3Key as string;
+        const fileName = (a.fileName ?? s3Key.split('/').pop() ?? 'upload').slice(0, 120);
+        try {
+          const bytes = await getObjectBuffer(s3Key);
+          const media = await processMedia(
+            {
+              surface: 'dashboard',
+              agentId,
+              targetAgentId: agentId,
+              chatId,
+              kind: kindForMime(a.mimeType),
+              fileName,
+              mimeType: a.mimeType,
+              bytes,
+            },
+            (stage) => {
+              void stream.writeSSE({
+                event: 'media',
+                data: JSON.stringify({ fileName, stage, label: stageLabel(stage, fileName) }),
+              });
+            },
+          );
+          attachmentBlocks.push(...media.blocks);
+          if (media.transcript) {
+            const label =
+              media.transcriptKind === 'video' ? '[video transcript]' : '[transcribed audio]';
+            userText = userText ? `${userText}\n\n${label} ${media.transcript}` : media.transcript;
+          }
+          if (media.ackText) acks.push(media.ackText);
+          if (media.kb) kbConfirmations.push(buildKbConfirmation(media.kb, fileName));
+        } catch (err) {
+          logger.warn(
+            { s3Key, errMessage: err instanceof Error ? err.message : String(err) },
+            'dashboard chat attachment processing failed',
+          );
+          acks.push(`Couldn't process ${fileName}.`);
+        } finally {
+          void deleteObject(s3Key);
+        }
+      }
+      if (rawAttachments.length > 0 && attachmentBlocks.length === 0 && userText === '' ) {
+        // Nothing the model can see (KB-only docs land here; their acks
+        // already carry the "indexed, ask me anything" line).
+        await stream.writeSSE({ event: 'reply', data: acks.join('\n') || 'Stored the file.' });
+        for (const k of kbConfirmations) {
+          await stream.writeSSE({ event: 'kb', data: JSON.stringify({ text: k }) });
+        }
+        await stream.writeSSE({ event: 'done', data: 'media_only' });
         return;
       }
+      if (rawAttachments.length > 0 && !userText) userText = 'What is this?';
+
       const session = await getSession(agentId, chatId);
       const history = session?.turns ?? [];
       // Per-turn model: an explicit picker choice wins, else the chat's sticky
@@ -1557,11 +1641,12 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         const result = await runAgentTurn({
           agentId,
           chatId,
-          userText: text,
+          userText,
           history,
           modelOverride,
           surface: 'dashboard',
           userId: dashboardIdentity(c),
+          ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
           onChunk: (cumulative) => {
             // fire and forget; await would serialize the stream
             void stream.writeSSE({ event: 'chunk', data: cumulative });
@@ -1584,13 +1669,21 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
             toolCallCount: result.toolCallCount,
           }),
         });
+        // Knowledge-base confirmations after the answer — the Chat tab renders
+        // these as chips under the assistant message (parity with the
+        // Telegram/Slack follow-up message).
+        if (!result.blocked) {
+          for (const k of [...kbConfirmations, ...acks]) {
+            await stream.writeSSE({ event: 'kb', data: JSON.stringify({ text: k }) });
+          }
+        }
         // Guardrail-blocked exchanges are not persisted; a kept block notice
         // used to poison the session and re-trip the guardrail on every
         // subsequent turn until /newchat.
         if (!result.blocked) {
           const now = Math.floor(Date.now() / 1000);
           await appendTurns(agentId, chatId, [
-            { role: 'user', text, ts: now },
+            { role: 'user', text: userText, ts: now },
             { role: 'assistant', text: result.text, ts: now },
           ], undefined, { surface: 'dashboard', userId: dashboardIdentity(c) });
         }
@@ -1830,6 +1923,10 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     if (!body || !body.text) {
       return c.json({ error: 'missing_text' }, 400);
     }
+    // Chat-surface parity note: attachments are deliberately NOT supported
+    // here — the Chat tab always sends via /test-turn/stream, which carries
+    // the full media pipeline. This endpoint stays text-only for API smoke
+    // tests and legacy callers.
     const agentId = body.agentId ?? 'main';
     const chatId = safeDashboardChatId(body.chatId);
     const persist = body.persistTurns ?? true;
