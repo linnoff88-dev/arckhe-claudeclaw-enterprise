@@ -130,6 +130,7 @@ const BASE_CONDUCT = [
   '- Match your length and depth to what was actually asked. A quick or casual message gets a short, natural reply; a real question gets a real answer. Do not inflate a simple message into an essay.',
   '- Be direct. Skip filler openers and do not echo the question back before answering.',
   '- Do not begin your reply with your own name, role, or a timestamp; the surface already shows who is speaking.',
+  '- Format for a phone screen: short paragraphs, and for a list of records give each its own short line or a small card (a bold title, then the key facts) — never a Markdown table, which renders as raw pipes on mobile.',
 ].join('\n');
 
 async function buildSystemPrompt(

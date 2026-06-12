@@ -9,6 +9,14 @@
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { getAgent } from '../../lib/state/agents-repo.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
+import { toTelegramHtml } from './format.js';
+
+/** A Telegram error description that means our HTML/markup didn't parse. */
+function isParseError(description: string | undefined): boolean {
+  return /can't parse|parse entities|unsupported start tag|unclosed|tag .* mismatch|entity/i.test(
+    description ?? '',
+  );
+}
 
 interface TokenMap {
   [agentId: string]: string;
@@ -125,37 +133,48 @@ export async function sendMessage(
     );
     return { ok: false, error: 'telegram_posting kill switch active' };
   }
-  const body: Record<string, unknown> = { chat_id: chatId, text };
-  if (options.replyToMessageId) body.reply_to_message_id = options.replyToMessageId;
-  if (options.parseMode) body.parse_mode = options.parseMode;
+  const base: Record<string, unknown> = { chat_id: chatId };
+  if (options.replyToMessageId) base.reply_to_message_id = options.replyToMessageId;
 
-  try {
-    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const json = (await r.json().catch(() => null)) as
-      | { ok?: boolean; result?: { message_id?: number }; description?: string }
-      | null;
-    if (!r.ok || !json?.ok) {
+  // Render Markdown into Telegram's HTML subset (tables -> mobile cards, **bold**
+  // -> <b>, etc.) so replies look clean on a phone. If the caller asked for a
+  // specific parse mode, respect it verbatim. Otherwise try HTML first and fall
+  // back to the original plain text if Telegram rejects the markup, so a stray
+  // tag can never drop a message.
+  const attempts: Array<Record<string, unknown>> = options.parseMode
+    ? [{ ...base, text, parse_mode: options.parseMode }]
+    : [
+        { ...base, text: toTelegramHtml(text), parse_mode: 'HTML' },
+        { ...base, text },
+      ];
+
+  let lastError = 'unknown';
+  for (let a = 0; a < attempts.length; a++) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(attempts[a]),
+      });
+      const json = (await r.json().catch(() => null)) as
+        | { ok?: boolean; result?: { message_id?: number }; description?: string }
+        | null;
+      if (r.ok && json?.ok) return { ok: true, messageId: json.result?.message_id };
+      lastError = json?.description ?? `HTTP ${r.status}`;
+      // Retry as plain text only when the failure was the markup itself.
+      if (a < attempts.length - 1 && isParseError(json?.description)) continue;
       logger.warn(
-        {
-          agentId,
-          chatId,
-          status: r.status,
-          description: truncateForLog(json?.description ?? '', 200),
-        },
+        { agentId, chatId, status: r.status, description: truncateForLog(lastError, 200) },
         'telegram sendMessage failed',
       );
-      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
+      return { ok: false, error: lastError };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      logger.warn({ agentId, chatId, err: lastError }, 'telegram sendMessage threw');
+      return { ok: false, error: lastError };
     }
-    return { ok: true, messageId: json.result?.message_id };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn({ agentId, chatId, err: msg }, 'telegram sendMessage threw');
-    return { ok: false, error: msg };
   }
+  return { ok: false, error: lastError };
 }
 
 /**
@@ -172,26 +191,36 @@ export async function editMessage(
   const token = getBotToken(agentId);
   if (!token) return { ok: false, error: 'no token' };
   if (!text) return { ok: false, error: 'empty text' };
-  try {
-    const r = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
-    });
-    const json = (await r.json().catch(() => null)) as
-      | { ok?: boolean; description?: string }
-      | null;
-    if (!r.ok || !json?.ok) {
-      // "message is not modified" is benign — same text as before
-      if (json?.description?.includes('not modified')) {
-        return { ok: true };
-      }
-      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
+  // Same HTML-first, plain-text-fallback strategy as sendMessage, so streaming
+  // edits render Markdown (tables -> cards, **bold** -> <b>) and a mid-stream
+  // stray tag never wedges the edit.
+  const attempts: Array<Record<string, unknown>> = [
+    { chat_id: chatId, message_id: messageId, text: toTelegramHtml(text), parse_mode: 'HTML' },
+    { chat_id: chatId, message_id: messageId, text },
+  ];
+  let lastError = 'unknown';
+  for (let a = 0; a < attempts.length; a++) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(attempts[a]),
+      });
+      const json = (await r.json().catch(() => null)) as
+        | { ok?: boolean; description?: string }
+        | null;
+      if (r.ok && json?.ok) return { ok: true };
+      // "message is not modified" is benign — same text as before.
+      if (json?.description?.includes('not modified')) return { ok: true };
+      lastError = json?.description ?? `HTTP ${r.status}`;
+      if (a < attempts.length - 1 && isParseError(json?.description)) continue;
+      return { ok: false, error: lastError };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: lastError };
     }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+  return { ok: false, error: lastError };
 }
 
 /**
