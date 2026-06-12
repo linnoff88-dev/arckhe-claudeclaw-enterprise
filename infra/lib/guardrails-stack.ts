@@ -1,4 +1,4 @@
-import { Stack } from 'aws-cdk-lib';
+import { CfnOutput, Stack } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { CfnGuardrail } from 'aws-cdk-lib/aws-bedrock';
 import { RESOURCE_NAMES, TAGS } from './constants.js';
@@ -74,5 +74,18 @@ export class GuardrailsStack extends Stack implements GuardrailsOutputs {
 
     this.guardrailId = guardrail.attrGuardrailId;
     this.guardrailVersion = guardrail.attrVersion;
+
+    // Explicit CfnOutputs (IaC readiness item 8b): the deploy script's
+    // populate-secrets phase reads these from cdk outputs to write the
+    // bedrock-guardrails secret. Construct properties alone aren't
+    // visible to `cdk deploy --outputs-file`.
+    new CfnOutput(this, 'GuardrailId', {
+      value: this.guardrailId,
+      description: 'Bedrock guardrail ID (source of the bedrock-guardrails secret)',
+    });
+    new CfnOutput(this, 'GuardrailVersion', {
+      value: this.guardrailVersion,
+      description: 'Bedrock guardrail version (DRAFT until a version is published)',
+    });
   }
 }

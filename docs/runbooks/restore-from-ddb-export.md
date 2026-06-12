@@ -12,7 +12,7 @@ This runbook assumes A4 (DDB → S3 daily exports) is shipped. Until then, resto
 
 ```bash
 # When A4 is live: list exports of the target table
-aws s3 ls s3://claudeclaw-logs-637423318609-us-east-1/ddb-exports/claudeclaw-sessions/
+aws s3 ls "s3://claudeclaw-logs-${AWS_ACCOUNT_ID}-us-east-1/ddb-exports/claudeclaw-sessions/"
 
 # Without A4: PITR is enabled on all tables; check the window
 aws dynamodb describe-continuous-backups --table-name claudeclaw-sessions \

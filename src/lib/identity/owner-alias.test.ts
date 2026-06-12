@@ -55,11 +55,16 @@ describe('resolveOwnerChatId', () => {
 
   it('supports comma-separated entries with surrounding whitespace', () => {
     process.env.CCE_OWNER_TELEGRAM_CHATS = '1, 2,3 ,4';
-    expect(resolveOwnerChatId('telegram', '1')).toBe('owner:mark');
-    expect(resolveOwnerChatId('telegram', '2')).toBe('owner:mark');
-    expect(resolveOwnerChatId('telegram', '3')).toBe('owner:mark');
-    expect(resolveOwnerChatId('telegram', '4')).toBe('owner:mark');
+    expect(resolveOwnerChatId('telegram', '1')).toBe('owner:owner');
+    expect(resolveOwnerChatId('telegram', '2')).toBe('owner:owner');
+    expect(resolveOwnerChatId('telegram', '3')).toBe('owner:owner');
+    expect(resolveOwnerChatId('telegram', '4')).toBe('owner:owner');
     expect(resolveOwnerChatId('telegram', '5')).toBeNull();
+  });
+
+  it('defaults the label to `owner` when CCE_OWNER_LABEL is unset', () => {
+    process.env.CCE_OWNER_TELEGRAM_CHATS = '12345';
+    expect(resolveOwnerChatId('telegram', '12345')).toBe('owner:owner');
   });
 
   it('uses a custom label when CCE_OWNER_LABEL is set', () => {

@@ -1,5 +1,10 @@
 # CODEOWNERS — owners auto-reviewers GitHub assigns to every PR.
 #
+# INTENTIONAL handle decision (IaC readiness, P0 item 3): @promptadvisers
+# is the maintainer's public GitHub handle and the actual review
+# authority for this repo — kept on purpose, not a leaked personal value.
+# Forks should replace it with their own maintainer or team handle.
+#
 # Pairs with the `production` GitHub Environment approval gate in
 # .github/workflows/deploy.yml. Together they enforce: no change to
 # main lands without a review, and no prod deploy fires without

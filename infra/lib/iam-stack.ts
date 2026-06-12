@@ -6,9 +6,11 @@ import {
   PolicyStatement,
   Effect,
   FederatedPrincipal,
+  ManagedPolicy,
   OpenIdConnectProvider,
 } from 'aws-cdk-lib/aws-iam';
 import { TAGS, RESOURCE_NAMES } from './constants.js';
+import { resolveGithubOidcTrust } from './github-oidc.js';
 import type {
   BaseStackProps,
   IamOutputs,
@@ -48,6 +50,9 @@ export class IamStack extends Stack implements IamOutputs {
       props.secrets.dashboardSecret.secretArn,
       props.secrets.dbEncryptionSecret.secretArn,
       props.secrets.bedrockGuardrailsSecret.secretArn,
+      // Vendor keys: the security-posture reader DescribeSecret's it via
+      // CCE_SECRET_VENDOR_KEYS_ARN (metadata only, never the value).
+      props.secrets.vendorKeysSecret.secretArn,
     ];
     const tableArns = [
       props.dynamo.sessionsTable.tableArn,
@@ -511,19 +516,24 @@ export class IamStack extends Stack implements IamOutputs {
       }),
     );
 
-    // Audit lock bucket: write-only (Object Lock prevents tampering)
-    const auditLockBucketName = `${RESOURCE_NAMES.auditLockBucket}-${this.account}-${this.region}`;
-    this.taskRole.addToPolicy(
-      new PolicyStatement({
-        sid: 'AuditLockWriteOnly',
-        effect: Effect.ALLOW,
-        actions: ['s3:PutObject', 's3:GetBucketLocation'],
-        resources: [
-          `arn:aws:s3:::${auditLockBucketName}`,
-          `arn:aws:s3:::${auditLockBucketName}/*`,
-        ],
-      }),
-    );
+    // Audit lock bucket: write-only (Object Lock prevents tampering).
+    // Tier-gated with the bucket itself (plan item 26): T0/T1 have no WORM
+    // bucket, so granting against its would-be ARN would be a dangling
+    // grant — skip it entirely below tier 2.
+    if (props.tier >= 2) {
+      const auditLockBucketName = `${RESOURCE_NAMES.auditLockBucket}-${this.account}-${this.region}`;
+      this.taskRole.addToPolicy(
+        new PolicyStatement({
+          sid: 'AuditLockWriteOnly',
+          effect: Effect.ALLOW,
+          actions: ['s3:PutObject', 's3:GetBucketLocation'],
+          resources: [
+            `arn:aws:s3:::${auditLockBucketName}`,
+            `arn:aws:s3:::${auditLockBucketName}/*`,
+          ],
+        }),
+      );
+    }
 
     // Amazon Transcribe — voice / audio transcription. Job names are
      // scoped to our prefix so we can't read other workloads' jobs.
@@ -665,7 +675,10 @@ export class IamStack extends Stack implements IamOutputs {
     // the EntityAlreadyExists conflict when staging deploys after prod.
     const isStagingDeploy = (process.env.CCE_NAME_SUFFIX ?? '').length > 0;
     if (process.env.CCE_CICD_ENABLED === '1' && !isStagingDeploy) {
-      const repoSubject = 'repo:earlyaidopters/claudeclaw-enterprise';
+      // Fail closed: synth ERRORS unless owner/repo + deploy subjects are
+      // explicit. Exact-match (StringEquals) subjects only — never a
+      // repo-wide `repo:owner/name:*`. See github-oidc.ts.
+      const trust = resolveGithubOidcTrust(process.env);
       const oidcProvider = OpenIdConnectProvider.fromOpenIdConnectProviderArn(
         this,
         'GithubOidcProvider',
@@ -675,19 +688,7 @@ export class IamStack extends Stack implements IamOutputs {
         roleName: 'ClaudeClawGitHubDeploy',
         assumedBy: new FederatedPrincipal(
           oidcProvider.openIdConnectProviderArn,
-          {
-            StringEquals: {
-              'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-            },
-            StringLike: {
-              'token.actions.githubusercontent.com:sub': [
-                `${repoSubject}:ref:refs/heads/main`,
-                `${repoSubject}:ref:refs/heads/staging`,
-                `${repoSubject}:environment:production`,
-                `${repoSubject}:environment:staging`,
-              ],
-            },
-          },
+          trust.conditions,
           'sts:AssumeRoleWithWebIdentity',
         ),
         description: 'GitHub Actions OIDC deploy role for ClaudeClaw',
@@ -966,6 +967,112 @@ export class IamStack extends Stack implements IamOutputs {
     //         aws iam attach-role-policy --role-name <taskRole> --policy-arn ...
     //         then set cost/remediation_enabled=true in runtime-config.
     // Revoke: detach the policy (immediate) and/or flip the flag off.
+
+    // ─── Opt-in managed policies (IaC readiness item 27) ─────────────
+    // The capability grants that were historically created + live-attached
+    // out of band are now also available as env-gated CDK constructs,
+    // DEFAULT OFF. ESCAPE HATCH for existing installs: an account that
+    // already carries a live-attached copy keeps the flag off — enabling
+    // it would fail with EntityAlreadyExists on the same policy name. The
+    // live-attach path (create-policy + attach-role-policy by hand)
+    // remains the documented revoke-without-deploy mechanism either way:
+    // detaching the policy kills the capability immediately. Account-wide
+    // names, so never created from a suffixed staging deploy.
+    if (process.env.CCE_POLICY_PLAYGROUND_NONANTHROPIC === '1' && !isStagingDeploy) {
+      new ManagedPolicy(this, 'PlaygroundNonAnthropicPolicy', {
+        managedPolicyName: 'CCE-Playground-NonAnthropicInvoke',
+        description:
+          'Playground cross-model invoke: OpenAI gpt-oss + DeepSeek only. Detach to revoke.',
+        statements: [
+          new PolicyStatement({
+            sid: 'PlaygroundNonAnthropicInvoke',
+            effect: Effect.ALLOW,
+            actions: [
+              'bedrock:InvokeModel',
+              'bedrock:InvokeModelWithResponseStream',
+              'bedrock:Converse',
+              'bedrock:ConverseStream',
+            ],
+            resources: [
+              'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-*',
+              'arn:aws:bedrock:us-east-1::foundation-model/deepseek.*',
+            ],
+          }),
+        ],
+        roles: [this.taskRole],
+      });
+    }
+    if (process.env.CCE_POLICY_COST_REMEDIATION === '1' && !isStagingDeploy) {
+      new ManagedPolicy(this, 'CostRemediationPolicy', {
+        managedPolicyName: 'CCE-CostRemediation',
+        description:
+          'Cost-tab remediation writes (release/delete ONE idle resource). Detach to revoke; also gated by runtime-config cost/remediation_enabled.',
+        statements: [
+          new PolicyStatement({
+            sid: 'CostRemediationWrites',
+            effect: Effect.ALLOW,
+            actions: [
+              'ec2:ReleaseAddress',
+              'ec2:DeleteVolume',
+              'ec2:DeleteNatGateway',
+              'ec2:DeleteVpcEndpoints',
+              'ec2:DescribeRouteTables',
+              'ec2:DescribeVpcEndpoints',
+              'elasticloadbalancing:DeleteLoadBalancer',
+              'elasticloadbalancing:DescribeTargetGroups',
+              'elasticloadbalancing:DescribeTargetHealth',
+              // The executor hard-scopes to /claudeclaw/ groups in code.
+              'logs:PutRetentionPolicy',
+            ],
+            // These EC2/ELB/logs actions do not support resource scoping.
+            resources: ['*'],
+          }),
+        ],
+        roles: [this.taskRole],
+      });
+    }
+    if (process.env.CCE_POLICY_IAM_COPILOT === '1' && !isStagingDeploy) {
+      new ManagedPolicy(this, 'IamCopilotPolicy', {
+        managedPolicyName: 'CCE-IamCopilot',
+        description:
+          'IAM copilot read/validate + gated write, with a Deny protecting infra roles. Detach to revoke; also gated by runtime-config iam/apply_enabled.',
+        statements: [
+          new PolicyStatement({
+            sid: 'IamCopilotValidateAndApply',
+            effect: Effect.ALLOW,
+            actions: [
+              'access-analyzer:ValidatePolicy',
+              'iam:CreatePolicy',
+              'iam:CreateUser',
+              'iam:AttachRolePolicy',
+              'iam:AttachUserPolicy',
+              'iam:PutRolePolicy',
+              'iam:PutUserPolicy',
+              'iam:GetRole',
+              'iam:GetUser',
+              'iam:GetPolicy',
+              'iam:ListRoles',
+              'iam:ListUsers',
+              'iam:ListPolicies',
+            ],
+            resources: ['*'],
+          }),
+          // The copilot must never modify the roles that run or deploy
+          // this system, even if an operator asks it to.
+          new PolicyStatement({
+            sid: 'IamCopilotProtectInfraRoles',
+            effect: Effect.DENY,
+            actions: ['iam:*'],
+            resources: [
+              `arn:aws:iam::${this.account}:role/CCE-Iam-TaskRole*`,
+              `arn:aws:iam::${this.account}:role/cdk-hnb659fds-*`,
+              `arn:aws:iam::${this.account}:role/ClaudeClawGitHubDeploy`,
+            ],
+          }),
+        ],
+        roles: [this.taskRole],
+      });
+    }
 
     // ─── CDK drift detection (drift-watch worker) ────────────────────
     // Read-only: starts + reads CloudFormation drift detection so out-of-band

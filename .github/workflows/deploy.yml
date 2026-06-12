@@ -35,7 +35,9 @@ permissions:
 
 env:
   AWS_REGION: us-east-1
-  AWS_ACCOUNT_ID: '637423318609'
+  # Actions repository variable, never a tracked literal:
+  #   gh variable set AWS_ACCOUNT_ID --body "<your-aws-account-id>"
+  AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
   TARGET_ENV: ${{ github.event.inputs.env || 'prod' }}
   # env-specific values are resolved per-step from TARGET_ENV.
   CCE_TIER: ${{ github.event.inputs.tier || '3' }}
@@ -177,7 +179,16 @@ jobs:
           # constants.ts so every named resource lives under
           # `claudeclaw[-suffix]-*`.
           CCE_NAME_SUFFIX: ${{ env.TARGET_ENV == 'staging' && 'staging' || '' }}
+          # Pin the task definition to the image we just pushed (never `latest`).
+          CCE_IMAGE_TAG: ${{ steps.tag.outputs.sha }}
           CCE_CICD_ENABLED: '1'
+          # OIDC trust is fail-closed: synth errors unless the repo identity
+          # and the exact deploy subjects are explicit. Derived from the repo
+          # running the workflow, never a hardcoded default.
+          CCE_GITHUB_OWNER: ${{ github.repository_owner }}
+          CCE_GITHUB_REPO: ${{ github.event.repository.name }}
+          CCE_GITHUB_DEPLOY_REFS: refs/heads/main,refs/heads/staging
+          CCE_GITHUB_DEPLOY_ENVIRONMENTS: production,staging
         run: |
           npx cdk deploy --all \
             --require-approval never \

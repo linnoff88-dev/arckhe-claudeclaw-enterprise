@@ -33,17 +33,21 @@ Reversing the order would 403 every CloudFront request for the duration of CF pr
 NEW_SECRET=$(openssl rand -hex 16)
 export CCE_CF_ORIGIN_SECRET="$NEW_SECRET"
 
+# Your deploy context (values from .env)
+export AWS_ACCOUNT_ID=<your-aws-account-id>
+export DOMAIN_NAME=<your-domain>
+
 # Phase 1 — update CloudFront origin
-CCE_TIER=3 DOMAIN_NAME=claudeclaw-enterprise.com CCE_CICD_ENABLED=1 \
-  CDK_DEFAULT_ACCOUNT=637423318609 CDK_DEFAULT_REGION=us-east-1 \
+CCE_TIER=3 DOMAIN_NAME="$DOMAIN_NAME" \
+  CDK_DEFAULT_ACCOUNT="$AWS_ACCOUNT_ID" CDK_DEFAULT_REGION=us-east-1 \
   npx cdk deploy CCE-Security --require-approval never
 
 # Wait for global CloudFront propagation. Stay on coffee for 15 min.
 sleep 900
 
 # Phase 2 — flip the ALB gate
-CCE_TIER=3 DOMAIN_NAME=claudeclaw-enterprise.com CCE_CICD_ENABLED=1 \
-  CDK_DEFAULT_ACCOUNT=637423318609 CDK_DEFAULT_REGION=us-east-1 \
+CCE_TIER=3 DOMAIN_NAME="$DOMAIN_NAME" \
+  CDK_DEFAULT_ACCOUNT="$AWS_ACCOUNT_ID" CDK_DEFAULT_REGION=us-east-1 \
   npx cdk deploy CCE-Compute --require-approval never
 
 # Pin the override into .env so subsequent deploys don't regress

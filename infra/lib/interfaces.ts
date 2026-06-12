@@ -42,7 +42,13 @@ export interface StorageOutputs {
   curatedBucket: IBucket;
   vectorsStagingBucket: IBucket;
   logsBucket: IBucket;
-  auditLockBucket: IBucket;
+  /**
+   * WORM audit bucket (S3 Object Lock). Tier-gated: only created at
+   * tier >= 2 (plan item 26 — T0/T1 skip WORM so a hobby/trial account is
+   * never stuck with a 2555-day-governance-locked bucket it can't delete).
+   * Undefined at T0/T1; every consumer must tolerate absence.
+   */
+  auditLockBucket: IBucket | undefined;
 }
 
 /**
@@ -54,6 +60,7 @@ export interface SecretsOutputs {
   dashboardSecret: ISecret;
   dbEncryptionSecret: ISecret;
   bedrockGuardrailsSecret: ISecret;
+  vendorKeysSecret: ISecret;
 }
 
 /**

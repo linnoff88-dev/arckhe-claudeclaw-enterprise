@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const BASE = process.env.CCE_BASE ?? 'https://claudeclaw-enterprise.com';
 const TOKEN = process.env.CCE_TOKEN;
+// Account ID for the drafted-policy prompt; never a tracked literal.
+const ACCOUNT_ID = process.env.AWS_ACCOUNT_ID ?? process.env.CCE_ACCOUNT_ID ?? '<account-id>';
 const TS = Date.now();
 const TEST_POLICY = `cce-copilot-pwtest-${TS}`;
 const OWN_ROLE = 'CCE-Iam-TaskRole30FC0FBB-w26yzxb1YDor';
@@ -43,7 +45,7 @@ try {
 
   // ── Test 1: draft a safe read-only policy ─────────────────────────
   await page.locator('textarea').first().fill(
-    'Allow read-only access to objects in the S3 bucket claudeclaw-curated and reading items from the DynamoDB table claudeclaw-sessions in us-east-1 account 637423318609. Nothing else.',
+    `Allow read-only access to objects in the S3 bucket claudeclaw-curated and reading items from the DynamoDB table claudeclaw-sessions in us-east-1 account ${ACCOUNT_ID}. Nothing else.`,
   );
   await page.getByRole('button', { name: 'Draft policy' }).click();
   await page.locator('pre').first().waitFor();

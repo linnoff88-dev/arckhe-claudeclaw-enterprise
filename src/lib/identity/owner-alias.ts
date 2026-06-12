@@ -8,7 +8,12 @@
  * Configured via three env vars; no runtime state.
  *   CCE_OWNER_TELEGRAM_CHATS  CSV of telegram chat IDs (the owner's DM chat)
  *   CCE_OWNER_SLACK_USERS     CSV of slack user IDs (the owner's user)
- *   CCE_OWNER_LABEL           label embedded in the synthetic chatId; default `mark`
+ *   CCE_OWNER_LABEL           label embedded in the synthetic chatId; default `owner`
+ *
+ * MIGRATION: the default label was `mark` before the public-repo scrub.
+ * Installs that aliased owner IDs without ever setting CCE_OWNER_LABEL
+ * accumulated memory under `owner:mark` — pin CCE_OWNER_LABEL=mark in env
+ * to keep that history, or accept a fresh `owner:owner` namespace.
  *
  * If none of the three are set, this module is a no-op and every handler
  * uses its surface-native chatId as before.
@@ -37,7 +42,7 @@ export function resolveOwnerChatId(
   identifier: string | undefined,
 ): string | null {
   if (!identifier) return null;
-  const label = process.env.CCE_OWNER_LABEL ?? 'mark';
+  const label = process.env.CCE_OWNER_LABEL ?? 'owner';
   if (surface === 'telegram') {
     const allowed = parseCsv(process.env.CCE_OWNER_TELEGRAM_CHATS);
     return allowed.has(identifier) ? `owner:${label}` : null;

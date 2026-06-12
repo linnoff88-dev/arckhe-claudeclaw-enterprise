@@ -18,8 +18,35 @@ import { captureAwsClient } from '../observability/xray.js';
 import { redactSync, refreshPiiCache } from '../pii/redact.js';
 
 const TABLE = process.env.TABLE_AUDIT_LOG ?? 'claudeclaw-audit-log';
-const BUCKET = process.env.AUDIT_LOCK_BUCKET ?? '';
 const region = process.env.AWS_REGION ?? 'us-east-1';
+
+/**
+ * The WORM bucket is tier-gated (T0/T1 deploys have no audit-lock bucket;
+ * IaC plan item 26), so an unset/empty AUDIT_LOCK_BUCKET is a NORMAL
+ * configuration, not an error: the S3 mirror no-ops cleanly with a single
+ * debug-level line per process — never a warning per event, never a throw —
+ * while the DDB hot path keeps writing. Read lazily (not at module load) so
+ * tests and late env injection see the live value.
+ */
+let _noBucketLogged = false;
+function auditLockBucket(): string {
+  const bucket = process.env.AUDIT_LOCK_BUCKET ?? '';
+  if (!bucket && !_noBucketLogged) {
+    _noBucketLogged = true;
+    // Defensive lookup: several unit tests double the logger with only
+    // warn/info/error. A missing debug must never turn the no-op path
+    // into a crash — that would defeat the whole point.
+    (logger as { debug?: (msg: string) => void }).debug?.(
+      'AUDIT_LOCK_BUCKET is unset (tier < 2 has no WORM bucket); S3 audit mirror disabled, DDB audit writes continue',
+    );
+  }
+  return bucket;
+}
+
+/** Test hook: reset the once-per-process debug-log latch. */
+export function _resetAuditLockBucketLogForTests(): void {
+  _noBucketLogged = false;
+}
 
 let _s3: S3Client | null = null;
 function s3(): S3Client {
@@ -280,11 +307,12 @@ export async function writeAudit(event: AuditEvent): Promise<void> {
       );
     });
 
-  const s3Promise = BUCKET
+  const bucket = auditLockBucket();
+  const s3Promise = bucket
     ? s3()
         .send(
           new PutObjectCommand({
-            Bucket: BUCKET,
+            Bucket: bucket,
             Key: `audit/${day}/${ts.replace(/:/g, '-')}-${id}.json`,
             Body: JSON.stringify({ id, ts, ...eventForWrite }),
             ContentType: 'application/json',

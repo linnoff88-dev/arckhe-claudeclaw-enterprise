@@ -42,8 +42,26 @@ jobs:
         with:
           role-to-assume: ${{ secrets.CDK_DIFF_ROLE_ARN }}
           aws-region: us-east-1
+      # Task definitions pin the per-deploy image tag (never `latest`), so
+      # synth must use the DEPLOYED tag or the diff would flag the image
+      # line on every commit. Resolved read-only from the live service;
+      # falls back to empty (compute-stack then uses the local git sha)
+      # if the role can't read ECS.
+      - name: Resolve deployed image tag
+        id: live
+        run: |
+          IMAGE=$(aws ecs describe-task-definition \
+            --task-definition claudeclaw-orchestrator \
+            --region us-east-1 \
+            --query 'taskDefinition.containerDefinitions[?name==`orchestrator`]|[0].image' \
+            --output text 2>/dev/null || true)
+          TAG="${IMAGE##*:}"
+          if [ "$TAG" = "$IMAGE" ] || [ -z "$TAG" ]; then TAG=""; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "deployed image tag: ${TAG:-<unresolved>}"
       - name: cdk diff (fail on drift)
         env:
+          CCE_IMAGE_TAG: ${{ steps.live.outputs.tag }}
           CDK_STACK_NAME: CCE
           DEPLOY_TIER: '3'
           CCE_TIER: '3'

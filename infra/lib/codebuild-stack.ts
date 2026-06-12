@@ -1,8 +1,10 @@
 /**
  * CodeBuild project for image-only deploys.
  *
- * Triggered by GitHub webhook on push to main. Builds the Docker image,
- * pushes to ECR, and rolls the Fargate service. No local Docker needed.
+ * Triggered by a GitHub webhook on a DEPLOY-TAG push (default `deploy/v*`,
+ * configurable via CCE_DEPLOY_TAG_PATTERN, see deploy-tag-pattern.ts).
+ * Builds the Docker image, pushes to ECR, and rolls the Fargate service.
+ * No local Docker needed.
  */
 
 import { Stack, CfnOutput } from 'aws-cdk-lib';
@@ -23,6 +25,7 @@ import {
   Effect,
 } from 'aws-cdk-lib/aws-iam';
 import { TAGS, RESOURCE_NAMES } from './constants.js';
+import { normalizeDeployTagPattern } from './deploy-tag-pattern.js';
 import type { BaseStackProps } from './interfaces.js';
 
 export interface CodeBuildStackProps extends BaseStackProps {
@@ -37,6 +40,14 @@ export class CodeBuildStack extends Stack {
     Object.entries(TAGS).forEach(([k, v]) => this.tags.setTag(k, v));
 
     const branch = props.githubBranch ?? 'main';
+
+    // ONE source of truth for the deploy-tag namespace (item 39): the
+    // webhook filter below, the buildspec runtime refusal, and the GitHub
+    // rulesets operators are told to create are all derived from the same
+    // normalized CCE_DEPLOY_TAG_PATTERN (default `deploy/v*`). Validation
+    // throws at synth on ambiguous patterns or anything overlapping the
+    // upstream `v*` release namespace.
+    const deployTag = normalizeDeployTagPattern(process.env);
 
     const buildRole = new Role(this, 'CodeBuildRole', {
       assumedBy: new ServicePrincipal('codebuild.amazonaws.com'),
@@ -159,23 +170,38 @@ export class CodeBuildStack extends Stack {
         CCE_COST_ALERT_EMAIL: plain(process.env.CCE_COST_ALERT_EMAIL),
         CCE_MONTHLY_BUDGET_USD: plain(process.env.CCE_MONTHLY_BUDGET_USD),
         CCE_ANOMALY_MONITOR_ARN: plain(process.env.CCE_ANOMALY_MONITOR_ARN),
+        // The NORMALIZED deploy-tag pattern, injected so the buildspec's
+        // runtime refusal provably guards the same namespace as the webhook
+        // filter below. buildspec.yml falls back to the same default when
+        // this is unset (manual project setups); both ultimately trace to
+        // infra/lib/deploy-tag-pattern.ts.
+        CCE_DEPLOY_TAG_PATTERN: plain(deployTag.pattern),
       },
       source: Source.gitHub({
         owner: props.githubOwner,
         repo: props.githubRepo,
         branchOrRef: branch,
-        // Auto-deploy on tagged releases only, NOT on every push to main.
-        // A tag push arrives as an EVENT=PUSH with HEAD_REF refs/tags/<tag>;
-        // andTagIs() matches that ref. The pattern below matches v-prefixed
-        // semver tags (v1.2.3, v2.0.0-rc1, ...). Broaden to '.*' to fire on
-        // any tag, or change the prefix to match your release convention.
+        // ── BEHAVIOR CHANGE (item 39) ────────────────────────────────────
+        // This project used to auto-deploy on UPSTREAM release tags
+        // (`andTagIs('v.*')`, i.e. any v-prefixed tag push). It now deploys
+        // ONLY on deploy-namespace tags: EVENT=PUSH AND HEAD_REF matching
+        // the ANCHORED regex derived from CCE_DEPLOY_TAG_PATTERN (default
+        // `^refs/tags/deploy/v.*$`). Pushing `v1.2.3` no longer ships;
+        // pushing `deploy/v1.2.3` does. Rationale: in a fork, an upstream
+        // release tag must never deploy into the fork owner's AWS account,
+        // so the "upstream release" (`v*`) and "deploy to my account"
+        // (`deploy/v*`) tag namespaces are split. The buildspec re-checks
+        // the same pattern at runtime (defense in depth); both sides derive
+        // from infra/lib/deploy-tag-pattern.ts.
         //
         // Note: an EMPTY webhookFilters array does NOT enable a webhook (CDK
         // only turns it on with at least one filter group). Webhook creation
         // uses the account-level GitHub PERSONAL_ACCESS_TOKEN source credential.
         webhook: true,
         webhookFilters: [
-          FilterGroup.inEventOf(EventAction.PUSH).andTagIs('v.*'),
+          FilterGroup.inEventOf(EventAction.PUSH).andHeadRefIs(
+            deployTag.webhookHeadRefPattern,
+          ),
         ],
       }),
       buildSpec: BuildSpec.fromSourceFilename('buildspec.yml'),

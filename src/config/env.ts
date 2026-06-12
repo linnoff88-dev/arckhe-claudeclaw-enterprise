@@ -13,6 +13,24 @@
 
 import { z } from 'zod';
 
+/**
+ * Optional string that treats Secrets Manager's unpopulated REPLACE_ME
+ * placeholder (and empty string) as "not configured". Used for the
+ * optional vendor keys injected from the vendor-keys secret: an
+ * operator who never populates the secret must get the same behavior
+ * as one who never created the key at all.
+ */
+function optionalNonPlaceholder(): z.ZodEffects<
+  z.ZodOptional<z.ZodString>,
+  string | undefined,
+  string | undefined
+> {
+  return z
+    .string()
+    .optional()
+    .transform((v) => (!v || v === 'REPLACE_ME' ? undefined : v));
+}
+
 const envSchema = z.object({
   // ── Runtime ─────────────────────────────────────────────────────
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -51,10 +69,32 @@ const envSchema = z.object({
   CCE_TIER: z.string().optional(),
   CCE_TIER_LABEL: z.string().optional(),
   CCE_XRAY_ENABLED: z.string().optional(),
+  // ── Deployment mode (IaC readiness item 11) ─────────────────────
+  // `chat` (default): webhook surfaces are first-class; readiness needs
+  // a real surface token. `infra-only`: dashboard-only install — no
+  // chat surface required, readiness is model + dashboard auth.
+  CCE_DEPLOY_MODE: z.enum(['chat', 'infra-only']).optional(),
+  // Knowledge ingestion / embeddings feature flag (Titan grant only
+  // probed when enabled). Default on; '0' disables.
+  CCE_KNOWLEDGE_ENABLED: z.string().optional(),
   CCE_IMAGE_GEN_ENABLED: z.string().optional(),
   CCE_TTS_ENABLED: z.string().optional(),
   CCE_EMAIL_FROM: z.string().optional(),
   CCE_CANARY_ENABLED: z.string().optional(),
+
+  // ── Update discovery (IaC readiness item 46) ─────────────────────
+  // Where the daily backend check looks for new releases (GitHub
+  // releases API). DISCOVERY ONLY, never deploy authority: the defaults
+  // point at the upstream placeholder repo and only feed the dashboard
+  // banner + doctor line.
+  CCE_UPSTREAM_OWNER: z.string().optional(),
+  CCE_UPSTREAM_REPO: z.string().optional(),
+  // Privacy boundary, stated honestly: the update check sends NO payload
+  // telemetry, but the HTTPS request itself necessarily reveals this
+  // install's egress IP and timing to GitHub. Set to '1' to opt out
+  // (air-gapped/strict installs); you lose nothing but the update banner
+  // and the doctor line — health/verify never depend on it.
+  CCE_UPDATE_CHECK_DISABLED: z.string().optional(),
 
   // ── Outbound PII policy on web_search (B3) ──────────────────────
   // refuse | redact (default) | allow. Controls what happens when the
@@ -67,18 +107,21 @@ const envSchema = z.object({
   // one memory namespace across surfaces.
   CCE_OWNER_TELEGRAM_CHATS: z.string().optional(),
   CCE_OWNER_SLACK_USERS: z.string().optional(),
-  // Default ('mark') lives in src/lib/identity/owner-alias.ts so zod's
+  // Default ('owner') lives in src/lib/identity/owner-alias.ts so zod's
   // inferred type stays optional and existing tests don't have to add it.
   CCE_OWNER_LABEL: z.string().optional(),
 
   // ── Add-on vendor keys (optional). Tools register themselves only
   // when their required key is present, so a deploy without any of
-  // these still boots cleanly.
-  TAVILY_API_KEY: z.string().optional(),
-  BRAVE_SEARCH_API_KEY: z.string().optional(),
-  EXA_API_KEY: z.string().optional(),
-  SERPER_API_KEY: z.string().optional(),
-  GOOGLE_GEMINI_API_KEY: z.string().optional(),
+  // these still boots cleanly. The keys are injected from Secrets
+  // Manager at task start; an unpopulated secret injects the
+  // REPLACE_ME placeholder, which must read as "not configured" —
+  // otherwise the tool registry would arm tools with a garbage key.
+  TAVILY_API_KEY: optionalNonPlaceholder(),
+  BRAVE_SEARCH_API_KEY: optionalNonPlaceholder(),
+  EXA_API_KEY: optionalNonPlaceholder(),
+  SERPER_API_KEY: optionalNonPlaceholder(),
+  GOOGLE_GEMINI_API_KEY: optionalNonPlaceholder(),
 
   TABLE_SESSIONS: z.string().optional(),
   TABLE_HIVE_MIND: z.string().optional(),
@@ -130,6 +173,7 @@ const envSchema = z.object({
   CCE_SECRET_DASHBOARD_ARN: z.string().optional(),
   CCE_SECRET_DB_ENCRYPTION_ARN: z.string().optional(),
   CCE_SECRET_BEDROCK_GUARDRAILS_ARN: z.string().optional(),
+  CCE_SECRET_VENDOR_KEYS_ARN: z.string().optional(),
 
   // ── Messaging (set by CDK outputs) ──────────────────────────────
   INGEST_QUEUE_URL: z.string().optional(),
@@ -228,21 +272,50 @@ export function resetEnvCache(): void {
 }
 
 /**
- * Returns true if the orchestrator has enough config to function as
- * a real bot (Bedrock + at least one surface configured).
- * Used by /ready endpoint to distinguish "alive" from "ready to serve."
+ * A value "counts" toward readiness only when it is real: empty strings,
+ * Secrets Manager's REPLACE_ME placeholder, and template-shaped
+ * `<your-...>` values are all rejected (IaC readiness item 11). Without
+ * this, a task started against unpopulated secrets reports ready and
+ * then 500s on the first turn.
+ */
+export function isRealConfigValue(value: string | undefined): boolean {
+  if (!value) return false;
+  const v = value.trim();
+  if (v.length === 0) return false;
+  if (v === 'REPLACE_ME') return false;
+  if (v.startsWith('<') && v.endsWith('>')) return false;
+  return true;
+}
+
+/**
+ * Mode-aware readiness (IaC readiness item 11). Deployment mode comes
+ * from CCE_DEPLOY_MODE:
+ *   - `chat` (default): Bedrock model + at least one REAL surface token.
+ *   - `infra-only`: Bedrock model + dashboard auth; no chat surface
+ *     required (dashboard-only install, no webhook surfaces).
+ * Used by /ready to distinguish "alive" from "ready to serve" — /ready
+ * stays 503 until the mode's requirements are genuinely met.
  *
  * Any Claude model is sufficient (Sonnet preferred, Haiku acceptable).
  * Embed model has its own default.
  */
 export function isReadyForTraffic(env: Env): boolean {
   const hasBedrock =
-    Boolean(env.BEDROCK_DEFAULT_MODEL) ||
-    Boolean(env.BEDROCK_SONNET_MODEL) ||
-    Boolean(env.BEDROCK_OPUS_MODEL) ||
-    Boolean(env.BEDROCK_HAIKU_MODEL);
-  const hasSurface =
-    Boolean(env.SLACK_BOT_TOKEN) ||
-    Boolean(env.TELEGRAM_TOKENS_JSON);
-  return hasBedrock && hasSurface;
+    isRealConfigValue(env.BEDROCK_DEFAULT_MODEL) ||
+    isRealConfigValue(env.BEDROCK_SONNET_MODEL) ||
+    isRealConfigValue(env.BEDROCK_OPUS_MODEL) ||
+    isRealConfigValue(env.BEDROCK_HAIKU_MODEL);
+  if (!hasBedrock) return false;
+
+  if (env.CCE_DEPLOY_MODE === 'infra-only') {
+    return isRealConfigValue(env.DASHBOARD_TOKEN);
+  }
+
+  // chat mode: a Telegram tokens map full of placeholders is not a surface.
+  const hasTelegram =
+    isRealConfigValue(env.TELEGRAM_TOKENS_JSON) &&
+    /[A-Za-z0-9]/.test(env.TELEGRAM_TOKENS_JSON ?? '') &&
+    !(env.TELEGRAM_TOKENS_JSON ?? '').includes('REPLACE_ME');
+  const hasSurface = isRealConfigValue(env.SLACK_BOT_TOKEN) || hasTelegram;
+  return hasSurface;
 }

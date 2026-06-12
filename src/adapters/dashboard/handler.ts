@@ -153,6 +153,7 @@ import {
 } from '../../lib/state/runtime-config-repo.js';
 import { getEffectiveCostCap } from '../../lib/state/cost-cap-repo.js';
 import { assembleStatusData, type AlarmRow } from '../status/data.js';
+import { checkForUpdates } from '../../lib/updates/discovery.js';
 
 const TABLE_SESSIONS = process.env.TABLE_SESSIONS ?? 'claudeclaw-sessions';
 
@@ -877,6 +878,18 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       hashPrefix: p.hashPrefix16 ?? null,
       expiresAt: p.expiresAt ?? null,
     });
+  });
+
+  // Update discovery (IaC readiness item 46). Read-only, fail-silent, cached
+  // in-process for 24h by the discovery module; a GitHub outage or rate limit
+  // returns the cached/empty result and never degrades anything else. The
+  // result is VERIFY-BEFORE-DISPLAY: until signed release metadata + trust
+  // roots exist, `verified` is false and `reason` is 'unverified', and the
+  // renderer must degrade to "update check unavailable/unverified" instead of
+  // showing unverified claims. The dashboard banner that consumes this lives
+  // in web/ and is a follow-up — this route is the contract it will read.
+  router.get('/updates', async (c) => {
+    return c.json(await checkForUpdates(process.env));
   });
 
   router.get('/agents', async (c) => {

@@ -78,3 +78,11 @@ _audit/
 
 # Personal session handoffs / TLDRs (never commit to the shared repo)
 handoff/
+
+# Publish-gate personal-value list (real values live only in the private checkout)
+scripts/publish/personal-values.txt
+
+# Release/update machinery (P8): local artifacts, never source
+dist-release/
+.cce-update/
+scripts/release/keys/

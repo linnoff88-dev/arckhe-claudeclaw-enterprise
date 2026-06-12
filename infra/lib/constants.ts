@@ -122,6 +122,9 @@ export function buildResourceNames(suffix: string = APP_NAME_SUFFIX) {
       dashboard: `/${app}/dashboard`,
       dbEncryption: `/${app}/db-encryption`,
       bedrockGuardrails: `/${app}/bedrock-guardrails`,
+      // Optional vendor API keys (search/Gemini). Kept in Secrets Manager,
+      // never in plain task-def env, so synth artifacts contain no keys.
+      vendorKeys: `/${app}/vendor-keys`,
     },
 
     // Bedrock guardrail

@@ -187,13 +187,26 @@ void extensions;
 
 // CodeBuild: image-only deploys triggered by GitHub push.
 // Gated on CCE_CODEBUILD_ENABLED=1 so the project only materializes
-// when explicitly opted in.
+// when explicitly opted in. Fail closed: the GitHub repo identity has
+// no default — a default would wire a newcomer's CodeBuild project to
+// the upstream repository. The account-level GitHub source credential
+// (`aws codebuild import-source-credentials`) is an operator
+// prerequisite, created out-of-band before enabling this flag.
 if (process.env.CCE_CODEBUILD_ENABLED === '1') {
+  const githubOwner = process.env.CCE_GITHUB_OWNER?.trim();
+  const githubRepo = process.env.CCE_GITHUB_REPO?.trim();
+  if (!githubOwner || !githubRepo) {
+    throw new Error(
+      'CCE_CODEBUILD_ENABLED=1 requires CCE_GITHUB_OWNER and CCE_GITHUB_REPO ' +
+        'to be set explicitly (no default). Set them to YOUR GitHub org/user ' +
+        'and repository name.',
+    );
+  }
   const codebuild = new CodeBuildStack(app, `${stackPrefix}-CodeBuild`, {
     ...baseProps,
-    githubOwner: process.env.CCE_GITHUB_OWNER ?? 'earlyaidopters',
-    githubRepo: process.env.CCE_GITHUB_REPO ?? 'claudeclaw-enterprise',
-    githubBranch: process.env.CCE_GITHUB_BRANCH ?? 'main',
+    githubOwner,
+    githubRepo,
+    githubBranch: process.env.CCE_GITHUB_BRANCH?.trim() || 'main',
   });
   codebuild.addDependency(iam);
   void codebuild;

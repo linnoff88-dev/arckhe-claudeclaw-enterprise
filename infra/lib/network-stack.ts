@@ -82,6 +82,13 @@ export class NetworkStack extends Stack implements NetworkOutputs {
       description: 'ALB ingress from internet',
       allowAllOutbound: false,
     });
+    // NOTE (no-domain `infra-only` mode): these any-IPv4 ingress rules stay
+    // unconditional on purpose. In privateAccessOnly mode (see
+    // compute-stack.ts / deploy-mode.ts) the ALB itself is synthesized
+    // INTERNAL in private subnets, so the internet cannot route to it
+    // regardless of what this SG would admit — the privacy guarantee is the
+    // ALB scheme + subnet placement, not this SG. Keeping the rules
+    // identical across modes also means flipping modes never churns the SG.
     this.albSecurityGroup.addIngressRule(Peer.anyIpv4(), Port.tcp(443), 'HTTPS in');
     this.albSecurityGroup.addIngressRule(Peer.anyIpv4(), Port.tcp(80), 'HTTP redirect in');
 

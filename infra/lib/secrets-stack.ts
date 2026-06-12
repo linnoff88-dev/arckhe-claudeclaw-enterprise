@@ -26,6 +26,7 @@ export class SecretsStack extends Stack implements SecretsOutputs {
   public readonly dashboardSecret: Secret;
   public readonly dbEncryptionSecret: Secret;
   public readonly bedrockGuardrailsSecret: Secret;
+  public readonly vendorKeysSecret: Secret;
 
   constructor(scope: Construct, id: string, props: SecretsStackProps) {
     super(scope, id, props);
@@ -85,6 +86,24 @@ export class SecretsStack extends Stack implements SecretsOutputs {
       RESOURCE_NAMES.secrets.bedrockGuardrails,
       'Bedrock Guardrail ID and version',
       ['guardrail_id', 'guardrail_version'],
+    );
+    // Optional vendor API keys for the capability tools (web search,
+    // Gemini). These previously rode the task definition's plain `env`
+    // block, which bakes values from the deploy shell into the
+    // CloudFormation template — visible in the console and in every
+    // archived cdk.out. REPLACE_ME placeholders are treated as unset by
+    // the app (the tool registry skips registration).
+    this.vendorKeysSecret = makeSecret(
+      'SecretVendorKeys',
+      RESOURCE_NAMES.secrets.vendorKeys,
+      'Optional vendor API keys: Tavily, Brave, Exa, Serper, Gemini',
+      [
+        'tavily_api_key',
+        'brave_search_api_key',
+        'exa_api_key',
+        'serper_api_key',
+        'google_gemini_api_key',
+      ],
     );
   }
 }

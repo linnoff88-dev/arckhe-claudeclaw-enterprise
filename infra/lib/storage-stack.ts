@@ -5,6 +5,7 @@ import {
   BlockPublicAccess,
   Bucket,
   BucketEncryption,
+  HttpMethods,
   ObjectLockRetention,
   StorageClass,
 } from 'aws-cdk-lib/aws-s3';
@@ -31,7 +32,8 @@ export class StorageStack extends Stack implements StorageOutputs {
   public readonly curatedBucket: Bucket;
   public readonly vectorsStagingBucket: Bucket;
   public readonly logsBucket: Bucket;
-  public readonly auditLockBucket: Bucket;
+  /** WORM audit bucket — tier >= 2 only (plan item 26); undefined at T0/T1. */
+  public readonly auditLockBucket: Bucket | undefined;
 
   constructor(scope: Construct, id: string, props: BaseStackProps) {
     super(scope, id, props);
@@ -245,16 +247,24 @@ export class StorageStack extends Stack implements StorageOutputs {
     // ── Audit lock bucket (S3 Object Lock, write-once-read-many) ─────
     // Codex finding #40: audit retention is not audit immutability.
     // Application code double-writes audit events here for true immutability.
-    this.auditLockBucket = new Bucket(this, 'AuditLockBucket', {
-      bucketName: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
-      objectLockEnabled: true,
-      objectLockDefaultRetention: ObjectLockRetention.governance(Duration.days(2555)),
-      encryption: BucketEncryption.S3_MANAGED,
-      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
-      enforceSSL: true,
-      versioned: true,
-      removalPolicy: RemovalPolicy.RETAIN,
-    });
+    //
+    // TIER-GATED (plan item 26): only tier >= 2 gets WORM. Governance
+    // retention to 2555 days makes the bucket effectively undeletable in a
+    // trial account, so T0/T1 skip it entirely; the audit writer no-ops
+    // cleanly when AUDIT_LOCK_BUCKET is unset (src/lib/audit/audit-writer.ts)
+    // and teardown classifies the T2+ bucket as an intentional residual.
+    if (props.tier >= 2) {
+      this.auditLockBucket = new Bucket(this, 'AuditLockBucket', {
+        bucketName: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
+        objectLockEnabled: true,
+        objectLockDefaultRetention: ObjectLockRetention.governance(Duration.days(2555)),
+        encryption: BucketEncryption.S3_MANAGED,
+        blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+        enforceSSL: true,
+        versioned: true,
+        removalPolicy: RemovalPolicy.RETAIN,
+      });
+    }
 
     // ── Config bucket ───────────────────────────────────────────────
     this.configBucket = new Bucket(this, 'ConfigBucket', {
@@ -329,7 +339,9 @@ export class StorageStack extends Stack implements StorageOutputs {
     new CfnOutput(this, 'RawBucketName', { value: this.rawBucket.bucketName });
     new CfnOutput(this, 'CuratedBucketName', { value: this.curatedBucket.bucketName });
     new CfnOutput(this, 'LogsBucketName', { value: this.logsBucket.bucketName });
-    new CfnOutput(this, 'AuditLockBucketName', { value: this.auditLockBucket.bucketName });
+    if (this.auditLockBucket) {
+      new CfnOutput(this, 'AuditLockBucketName', { value: this.auditLockBucket.bucketName });
+    }
     new CfnOutput(this, 'DataKeyArn', { value: this.dataKey.keyArn });
     new CfnOutput(this, 'CuratedKeyArn', { value: this.curatedKey.keyArn });
     new CfnOutput(this, 'LogsKeyArn', { value: this.logsKey.keyArn });
@@ -351,6 +363,26 @@ export class StorageStack extends Stack implements StorageOutputs {
           id: 'expire-staging-fast',
           enabled: true,
           expiration: Duration.days(7),
+        },
+      ],
+      // Browser-PUT CORS for the dashboard's presigned uploads (the
+      // branding-logo path: browser PUTs to staging, backend copies to
+      // curated). Previously applied manually via put-bucket-cors; IaC
+      // readiness item 27 moved it into CDK. Origins: the public
+      // dashboard domain when configured, plus localhost for the
+      // SSM-tunnel access path.
+      cors: [
+        {
+          allowedHeaders: ['*'],
+          allowedMethods: [HttpMethods.PUT],
+          allowedOrigins: [
+            ...(process.env.DOMAIN_NAME?.trim()
+              ? [`https://${process.env.DOMAIN_NAME.trim()}`]
+              : []),
+            'http://localhost:3000',
+          ],
+          exposedHeaders: ['ETag'],
+          maxAge: 3000,
         },
       ],
     });

@@ -35,6 +35,23 @@ import { validateSlackToken, validateSlackSigningSecret } from './lib/slack-chec
 import { validateTelegramToken } from './lib/telegram-check.js';
 import { generateHexToken, generateKillPhrase, hashPin } from './lib/crypto.js';
 import { renderConfigYaml, type ClaudeClawConfig } from './lib/config-yaml.js';
+import {
+  loadSetupAnswers,
+  resolveAnswersFlag,
+  type SetupAnswers,
+} from './lib/setup-answers.js';
+
+/**
+ * Noninteractive mode (IaC readiness item 38):
+ * `npm run setup -- --answers <file.json>` supplies every answer by stable
+ * key; each qN function consults `answers` BEFORE prompting and never falls
+ * back to a prompt. Validation failures (in the file, or any value a
+ * question would reject) hard-exit. Wizard-only side effects — the STS
+ * identity check, Bedrock InvokeModel probe, Docker check, Slack auth.test,
+ * Telegram getMe — still run. Schema docs: docs/runnable-blocks.md; example:
+ * tests/fixtures/setup-answers.example.json.
+ */
+let answers: SetupAnswers | null = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = dirname(dirname(__filename));
@@ -74,6 +91,17 @@ interface SetupState {
   configDir?: string;
   appEncryptionKey?: string;
   telegramWebhookSecret?: string;
+  /** Deployment mode (IaC readiness item 12). */
+  deployMode?: 'chat' | 'infra-only';
+  domainName?: string;
+  knowledgeEnabled?: boolean;
+  jarvisVoiceEnabled?: boolean;
+  /** CI deploy path (Q11c). Both flags default OFF; never both at once. */
+  ciMode?: 'none' | 'actions' | 'codebuild';
+  githubOwner?: string;
+  githubRepo?: string;
+  githubBranch?: string;
+  githubDeployRefs?: string;
 }
 
 const banner = `
@@ -87,10 +115,24 @@ async function main(): Promise<void> {
   // eslint-disable-next-line no-console
   console.log(banner);
 
+  const answersPath = resolveAnswersFlag(process.argv.slice(2));
+  if (answersPath) {
+    try {
+      answers = loadSetupAnswers(answersPath);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.log(fail(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
+    // eslint-disable-next-line no-console
+    console.log(info(`noninteractive mode — answers from ${dim(answersPath)}`));
+  }
+
   if (existsSync(envPath)) {
     // eslint-disable-next-line no-console
     console.log(warn(`Found existing .env at ${dim(envPath)}`));
-    const cont = await confirm('Continue setup and merge into existing .env?', true);
+    // Noninteractive runs always merge; interactive runs get the choice.
+    const cont = answers ? true : await confirm('Continue setup and merge into existing .env?', true);
     if (!cont) {
       // eslint-disable-next-line no-console
       console.log(info('Setup cancelled. No changes made.'));
@@ -109,11 +151,12 @@ async function main(): Promise<void> {
   await q6StackAndTier(state);
   await q7Slack(state);
   await q8Telegram(state);
-  await ensureAtLeastOneSurface(state);
+  await q8bDeployMode(state);
   await q9Dashboard(state);
   await q10ManifestBucket(state);
   await q11ConfigDir(state);
   await q11bAddons(state);
+  await q11cCi(state);
   await q12WriteArtifacts(state);
 
   // eslint-disable-next-line no-console
@@ -183,6 +226,26 @@ function loadStateFromEnv(): SetupState {
     configDir: env.CLAUDECLAW_CONFIG,
     appEncryptionKey: env.APP_ENCRYPTION_KEY,
     telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET,
+    deployMode:
+      env.CCE_DEPLOY_MODE === 'infra-only' ? 'infra-only' : env.CCE_DEPLOY_MODE === 'chat' ? 'chat' : undefined,
+    domainName: env.DOMAIN_NAME,
+    knowledgeEnabled: env.CCE_KNOWLEDGE_ENABLED !== '0',
+    jarvisVoiceEnabled:
+      env.JARVIS_LAUNCH_ENABLED === 'true' || env.JARVIS_LAUNCH_ENABLED === '1'
+        ? true
+        : env.JARVIS_LAUNCH_ENABLED === 'false' || env.JARVIS_LAUNCH_ENABLED === '0'
+          ? false
+          : undefined,
+    ciMode:
+      env.CCE_CICD_ENABLED === '1'
+        ? 'actions'
+        : env.CCE_CODEBUILD_ENABLED === '1'
+          ? 'codebuild'
+          : 'none',
+    githubOwner: env.CCE_GITHUB_OWNER,
+    githubRepo: env.CCE_GITHUB_REPO,
+    githubBranch: env.CCE_GITHUB_BRANCH,
+    githubDeployRefs: env.CCE_GITHUB_DEPLOY_REFS,
   };
 }
 
@@ -224,7 +287,7 @@ async function q1AwsCreds(state: SetupState): Promise<void> {
 async function q2Region(state: SetupState): Promise<void> {
   section('Q2 / 12 · AWS region');
   const detected = state.awsRegion ?? process.env.AWS_REGION ?? 'us-east-1';
-  const region = await ask('Region?', detected);
+  const region = answers ? answers.awsRegion : await ask('Region?', detected);
   if (!/^[a-z]{2}-[a-z]+-\d$/.test(region)) {
     // eslint-disable-next-line no-console
     console.log(fail(`'${region}' does not look like a valid AWS region.`));
@@ -355,7 +418,9 @@ async function q5EcrRepo(state: SetupState): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────
 async function q6StackAndTier(state: SetupState): Promise<void> {
   section('Q6 / 12 · CDK stack and tier');
-  const stackName = await ask('CDK stack name prefix?', state.cdkStackName ?? 'CCE');
+  const stackName = answers
+    ? (answers.cdkStackName ?? state.cdkStackName ?? 'CCE')
+    : await ask('CDK stack name prefix?', state.cdkStackName ?? 'CCE');
   if (!/^[a-zA-Z][a-zA-Z0-9-]{0,127}$/.test(stackName)) {
     // eslint-disable-next-line no-console
     console.log(fail('Stack name must match CloudFormation rules.'));
@@ -375,7 +440,9 @@ async function q6StackAndTier(state: SetupState): Promise<void> {
   // eslint-disable-next-line no-console
   console.log('    ' + dim('3  Enterprise  + CloudFront, daily DDB export, 365d logs      ~$800/mo'));
 
-  const raw = await ask('Tier?', String(state.deployTier ?? 1));
+  const raw = answers
+    ? String(answers.deployTier)
+    : await ask('Tier?', String(state.deployTier ?? 1));
   const tier = Number(raw);
   if (![0, 1, 2, 3].includes(tier)) {
     // eslint-disable-next-line no-console
@@ -392,7 +459,9 @@ async function q6StackAndTier(state: SetupState): Promise<void> {
   const defaultCap = state.dailyCostCapUsd ?? tierDefaults[tier];
   // eslint-disable-next-line no-console
   console.log(dim('  Daily Bedrock cost cap (USD). Used by cost_cap_per_day kill switch.'));
-  const capRaw = await ask('Daily cap USD?', String(defaultCap));
+  const capRaw = answers
+    ? String(answers.dailyCostCapUsd ?? defaultCap)
+    : await ask('Daily cap USD?', String(defaultCap));
   const cap = Number(capRaw);
   if (!Number.isFinite(cap) || cap < 0) {
     // eslint-disable-next-line no-console
@@ -411,13 +480,15 @@ async function q6StackAndTier(state: SetupState): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────
 async function q7Slack(state: SetupState): Promise<void> {
   section('Q7 / 12 · Slack');
-  const wantSlack = await confirm('Configure Slack now?', true);
+  const wantSlack = answers ? Boolean(answers.slackBotToken) : await confirm('Configure Slack now?', true);
   if (!wantSlack) {
     // eslint-disable-next-line no-console
     console.log(dim('  skipped'));
     return;
   }
-  const token = (await ask('Slack Bot User OAuth Token (xoxb-...)?', state.slackBotToken ?? '')).trim();
+  const token = answers
+    ? answers.slackBotToken!.trim()
+    : (await ask('Slack Bot User OAuth Token (xoxb-...)?', state.slackBotToken ?? '')).trim();
   if (!token) {
     // eslint-disable-next-line no-console
     console.log(dim('  skipped'));
@@ -434,7 +505,9 @@ async function q7Slack(state: SetupState): Promise<void> {
   state.slackBotToken = token;
   state.slackTeam = result.team;
 
-  const secret = (await ask('Slack Signing Secret?', state.slackSigningSecret ?? '')).trim();
+  const secret = answers
+    ? (answers.slackSigningSecret ?? '').trim()
+    : (await ask('Slack Signing Secret?', state.slackSigningSecret ?? '')).trim();
   if (!validateSlackSigningSecret(secret)) {
     // eslint-disable-next-line no-console
     console.log(fail('Signing secret must be a 32-char hex string.'));
@@ -451,7 +524,7 @@ async function q7Slack(state: SetupState): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────
 async function q8Telegram(state: SetupState): Promise<void> {
   section('Q8 / 12 · Telegram');
-  const wantTg = await confirm('Configure Telegram now?', true);
+  const wantTg = answers ? Boolean(answers.telegramToken) : await confirm('Configure Telegram now?', true);
   if (!wantTg) {
     // eslint-disable-next-line no-console
     console.log(dim('  skipped'));
@@ -463,7 +536,9 @@ async function q8Telegram(state: SetupState): Promise<void> {
       '  Telegram identity is per-bot-token. Each agent can have its own @BotFather bot.\n  For now we collect one "main" token; add more agents later via the CLI.',
     ),
   );
-  const token = (await ask('Telegram Bot Token (main agent)?', '')).trim();
+  const token = answers
+    ? answers.telegramToken!.trim()
+    : (await ask('Telegram Bot Token (main agent)?', '')).trim();
   if (!token) {
     // eslint-disable-next-line no-console
     console.log(dim('  skipped'));
@@ -483,16 +558,58 @@ async function q8Telegram(state: SetupState): Promise<void> {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// At least one surface required
+// Q8b · Deployment mode (IaC readiness item 12 — replaces the old
+// Slack-or-Telegram hard stop)
 // ─────────────────────────────────────────────────────────────────────
-async function ensureAtLeastOneSurface(state: SetupState): Promise<void> {
-  if (!state.slackBotToken && !state.telegramTokensJson) {
+async function q8bDeployMode(state: SetupState): Promise<void> {
+  section('Q8b · Deployment mode');
+  const hasSurface = Boolean(state.slackBotToken || state.telegramTokensJson);
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('chat        Slack/Telegram surfaces are first-class (needs HTTPS/domain)'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('infra-only  dashboard only, no chat surfaces (no domain needed; private'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('            access via SSM port-forward unless a domain is configured)'));
+  const suggested = state.deployMode ?? (hasSurface ? 'chat' : 'infra-only');
+  const mode = answers
+    ? answers.deployMode
+    : (await ask('Deployment mode? (chat|infra-only)', suggested)).trim().toLowerCase();
+  state.deployMode = mode === 'infra-only' ? 'infra-only' : 'chat';
+
+  if (state.deployMode === 'chat') {
+    if (!hasSurface) {
+      // eslint-disable-next-line no-console
+      console.log(fail('chat mode requires at least one surface (Slack or Telegram).'));
+      // eslint-disable-next-line no-console
+      console.log(info('Re-run setup and configure a surface, or choose infra-only.'));
+      closePrompt();
+      process.exit(1);
+    }
+    const domain = answers
+      ? (answers.domainName ?? '').trim()
+      : (await ask(
+          'Public domain for webhooks/dashboard (e.g. cce.example.com)?',
+          state.domainName ?? '',
+        )).trim();
+    if (!domain) {
+      // eslint-disable-next-line no-console
+      console.log(fail('chat mode requires a domain: webhook surfaces and dashboard auth need HTTPS.'));
+      // eslint-disable-next-line no-console
+      console.log(info('Choose infra-only if you have no domain yet — you can re-run setup later.'));
+      closePrompt();
+      process.exit(1);
+    }
+    state.domainName = domain;
+  } else if (answers?.domainName) {
+    // infra-only WITH a domain: public HTTPS dashboard.
+    state.domainName = answers.domainName;
+  } else if (!state.domainName) {
     // eslint-disable-next-line no-console
-    console.log(fail('At least one of Slack or Telegram must be configured.'));
+    console.log(
+      info('infra-only without a domain: the dashboard will be PRIVATE-access only via'),
+    );
     // eslint-disable-next-line no-console
-    console.log(info('Re-run setup and configure at least one surface.'));
-    closePrompt();
-    process.exit(1);
+    console.log(info('`npm run dashboard:tunnel` (SSM port-forward). Public HTTPS needs a domain.'));
   }
 }
 
@@ -502,6 +619,12 @@ async function ensureAtLeastOneSurface(state: SetupState): Promise<void> {
 async function q9Dashboard(state: SetupState): Promise<void> {
   section('Q9 / 12 · Dashboard token + kill phrase');
 
+  if (answers && answers.dashboard.autoGenerate === false && !state.dashboardToken) {
+    // eslint-disable-next-line no-console
+    console.log(fail('answers set dashboard.autoGenerate=false but no existing token is present in .env.'));
+    closePrompt();
+    process.exit(1);
+  }
   const token = state.dashboardToken ?? generateHexToken(32);
   state.dashboardToken = token;
   // eslint-disable-next-line no-console
@@ -509,7 +632,9 @@ async function q9Dashboard(state: SetupState): Promise<void> {
   // eslint-disable-next-line no-console
   console.log('  ' + bold(token));
 
-  const pinInput = (await ask('Optional PIN (4+ chars, Enter to skip)?', '')).trim();
+  // Noninteractive runs never set a PIN (a PIN in a JSON answers file would
+  // be a credential at rest); set one later via the dashboard if wanted.
+  const pinInput = answers ? '' : (await ask('Optional PIN (4+ chars, Enter to skip)?', '')).trim();
   if (pinInput) {
     if (pinInput.length < 4) {
       // eslint-disable-next-line no-console
@@ -546,7 +671,9 @@ async function q10ManifestBucket(state: SetupState): Promise<void> {
   section('Q10 / 12 · Deployment manifest bucket');
   const defaultName =
     state.manifestBucket ?? `claudeclaw-deploy-${state.awsAccountId}-${state.awsRegion}`;
-  const name = await ask('S3 bucket name for deployment manifests?', defaultName);
+  const name = answers
+    ? (answers.manifestBucket ?? defaultName)
+    : await ask('S3 bucket name for deployment manifests?', defaultName);
   if (!/^[a-z0-9.][a-z0-9.\-]{1,61}[a-z0-9]$/.test(name)) {
     // eslint-disable-next-line no-console
     console.log(fail('Invalid S3 bucket name. Use lowercase alphanumerics, dots, dashes.'));
@@ -565,7 +692,9 @@ async function q11ConfigDir(state: SetupState): Promise<void> {
   section('Q11 / 12 · Config directory');
   const defaultDir =
     state.configDir ?? join(homedir(), '.claudeclaw-enterprise');
-  const dir = (await ask('Where should agent CLAUDE.md and configs live?', defaultDir)).trim();
+  const dir = answers
+    ? (answers.configDir ?? defaultDir).trim()
+    : (await ask('Where should agent CLAUDE.md and configs live?', defaultDir)).trim();
   if (!dir.startsWith('/') && !dir.startsWith('~') && !dir.startsWith('.')) {
     // eslint-disable-next-line no-console
     console.log(fail('Path must be absolute, home-relative (~), or repo-relative (.).'));
@@ -591,26 +720,60 @@ async function q11bAddons(state: SetupState): Promise<void> {
   section('Q11b · Capability add-ons');
   // eslint-disable-next-line no-console
   console.log(dim('  Each add-on is opt-in. Leave blank to skip. You can always re-run setup.'));
+  // Console-grant-heavy features default OFF at T0/T1 (IaC readiness
+  // item 12): a newcomer's first deploy then needs only the Claude grant
+  // (+Titan when knowledge stays on). Each enabled feature's extra
+  // Bedrock grant is checked by `npm run doctor` before deploy.
+  const tierDefault = (state.deployTier ?? 1) >= 2;
 
-  // Image generation (Nova Canvas, no vendor key needed)
-  const wantImage = await confirm('Enable image generation (Nova Canvas)?', state.imageGenEnabled ?? true);
+  // Image generation (Nova Canvas — needs the Nova Canvas model grant)
+  const wantImage = answers
+    ? (answers.addons.imageGen ?? state.imageGenEnabled ?? tierDefault)
+    : await confirm(
+        'Enable image generation (Nova Canvas — extra Bedrock console grant)?',
+        state.imageGenEnabled ?? tierDefault,
+      );
   state.imageGenEnabled = wantImage;
   if (wantImage) {
     // eslint-disable-next-line no-console
-    console.log(ok('  Nova Canvas requires no extra key (Bedrock IAM grant ships in CDK).'));
+    console.log(ok('  Requires the amazon.nova-canvas model grant (doctor will check it).'));
   }
 
-  // TTS (Polly, no vendor key needed)
-  const wantTts = await confirm('Enable voice replies (Polly TTS)?', state.ttsEnabled ?? true);
+  // TTS (Polly, no Bedrock grant needed)
+  const wantTts = answers
+    ? (answers.addons.tts ?? state.ttsEnabled ?? true)
+    : await confirm('Enable voice replies (Polly TTS)?', state.ttsEnabled ?? true);
   state.ttsEnabled = wantTts;
 
+  // Knowledge ingestion / embeddings (Titan embed grant)
+  const wantKnowledge = answers
+    ? (answers.addons.knowledge ?? state.knowledgeEnabled ?? true)
+    : await confirm(
+        'Enable knowledge ingestion (Titan embeddings grant)?',
+        state.knowledgeEnabled ?? true,
+      );
+  state.knowledgeEnabled = wantKnowledge;
+
+  // Jarvis voice co-pilot (Nova Sonic — console-grant-heavy)
+  const wantJarvisVoice = answers
+    ? (answers.addons.jarvisVoice ?? state.jarvisVoiceEnabled ?? tierDefault)
+    : await confirm(
+        'Enable Jarvis voice (Nova Sonic — extra Bedrock console grant)?',
+        state.jarvisVoiceEnabled ?? tierDefault,
+      );
+  state.jarvisVoiceEnabled = wantJarvisVoice;
+
   // Email via SES
-  const wantEmail = await confirm('Enable send_email (SES)?', Boolean(state.emailFromAddress));
+  const wantEmail = answers
+    ? Boolean(answers.addons.emailFrom)
+    : await confirm('Enable send_email (SES)?', Boolean(state.emailFromAddress));
   if (wantEmail) {
-    const from = (await ask(
-      'Verified SES sender (e.g. "ClaudeClaw <claw@example.com>")?',
-      state.emailFromAddress ?? '',
-    )).trim();
+    const from = answers
+      ? answers.addons.emailFrom!.trim()
+      : (await ask(
+          'Verified SES sender (e.g. "ClaudeClaw <claw@example.com>")?',
+          state.emailFromAddress ?? '',
+        )).trim();
     if (from) state.emailFromAddress = from;
     // eslint-disable-next-line no-console
     console.log(dim('  Reminder: verify the sender domain in SES before sending.'));
@@ -627,22 +790,100 @@ async function q11bAddons(state: SetupState): Promise<void> {
   console.log('    ' + dim('exa      neural search, best for research-quality content'));
   // eslint-disable-next-line no-console
   console.log('    ' + dim('serper   plain Google results, $50/mo for 2500'));
-  const vendor = (await ask('Web search vendor? (tavily|brave|exa|serper|skip)', 'skip')).trim().toLowerCase();
+  const vendor = answers
+    ? answers.addons.webSearchVendor
+    : (await ask('Web search vendor? (tavily|brave|exa|serper|skip)', 'skip')).trim().toLowerCase();
+  const answersKey = answers?.addons.webSearchApiKey ?? '';
   if (vendor === 'tavily') {
-    const k = (await ask('Tavily API key (https://tavily.com)?', state.tavilyApiKey ?? '')).trim();
+    const k = answers
+      ? answersKey
+      : (await ask('Tavily API key (https://tavily.com)?', state.tavilyApiKey ?? '')).trim();
     if (k) state.tavilyApiKey = k;
   } else if (vendor === 'brave') {
-    const k = (await ask('Brave Search API key (https://brave.com/search/api)?', state.braveSearchApiKey ?? '')).trim();
+    const k = answers
+      ? answersKey
+      : (await ask('Brave Search API key (https://brave.com/search/api)?', state.braveSearchApiKey ?? '')).trim();
     if (k) state.braveSearchApiKey = k;
   } else if (vendor === 'exa') {
-    const k = (await ask('Exa API key (https://exa.ai)?', state.exaApiKey ?? '')).trim();
+    const k = answers
+      ? answersKey
+      : (await ask('Exa API key (https://exa.ai)?', state.exaApiKey ?? '')).trim();
     if (k) state.exaApiKey = k;
   } else if (vendor === 'serper') {
-    const k = (await ask('Serper API key (https://serper.dev)?', state.serperApiKey ?? '')).trim();
+    const k = answers
+      ? answersKey
+      : (await ask('Serper API key (https://serper.dev)?', state.serperApiKey ?? '')).trim();
     if (k) state.serperApiKey = k;
   } else {
     // eslint-disable-next-line no-console
     console.log(dim('  no web search vendor configured; web_search tool will be skipped at boot.'));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Q11c · CI deploys (one question, two independent opt-in paths)
+// ─────────────────────────────────────────────────────────────────────
+async function q11cCi(state: SetupState): Promise<void> {
+  section('Q11c · CI deploys (optional)');
+  // eslint-disable-next-line no-console
+  console.log(dim('  Default is NONE: you deploy from this machine with `npm run deploy`.'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('none      no CI; laptop deploys only (recommended to start)'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('actions   GitHub Actions OIDC deploys (needs the OIDC provider + repo trust)'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('codebuild AWS CodeBuild tag-triggered deploys (needs a GitHub PAT imported'));
+  // eslint-disable-next-line no-console
+  console.log('    ' + dim('          via `aws codebuild import-source-credentials` BEFORE enabling)'));
+  const mode = answers
+    ? answers.ciMode
+    : (await ask('CI deploys? (none|actions|codebuild)', state.ciMode ?? 'none'))
+        .trim()
+        .toLowerCase();
+  if (mode !== 'actions' && mode !== 'codebuild') {
+    state.ciMode = 'none';
+    return;
+  }
+  state.ciMode = mode;
+
+  const owner = answers
+    ? answers.github!.owner.trim()
+    : (await ask('GitHub owner/org of YOUR repo?', state.githubOwner ?? '')).trim();
+  const repo = answers
+    ? answers.github!.repo.trim()
+    : (await ask('GitHub repository name?', state.githubRepo ?? '')).trim();
+  if (!owner || !repo) {
+    // eslint-disable-next-line no-console
+    console.log(fail('CI requires an explicit GitHub owner + repo (no default). Skipping CI.'));
+    state.ciMode = 'none';
+    return;
+  }
+  state.githubOwner = owner;
+  state.githubRepo = repo;
+
+  if (mode === 'actions') {
+    const refs = answers
+      ? (answers.github!.deployRefs ?? 'refs/heads/main').trim()
+      : (await ask(
+          'Deploy refs (CSV of fully-qualified refs trusted to deploy)?',
+          state.githubDeployRefs ?? 'refs/heads/main',
+        )).trim();
+    state.githubDeployRefs = refs;
+    // eslint-disable-next-line no-console
+    console.log(info('Prerequisite: create the GitHub OIDC provider once per account:'));
+    // eslint-disable-next-line no-console
+    console.log(dim('    bash scripts/oidc-provider.sh'));
+  } else {
+    const branch = answers
+      ? (answers.github!.branch ?? 'main').trim()
+      : (await ask('Deploy branch?', state.githubBranch ?? 'main')).trim();
+    state.githubBranch = branch || 'main';
+    // eslint-disable-next-line no-console
+    console.log(info('Prerequisite: import a GitHub PAT (repo + admin:repo_hook scopes) once per account:'));
+    // eslint-disable-next-line no-console
+    console.log(dim('    aws codebuild import-source-credentials --auth-type PERSONAL_ACCESS_TOKEN \\'));
+    // eslint-disable-next-line no-console
+    console.log(dim('      --server-type GITHUB --token <your-pat>'));
   }
 }
 
@@ -687,6 +928,31 @@ async function q12WriteArtifacts(state: SetupState): Promise<void> {
   if (state.emailFromAddress) updated.CCE_EMAIL_FROM = state.emailFromAddress;
   updated.CCE_IMAGE_GEN_ENABLED = state.imageGenEnabled === false ? '0' : '1';
   updated.CCE_TTS_ENABLED = state.ttsEnabled === false ? '0' : '1';
+  updated.CCE_KNOWLEDGE_ENABLED = state.knowledgeEnabled === false ? '0' : '1';
+  if (state.jarvisVoiceEnabled != null) {
+    updated.JARVIS_LAUNCH_ENABLED = state.jarvisVoiceEnabled ? 'true' : 'false';
+  }
+  updated.CCE_DEPLOY_MODE = state.deployMode ?? 'chat';
+  if (state.domainName) updated.DOMAIN_NAME = state.domainName;
+  // CI flags are coherent by construction: at most one path enabled, and
+  // any enabled path carries an explicit owner/repo (synth fails closed
+  // without them). 'none' leaves both flags unset.
+  if (state.ciMode === 'actions') {
+    updated.CCE_CICD_ENABLED = '1';
+    updated.CCE_CODEBUILD_ENABLED = '';
+    updated.CCE_GITHUB_OWNER = state.githubOwner ?? '';
+    updated.CCE_GITHUB_REPO = state.githubRepo ?? '';
+    updated.CCE_GITHUB_DEPLOY_REFS = state.githubDeployRefs ?? 'refs/heads/main';
+  } else if (state.ciMode === 'codebuild') {
+    updated.CCE_CICD_ENABLED = '';
+    updated.CCE_CODEBUILD_ENABLED = '1';
+    updated.CCE_GITHUB_OWNER = state.githubOwner ?? '';
+    updated.CCE_GITHUB_REPO = state.githubRepo ?? '';
+    updated.CCE_GITHUB_BRANCH = state.githubBranch ?? 'main';
+  } else if (state.ciMode === 'none') {
+    updated.CCE_CICD_ENABLED = '';
+    updated.CCE_CODEBUILD_ENABLED = '';
+  }
 
   const envLines = [
     '# ClaudeClaw Enterprise · generated by `npm run setup`',

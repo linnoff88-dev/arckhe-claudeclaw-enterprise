@@ -62,6 +62,7 @@ import {
   cloudFrontOriginSecret,
   ORIGIN_HEADER_NAME,
 } from './cf-origin-secret.js';
+import { resolveDeployMode } from './deploy-mode.js';
 import type {
   BaseStackProps,
   ComputeOutputs,
@@ -109,12 +110,33 @@ export class ComputeStack extends Stack implements ComputeOutputs {
     const region = this.region;
     const tier = TIERS[props.tier];
 
+    // ── Deployment mode (IaC readiness: no-domain `infra-only`) ─────
+    // `privateAccessOnly` is true ONLY for CCE_DEPLOY_MODE=infra-only with no
+    // DOMAIN_NAME: the ALB is then synthesized INTERNAL in private subnets,
+    // so plain-HTTP public dashboard auth is impossible by construction and
+    // the only access path is the SSM port-forward tunnel
+    // (`npm run dashboard:tunnel`). For every existing chat-mode deploy
+    // (CCE_DEPLOY_MODE unset/`chat`, or a domain set) this flag is false and
+    // every branch below is a no-op against today's synth.
+    const { privateAccessOnly } = resolveDeployMode(process.env);
+
     // ── Import ECR repo (deploy script creates it before this stack runs) ──
     const ecrRepo = Repository.fromRepositoryName(
       this,
       'OrchestratorRepo',
       RESOURCE_NAMES.ecrRepo,
     );
+
+    // ── Per-deploy image pin (IaC readiness item 9) ─────────────
+    // Task definitions never reference the mutable `latest` tag: rollback
+    // re-deploying an archived template must reproduce the rolled-back
+    // image, not whatever `latest` points at. The deploy pipeline passes
+    // the immutable per-deploy tag via CCE_IMAGE_TAG (deploy.ts and the
+    // CI workflow both set it to the git short sha they pushed);
+    // DEPLOY_SHA / local git are the fallback so a bare `cdk synth`
+    // still resolves to a deterministic, commit-addressed tag.
+    const imageTag =
+      process.env.CCE_IMAGE_TAG?.trim() || process.env.DEPLOY_SHA?.trim() || gitSha() || 'dev';
 
     // ── ECS cluster ─────────────────────────────────────────────
     this.cluster = new Cluster(this, 'Cluster', {
@@ -190,6 +212,10 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       'GuardrailsSecretImport',
       props.secrets.bedrockGuardrailsSecret.secretArn,
     );
+    const vendorKeysSecret = reimportSecret(
+      'VendorKeysSecretImport',
+      props.secrets.vendorKeysSecret.secretArn,
+    );
 
     // Grant exec role secretsmanager + KMS decrypt manually
     const allSecretArns = [
@@ -198,6 +224,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       props.secrets.dashboardSecret.secretArn,
       props.secrets.dbEncryptionSecret.secretArn,
       props.secrets.bedrockGuardrailsSecret.secretArn,
+      props.secrets.vendorKeysSecret.secretArn,
     ];
     taskExecutionRole.addToPolicy(
       new PolicyStatement({
@@ -240,7 +267,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
 
     // ── Container ───────────────────────────────────────────────
     taskDef.addContainer('orchestrator', {
-      image: ContainerImage.fromEcrRepository(ecrRepo, 'latest'),
+      image: ContainerImage.fromEcrRepository(ecrRepo, imageTag),
       containerName: 'orchestrator',
       portMappings: [{ containerPort: 3000 }],
       essential: true,
@@ -280,7 +307,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // Vector store currently writes to the staging bucket. When we add
         // a dedicated production vectors bucket, point this here.
         VECTORS_BUCKET: bucketName(RESOURCE_NAMES.vectorsStagingBucket, account, region),
-        AUDIT_LOCK_BUCKET: bucketName(RESOURCE_NAMES.auditLockBucket, account, region),
+        // Tier-gated with the WORM bucket (plan item 26): T0/T1 have no
+        // audit-lock bucket, so pass '' — empty string reads as "unset"
+        // through env.ts's optional schema, and the audit writer no-ops
+        // cleanly on a falsy bucket (single debug log, no error spam).
+        AUDIT_LOCK_BUCKET:
+          props.tier >= 2 ? bucketName(RESOURCE_NAMES.auditLockBucket, account, region) : '',
         CCE_TIER: String(props.tier),
         CCE_TIER_LABEL: tier.label,
         // Sourced ONLY from the tier default at deploy (never process.env), so a
@@ -292,13 +324,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         CCE_XRAY_ENABLED: tier.xrayEnabled ? '1' : '0',
         // Canary runs on T1+ (matches tier.flowLogsEnabled today).
         CCE_CANARY_ENABLED: tier.flowLogsEnabled ? '1' : '0',
-        // Vendor keys for the optional capability tools. Empty string =
-        // the tool registry will skip registration.
-        TAVILY_API_KEY: process.env.TAVILY_API_KEY ?? '',
-        BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY ?? '',
-        EXA_API_KEY: process.env.EXA_API_KEY ?? '',
-        SERPER_API_KEY: process.env.SERPER_API_KEY ?? '',
-        GOOGLE_GEMINI_API_KEY: process.env.GOOGLE_GEMINI_API_KEY ?? '',
+        // Vendor keys for the optional capability tools moved to Secrets
+        // Manager (see the `secrets:` block below) so the keys never land
+        // in the synthesized CloudFormation template. REPLACE_ME
+        // placeholders are normalized to "unset" by src/config/env.ts and
+        // the tool registry skips registration.
         CCE_EMAIL_FROM: process.env.CCE_EMAIL_FROM ?? '',
         CCE_IMAGE_GEN_ENABLED: process.env.CCE_IMAGE_GEN_ENABLED ?? '1',
         CCE_TTS_ENABLED: process.env.CCE_TTS_ENABLED ?? '1',
@@ -405,6 +435,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         CCE_SECRET_DASHBOARD_ARN: props.secrets.dashboardSecret.secretArn,
         CCE_SECRET_DB_ENCRYPTION_ARN: props.secrets.dbEncryptionSecret.secretArn,
         CCE_SECRET_BEDROCK_GUARDRAILS_ARN: props.secrets.bedrockGuardrailsSecret.secretArn,
+        CCE_SECRET_VENDOR_KEYS_ARN: props.secrets.vendorKeysSecret.secretArn,
       },
       secrets: {
         SLACK_BOT_TOKEN: EcsSecret.fromSecretsManager(slackSecret, 'bot_token'),
@@ -417,6 +448,19 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         BEDROCK_GUARDRAIL_VERSION: EcsSecret.fromSecretsManager(
           guardrailsSecret,
           'guardrail_version',
+        ),
+        // Optional vendor keys (item 5, IaC readiness): injected at task
+        // start from Secrets Manager, never baked into the template.
+        TAVILY_API_KEY: EcsSecret.fromSecretsManager(vendorKeysSecret, 'tavily_api_key'),
+        BRAVE_SEARCH_API_KEY: EcsSecret.fromSecretsManager(
+          vendorKeysSecret,
+          'brave_search_api_key',
+        ),
+        EXA_API_KEY: EcsSecret.fromSecretsManager(vendorKeysSecret, 'exa_api_key'),
+        SERPER_API_KEY: EcsSecret.fromSecretsManager(vendorKeysSecret, 'serper_api_key'),
+        GOOGLE_GEMINI_API_KEY: EcsSecret.fromSecretsManager(
+          vendorKeysSecret,
+          'google_gemini_api_key',
         ),
       },
       healthCheck: {
@@ -436,7 +480,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
     // segments surface in logs instead of silently dropping.
     if (tier.xrayEnabled) {
       taskDef.addContainer('xray-daemon', {
-        image: ContainerImage.fromRegistry('public.ecr.aws/xray/aws-xray-daemon:latest'),
+        // Public sidecar pinned by version AND digest (IaC readiness item
+        // 9): a floating `latest` here would make archived-template
+        // rollback non-reproducible for the full container set.
+        image: ContainerImage.fromRegistry(
+          'public.ecr.aws/xray/aws-xray-daemon:3.6.0@sha256:c64b7d6dd3a9bd5bbf117ca4e876b7677ff548a6de2f2377b9bb1fd649a31b3b',
+        ),
         containerName: 'xray-daemon',
         essential: false,
         cpu: 32,
@@ -476,7 +525,7 @@ export class ComputeStack extends Stack implements ComputeOutputs {
       executionRole: taskExecutionRole,
     });
     consolidationTaskDef.addContainer('worker', {
-      image: ContainerImage.fromEcrRepository(ecrRepo, 'latest'),
+      image: ContainerImage.fromEcrRepository(ecrRepo, imageTag),
       containerName: 'worker',
       // Run the worker entrypoint instead of the orchestrator server. The
       // spawner targets the container named 'worker' for its env overrides.
@@ -732,9 +781,18 @@ exports.handler = async () => {
     });
 
     // ── ALB ─────────────────────────────────────────────────────
+    // In privateAccessOnly mode the ALB is INTERNAL and pinned to the
+    // private (egress) subnets: no public IP, no internet route to it at
+    // all — private access is structural, not a documentation promise. In
+    // every other configuration (all current chat-mode deploys, including
+    // prod) this synthesizes exactly as before: internet-facing, default
+    // (public) subnet placement.
     this.loadBalancer = new ApplicationLoadBalancer(this, 'Alb', {
       vpc: props.vpc,
-      internetFacing: true,
+      internetFacing: !privateAccessOnly,
+      ...(privateAccessOnly
+        ? { vpcSubnets: { subnetType: SubnetType.PRIVATE_WITH_EGRESS } }
+        : {}),
       loadBalancerName: RESOURCE_NAMES.alb,
       securityGroup: props.albSecurityGroup,
       idleTimeout: Duration.seconds(tier.albIdleTimeoutSec),
@@ -883,6 +941,11 @@ exports.handler = async () => {
         }),
       });
     } else {
+      // No domain and no cert. In privateAccessOnly mode this HTTP listener
+      // lives on an INTERNAL ALB in private subnets, so it is unreachable
+      // from the internet — it exists only to keep target-group health
+      // checks green. Dashboard access in that mode goes through the SSM
+      // tunnel (localhost), never through this listener.
       this.loadBalancer.addListener('HttpListener', {
         port: 80,
         protocol: ApplicationProtocol.HTTP,
@@ -891,6 +954,29 @@ exports.handler = async () => {
     }
 
     // ── ECS Service ─────────────────────────────────────────────
+    // In privateAccessOnly mode (no-domain infra-only) the SSM messages
+    // channel is a hard REQUIREMENT, not break-glass: `npm run
+    // dashboard:tunnel` port-forwards through ECS Exec's agent, and it is
+    // the ONLY dashboard access path. iam-stack already grants the task
+    // role ssmmessages unconditionally (sid SsmExec) for break-glass
+    // debugging; we re-assert it here gated to this mode so the tunnel
+    // architecture stays self-contained even if that break-glass grant is
+    // ever tightened. No-op for chat-mode deploys.
+    if (privateAccessOnly) {
+      props.taskRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          sid: 'SsmExecTunnel',
+          effect: Effect.ALLOW,
+          actions: [
+            'ssmmessages:CreateControlChannel',
+            'ssmmessages:CreateDataChannel',
+            'ssmmessages:OpenControlChannel',
+            'ssmmessages:OpenDataChannel',
+          ],
+          resources: ['*'],
+        }),
+      );
+    }
     this.service = new FargateService(this, 'Service', {
       serviceName: RESOURCE_NAMES.fargateService,
       cluster: this.cluster,
@@ -898,6 +984,9 @@ exports.handler = async () => {
       desiredCount: tier.fargateMinTasks,
       securityGroups: [props.fargateSecurityGroup],
       assignPublicIp: false,
+      // Already true for ALL modes (break-glass debugging predates the
+      // tunnel). privateAccessOnly RELIES on this staying enabled — it is
+      // what `npm run dashboard:tunnel` rides. Do not gate it off.
       enableExecuteCommand: true,
       circuitBreaker: { rollback: true },
       // 100% min healthy = never drop below desiredCount during rolling deploy.

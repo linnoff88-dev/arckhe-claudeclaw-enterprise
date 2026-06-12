@@ -204,6 +204,7 @@ const SECRETS: Array<{ id: string; envVar: string; label: string }> = [
   { id: 'secret-dashboard', envVar: 'CCE_SECRET_DASHBOARD_ARN', label: 'dashboard secret' },
   { id: 'secret-db-encryption', envVar: 'CCE_SECRET_DB_ENCRYPTION_ARN', label: 'db-encryption secret' },
   { id: 'secret-bedrock-guardrails', envVar: 'CCE_SECRET_BEDROCK_GUARDRAILS_ARN', label: 'guardrails secret' },
+  { id: 'secret-vendor-keys', envVar: 'CCE_SECRET_VENDOR_KEYS_ARN', label: 'vendor-keys secret' },
 ];
 
 /**

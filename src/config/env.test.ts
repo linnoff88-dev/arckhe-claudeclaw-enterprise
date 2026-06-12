@@ -127,5 +127,68 @@ describe('env.ts', () => {
         }),
       ).toBe(true);
     });
+
+    it('rejects placeholder-shaped values everywhere (item 11)', () => {
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+          SLACK_BOT_TOKEN: 'REPLACE_ME',
+        }),
+      ).toBe(false);
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          BEDROCK_SONNET_MODEL: '<your-model-id>',
+          SLACK_BOT_TOKEN: 'xoxb-x',
+        }),
+      ).toBe(false);
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+          TELEGRAM_TOKENS_JSON: '{"main":"REPLACE_ME"}',
+        }),
+      ).toBe(false);
+    });
+
+    it('infra-only mode is satisfied by model + dashboard auth, no surface', () => {
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          CCE_DEPLOY_MODE: 'infra-only' as const,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+          DASHBOARD_TOKEN: 'a-real-token',
+        }),
+      ).toBe(true);
+      // ...but not without dashboard auth
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          CCE_DEPLOY_MODE: 'infra-only' as const,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+        }),
+      ).toBe(false);
+      // ...and not with a placeholder token
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          CCE_DEPLOY_MODE: 'infra-only' as const,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+          DASHBOARD_TOKEN: 'REPLACE_ME',
+        }),
+      ).toBe(false);
+    });
+
+    it('chat mode still requires a real surface even when dashboard auth exists', () => {
+      expect(
+        isReadyForTraffic({
+          ...baseEnv,
+          CCE_DEPLOY_MODE: 'chat' as const,
+          BEDROCK_SONNET_MODEL: 'us.x.y',
+          DASHBOARD_TOKEN: 'a-real-token',
+        }),
+      ).toBe(false);
+    });
   });
 });

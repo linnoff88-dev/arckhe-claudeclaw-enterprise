@@ -1,5 +1,31 @@
 # Diagrams
 
+Two sets live here:
+
+1. **Tier-1 Mermaid suite** (maintained), text-source diagrams that render natively on GitHub and diff in PRs. These are the source of truth for architecture and lifecycle docs; each is mapped to the code it depicts in [`../diagrams.map`](../diagrams.map) so CI can flag drift (IaC readiness plan, item 32).
+2. **Legacy Excalidraw / PNG assets**, the earlier hand-built walkthrough canvas and rendered PNG sets. Kept as-is for reference and reuse; they are NOT maintained against code changes.
+
+## Tier-1 Mermaid suite (maintained)
+
+Split by concern, never one 15-stack hairball. Each file opens with a 3-sentence plain-English summary, then the diagram, then a legend. Conservative Mermaid subset only (`flowchart TD/LR` + `sequenceDiagram`, no experimental syntax) so GitHub's renderer version churn can't break them.
+
+| Diagram | Concern |
+|---|---|
+| [architecture-compute.md](architecture-compute.md) | User → surfaces → edge → ALB → Fargate → Bedrock; infra-only/internal-ALB variant |
+| [architecture-data.md](architecture-data.md) | S3 buckets, DDB tables grouped by purpose, KMS keys, secrets |
+| [architecture-messaging.md](architecture-messaging.md) | SQS queues, SNS topics, EventBridge Scheduler group + runtime schedules, consolidation spawner |
+| [architecture-security.md](architecture-security.md) | Trust boundaries: IAM-auth'd vs secret-auth'd vs external; kill-switch locations |
+| [request-lifecycle.md](request-lifecycle.md) | One Telegram message end-to-end, webhook → guardrailed Converse → tool loop → reply + audit |
+| [deploy-pipeline.md](deploy-pipeline.md) | Phased deploy: preflight → bootstrap-state + lock → image gate → stacks → secrets → seed → validate → manifest |
+| [rollback-classes.md](rollback-classes.md) | Image / infra / config / data rollback decision tree with preconditions, ending in verify |
+| [teardown-decision-tree.md](teardown-decision-tree.md) | Inventory → classify → typed confirm → ordered destruction → KMS gate → WORM residuals → break-glass |
+
+Ownership: `docs/diagrams.map` maps each diagram to the source paths it depicts (owner `@promptadvisers`). A CI gate will flag PRs that touch mapped components without touching their diagram.
+
+## Legacy assets (not maintained)
+
+The subfolders `architecture/`, `system-flow/`, and `os-vs-enterprise/` hold rendered PNG sets from the May 2026 visual pass, and the two `.excalidraw` files below are the editable canvases. They predate the Mermaid suite and are not updated when code changes; treat the Mermaid suite as authoritative where they disagree.
+
 ## system-walkthrough.excalidraw
 
 A story-style end-to-end of how the system works when someone says hi. Each microservice is personified with a friendly name + a one-line role.
