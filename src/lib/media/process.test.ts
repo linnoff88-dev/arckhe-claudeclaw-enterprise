@@ -6,12 +6,24 @@ const {
   ingestChatMediaMock,
   writeAuditMock,
   s3SendMock,
+  getConfigMock,
+  probeVideoMock,
+  extractKeyframesMock,
+  extractAudioTrackMock,
+  writeTempFileMock,
+  tempCleanupMock,
 } = vi.hoisted(() => ({
   killSwitchMock: vi.fn(),
   transcribeMock: vi.fn(),
   ingestChatMediaMock: vi.fn(),
   writeAuditMock: vi.fn(),
   s3SendMock: vi.fn(),
+  getConfigMock: vi.fn(),
+  probeVideoMock: vi.fn(),
+  extractKeyframesMock: vi.fn(),
+  extractAudioTrackMock: vi.fn(),
+  writeTempFileMock: vi.fn(),
+  tempCleanupMock: vi.fn(),
 }));
 
 vi.mock('../state/kill-switches-repo.js', () => ({
@@ -28,6 +40,15 @@ vi.mock('./chat-kb-ingest.js', () => ({
 }));
 vi.mock('../audit/audit-writer.js', () => ({
   writeAudit: writeAuditMock,
+}));
+vi.mock('../state/runtime-config-repo.js', () => ({
+  getConfig: getConfigMock,
+}));
+vi.mock('../video/frames.js', () => ({
+  probeVideo: probeVideoMock,
+  extractKeyframes: extractKeyframesMock,
+  extractAudioTrack: extractAudioTrackMock,
+  writeTempFile: writeTempFileMock,
 }));
 vi.mock('../observability/xray.js', () => ({
   captureAwsClient: <T,>(c: T): T => c,
@@ -62,11 +83,21 @@ function input(over: Record<string, unknown> = {}) {
   };
 }
 
+const JPEG_FRAME = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff]),
+  Buffer.alloc(8, 7),
+]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   killSwitchMock.mockResolvedValue({ active: false });
   s3SendMock.mockResolvedValue({});
   ingestChatMediaMock.mockResolvedValue(null);
+  getConfigMock.mockResolvedValue(undefined);
+  tempCleanupMock.mockResolvedValue(undefined);
+  writeTempFileMock.mockResolvedValue({ path: '/tmp/test.mp4', cleanup: tempCleanupMock });
+  probeVideoMock.mockResolvedValue({ durationSec: 12, width: 1280, height: 720 });
+  extractKeyframesMock.mockResolvedValue([JPEG_FRAME, JPEG_FRAME]);
 });
 
 describe('processMedia', () => {
@@ -142,12 +173,83 @@ describe('processMedia', () => {
     expect(out.ackText).toContain("Couldn't transcribe");
   });
 
-  it('videos are stored with a coming-soon ack (understanding lands next increment)', async () => {
+  it('videos get a transcript + keyframes and the transcript is KB-ingested', async () => {
+    transcribeMock.mockResolvedValue({ transcript: 'quarterly numbers look good', jobName: 'j2' });
+    ingestChatMediaMock.mockResolvedValue({
+      docId: 'chat-v',
+      scope: 'default',
+      chunks: 2,
+      deduped: false,
+    });
     const out = await processMedia(
       input({ kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4', bytes: Buffer.alloc(32, 3) }),
     );
-    expect(out.ackText).toContain("can't watch videos yet");
+    expect(out.blocks).toHaveLength(2);
+    expect(out.blocks[0]).toEqual(expect.objectContaining({ kind: 'image', format: 'jpeg' }));
+    expect(out.transcript).toBe('quarterly numbers look good');
+    expect(out.transcriptKind).toBe('video');
+    expect(out.ackText).toBe('');
+    // mp4 goes to Transcribe straight from the raw S3 URI
+    expect(transcribeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ mimeType: 'video/mp4', maxWaitMs: 180_000 }),
+    );
+    expect(ingestChatMediaMock).toHaveBeenCalledWith(
+      expect.objectContaining({ transcript: 'quarterly numbers look good', extraTags: ['video'] }),
+    );
+    expect(tempCleanupMock).toHaveBeenCalled();
+  });
+
+  it('video transcription failure degrades to frames-only', async () => {
+    transcribeMock.mockRejectedValue(new Error('transcribe down'));
+    const out = await processMedia(
+      input({ kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4', bytes: Buffer.alloc(32, 3) }),
+    );
+    expect(out.blocks).toHaveLength(2);
+    expect(out.transcript).toBeUndefined();
+    expect(out.ackText).toBe('');
+  });
+
+  it('unreadable video degrades to a stored ack', async () => {
+    probeVideoMock.mockRejectedValue(new Error('not a video'));
+    const out = await processMedia(
+      input({ kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4', bytes: Buffer.alloc(32, 3) }),
+    );
     expect(out.blocks).toHaveLength(0);
+    expect(out.ackText).toContain('ffprobe failed');
+  });
+
+  it('over-length videos skip the transcript but still extract frames', async () => {
+    probeVideoMock.mockResolvedValue({ durationSec: 99999, width: 1280, height: 720 });
+    const out = await processMedia(
+      input({ kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4', bytes: Buffer.alloc(32, 3) }),
+    );
+    expect(transcribeMock).not.toHaveBeenCalled();
+    expect(out.blocks).toHaveLength(2);
+  });
+
+  it('video processing honors its kill switch', async () => {
+    killSwitchMock.mockImplementation(async (name: string) => ({
+      active: name === 'video_processing_disabled',
+    }));
+    const out = await processMedia(
+      input({ kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4', bytes: Buffer.alloc(32, 3) }),
+    );
+    expect(out.blocks).toHaveLength(0);
+    expect(out.ackText).toContain('switched off');
+    expect(probeVideoMock).not.toHaveBeenCalled();
+  });
+
+  it('non-mp4 containers extract the audio track for Transcribe', async () => {
+    extractAudioTrackMock.mockResolvedValue(Buffer.alloc(64, 9));
+    transcribeMock.mockResolvedValue({ transcript: 'from a mov', jobName: 'j3' });
+    const out = await processMedia(
+      input({ kind: 'video', fileName: 'clip.mov', mimeType: 'video/quicktime', bytes: Buffer.alloc(32, 3) }),
+    );
+    expect(extractAudioTrackMock).toHaveBeenCalled();
+    expect(transcribeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ mimeType: 'audio/mp4' }),
+    );
+    expect(out.transcript).toBe('from a mov');
   });
 
   it('skips the raw S3 put when the object is pre-staged', async () => {

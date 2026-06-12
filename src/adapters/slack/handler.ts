@@ -398,7 +398,8 @@ async function handlePerAgentSlackEvent(
     }
     attachmentBlocks = fileResult.blocks;
     for (const t of fileResult.transcripts) {
-      userText = userText ? `${userText}\n\n[transcribed audio] ${t}` : t;
+      const label = t.kind === 'video' ? '[video transcript]' : '[transcribed audio]';
+      userText = userText ? `${userText}\n\n${label} ${t.text}` : t.text;
     }
     kbConfirmations.push(...fileResult.kbConfirmations, ...fileResult.acks);
     if (!userText) userText = 'What is this?';
@@ -588,7 +589,8 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
     }
     attachmentBlocks = fileResult.blocks;
     for (const t of fileResult.transcripts) {
-      userText = userText ? `${userText}\n\n[transcribed audio] ${t}` : t;
+      const label = t.kind === 'video' ? '[video transcript]' : '[transcribed audio]';
+      userText = userText ? `${userText}\n\n${label} ${t.text}` : t.text;
     }
     kbConfirmations.push(...fileResult.kbConfirmations, ...fileResult.acks);
     if (!userText) userText = 'What is this?';

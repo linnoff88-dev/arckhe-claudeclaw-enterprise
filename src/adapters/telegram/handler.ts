@@ -29,7 +29,7 @@ import { synthesize } from '../../lib/polly/synth.js';
 import { transcodeToOpusOgg } from '../../lib/audio/opus.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
-import { buildKbConfirmation } from '../../lib/media/process.js';
+import { buildKbConfirmation, stageLabel } from '../../lib/media/process.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
@@ -208,22 +208,47 @@ async function handleMessage(
     }
   }
 
+  // Streaming setup: post a placeholder, then edit it as text streams in.
+  // Posted BEFORE the media path so long-running media work (video
+  // transcription, frame extraction, KB indexing) can narrate progress by
+  // editing it — parity with the Slack placeholder-as-stage-indicator.
+  void sendChatAction(
+    botAgentId,
+    replyChatId,
+    attachment ? 'upload_document' : 'typing',
+  );
+  const placeholder = await sendMessage(botAgentId, replyChatId, '…', {
+    replyToMessageId: replyTo,
+  });
+  if (!placeholder.ok || !placeholder.messageId) {
+    logger.error({ chatId }, 'placeholder send failed; aborting turn');
+    return;
+  }
+  const placeholderId = placeholder.messageId;
+
   // Media path: download + store + decide if we can analyze inline. The
   // pipeline also auto-ingests documents into the knowledge base (scoped to
   // the picked agent), so the file is queryable later from any surface.
   let attachmentBlocks: AttachmentBlock[] = [];
   let kbConfirmation: string | undefined;
   if (attachment) {
-    void sendChatAction(botAgentId, replyChatId, 'upload_document');
+    const mediaFileName = attachment.fileName ?? attachment.kind;
     const media = await downloadAndStore(botAgentId, chatId, attachment, {
       targetAgentId,
+      onStage: (stage) =>
+        void editMessage(
+          botAgentId,
+          replyChatId,
+          placeholderId,
+          stageLabel(stage, mediaFileName),
+        ),
     });
     if (!media) {
-      await sendMessage(
+      await editMessage(
         botAgentId,
         replyChatId,
+        placeholderId,
         "I couldn't grab that file from Telegram. Try again?",
-        { replyToMessageId: replyTo },
       );
       return;
     }
@@ -231,17 +256,17 @@ async function handleMessage(
       // Non-analyzable media (large doc, transcribe failure) — ack + stop.
       // KB-only docs (docx/pptx/txt/…) land here too: the ack already
       // carries the "indexed, ask me anything" line.
-      await sendMessage(botAgentId, replyChatId, media.ackText, {
-        replyToMessageId: replyTo,
-      });
+      await editMessage(botAgentId, replyChatId, placeholderId, media.ackText);
       return;
     }
-    // Voice / audio with transcript: feed the transcript text into the
-    // agent loop as if the user had typed it. The transcript replaces
+    // Voice / audio / video with transcript: feed the transcript text into
+    // the agent loop as if the user had typed it. The transcript replaces
     // any caption — most voice notes don't have one anyway.
     if (media.transcript) {
+      const label =
+        media.transcriptKind === 'video' ? '[video transcript]' : '[transcribed audio]';
       userText = userText
-        ? `${userText}\n\n[transcribed audio] ${media.transcript}`
+        ? `${userText}\n\n${label} ${media.transcript}`
         : media.transcript;
     }
     // Analyzable media — inline blocks built by the shared pipeline.
@@ -253,18 +278,10 @@ async function handleMessage(
       );
     }
     if (!userText) userText = 'What is this?';
+    // Repaint back to "thinking" after the stage labels.
+    void editMessage(botAgentId, replyChatId, placeholderId, '…');
+    void sendChatAction(botAgentId, replyChatId, 'typing');
   }
-
-  // Streaming setup: post a placeholder, then edit it as text streams in.
-  void sendChatAction(botAgentId, replyChatId, 'typing');
-  const placeholder = await sendMessage(botAgentId, replyChatId, '…', {
-    replyToMessageId: replyTo,
-  });
-  if (!placeholder.ok || !placeholder.messageId) {
-    logger.error({ chatId }, 'placeholder send failed; aborting turn');
-    return;
-  }
-  const placeholderId = placeholder.messageId;
 
   // Per-chat agent config + model override
   const session = await getSession(targetAgentId, chatId);

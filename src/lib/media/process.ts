@@ -26,6 +26,13 @@ import {
 } from '../transcribe/transcriber.js';
 import { captureAwsClient } from '../observability/xray.js';
 import type { AttachmentBlock } from '../../agent/agent-loop.js';
+import { getConfig } from '../state/runtime-config-repo.js';
+import {
+  extractAudioTrack,
+  extractKeyframes,
+  probeVideo,
+  writeTempFile,
+} from '../video/frames.js';
 import {
   ingestChatMedia,
   ingestFormatFor,
@@ -35,6 +42,20 @@ import {
 
 export type { ChatSurface } from './chat-kb-ingest.js';
 export { buildKbConfirmation } from './chat-kb-ingest.js';
+
+/** Display copy for pipeline stages — surfaces edit their placeholder with it. */
+export function stageLabel(stage: MediaStage, fileName: string): string {
+  switch (stage) {
+    case 'storing':
+      return `📥 saving ${fileName}…`;
+    case 'transcribing':
+      return `🎙️ transcribing ${fileName}…`;
+    case 'extracting_frames':
+      return `🎞️ watching ${fileName}…`;
+    case 'indexing':
+      return `📚 indexing ${fileName} into the knowledge base…`;
+  }
+}
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const RAW_BUCKET = process.env.RAW_BUCKET ?? '';
@@ -206,7 +227,19 @@ export async function processMedia(
     }
   }
 
-  // 4. knowledge-base auto-ingest for document formats
+  // 3b. video -> transcript (Transcribe) + keyframes (ffmpeg)
+  let videoFailureAck: string | undefined;
+  if (input.kind === 'video') {
+    const v = await processVideo(input, s3Url, safeName, onStage);
+    blocks.push(...v.blocks);
+    if (v.transcript) {
+      transcript = v.transcript;
+      transcriptKind = 'video';
+    }
+    videoFailureAck = v.failureAck;
+  }
+
+  // 4. knowledge-base auto-ingest: document formats + video transcripts
   let kb: ChatKbIngestResult | null = null;
   if (input.kind === 'document' && ingestFormatFor(safeName)) {
     safeStage(onStage, 'indexing');
@@ -218,9 +251,25 @@ export async function processMedia(
       bytes,
       sourceS3Url: s3Url,
     });
+  } else if (input.kind === 'video' && transcript) {
+    safeStage(onStage, 'indexing');
+    kb = await ingestChatMedia({
+      targetAgentId: input.targetAgentId,
+      chatId: input.chatId,
+      surface: input.surface,
+      fileName: safeName,
+      transcript,
+      sourceS3Url: s3Url,
+      extraTags: ['video'],
+    });
   }
 
-  const ackText = buildAck(input.kind, safeName, bytes.length, blocks.length > 0, !!transcript, kb);
+  const ackText =
+    input.kind === 'video'
+      ? blocks.length > 0 || transcript
+        ? ''
+        : (videoFailureAck ?? `got the video (${Math.round(bytes.length / 1024)} KB), stored. Couldn't watch it just now — type out the question and I'll answer.`)
+      : buildAck(input.kind, safeName, bytes.length, blocks.length > 0, !!transcript, kb);
 
   void writeAudit({
     action: 'media_upload',
@@ -273,6 +322,161 @@ function safeStage(onStage: ((s: MediaStage) => void) | undefined, stage: MediaS
   }
 }
 
+// ── Video understanding ─────────────────────────────────────────────────────
+// Transcript via Amazon Transcribe (mp4/webm ingest natively from the raw S3
+// URI; other containers get an ffmpeg audio extraction first) + N evenly
+// spaced keyframes as inline image blocks, so the model "watched" the video.
+// Every failure degrades — frames without transcript, transcript without
+// frames, or a stored-only ack — never a failed turn.
+
+/** Bound concurrent in-task video jobs: bytes + temp file + frames are held
+ * in memory, so N simultaneous videos could stack ~150MB each on Fargate. */
+const MAX_CONCURRENT_VIDEO = 2;
+let activeVideoJobs = 0;
+
+const DEFAULT_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+const DEFAULT_VIDEO_MAX_DURATION_SEC = 600;
+const DEFAULT_VIDEO_FRAME_COUNT = 6;
+const DEFAULT_VIDEO_TRANSCRIBE_WAIT_MS = 180_000;
+
+interface VideoResult {
+  blocks: AttachmentBlock[];
+  transcript?: string;
+  /** Set when nothing usable came out — the user-facing reason. */
+  failureAck?: string;
+}
+
+async function processVideo(
+  input: RawMediaInput,
+  s3Url: string,
+  safeName: string,
+  onStage?: (stage: MediaStage) => void,
+): Promise<VideoResult> {
+  const killed = await isKillSwitchActive('video_processing_disabled');
+  const enabled = (await getConfig('media', 'video_enabled')) ?? '1';
+  if (killed.active || enabled === '0') {
+    return {
+      blocks: [],
+      failureAck: 'got the video, stored. Video understanding is switched off right now.',
+    };
+  }
+  const maxBytes = Number(
+    (await getConfig('media', 'video_max_bytes')) ?? DEFAULT_VIDEO_MAX_BYTES,
+  );
+  if (input.bytes.length > maxBytes) {
+    return {
+      blocks: [],
+      failureAck: `got the video (${Math.round(input.bytes.length / 1024 / 1024)} MB), stored — but it's over the ${Math.round(maxBytes / 1024 / 1024)} MB processing cap.`,
+    };
+  }
+  if (activeVideoJobs >= MAX_CONCURRENT_VIDEO) {
+    return {
+      blocks: [],
+      failureAck: "got the video, stored. I'm processing other videos right now — send it again in a minute.",
+    };
+  }
+
+  activeVideoJobs += 1;
+  let temp: { path: string; cleanup: () => Promise<void> } | null = null;
+  try {
+    const ext = safeName.includes('.') ? safeName.split('.').pop()! : 'mp4';
+    temp = await writeTempFile(input.bytes, ext);
+
+    const probe = await probeVideo(temp.path).catch(() => null);
+    if (!probe || probe.durationSec <= 0) {
+      return {
+        blocks: [],
+        failureAck: "got the video, stored. Couldn't read it as a video file (ffprobe failed).",
+      };
+    }
+    const maxDuration = Number(
+      (await getConfig('media', 'video_max_duration_sec')) ?? DEFAULT_VIDEO_MAX_DURATION_SEC,
+    );
+    const tooLong = probe.durationSec > maxDuration;
+
+    // Transcript — skipped for over-length videos (frames still extracted).
+    let transcript: string | undefined;
+    const mime = (input.mimeType ?? '').toLowerCase();
+    if (!tooLong && s3Url.startsWith('s3://') && process.env.CCE_TRANSCRIBE_DISABLED !== '1') {
+      safeStage(onStage, 'transcribing');
+      const maxWaitMs = Number(
+        (await getConfig('media', 'video_transcribe_max_wait_ms')) ?? DEFAULT_VIDEO_TRANSCRIBE_WAIT_MS,
+      );
+      try {
+        if (mime === 'video/mp4' || mime === 'video/webm' || /\.(mp4|webm)$/i.test(safeName)) {
+          // Transcribe ingests these containers natively from S3.
+          const result = await transcribeAudio({
+            s3Uri: s3Url,
+            mimeType: (mime === 'video/webm' ? 'video/webm' : 'video/mp4') as TranscribeMimeType,
+            jobNameSuffix: `${input.agentId}-${input.chatId}`,
+            maxWaitMs,
+          });
+          transcript = result.transcript || undefined;
+        } else {
+          // mov/mkv/avi: extract the audio track, stage it, then transcribe.
+          const audio = await extractAudioTrack(temp.path);
+          const audioKey = `${input.surface}/${input.chatId}/audio-${Date.now()}.mp4`;
+          await s3().send(
+            new PutObjectCommand({
+              Bucket: RAW_BUCKET,
+              Key: audioKey,
+              Body: audio,
+              ContentType: 'audio/mp4',
+            }),
+          );
+          const result = await transcribeAudio({
+            s3Uri: `s3://${RAW_BUCKET}/${audioKey}`,
+            mimeType: 'audio/mp4',
+            jobNameSuffix: `${input.agentId}-${input.chatId}`,
+            maxWaitMs,
+          });
+          transcript = result.transcript || undefined;
+        }
+      } catch (err) {
+        logger.warn(
+          {
+            surface: input.surface,
+            chatId: input.chatId,
+            errMessage: err instanceof Error ? err.message : String(err),
+          },
+          'video transcription failed; degrading to frames-only',
+        );
+      }
+    }
+
+    // Keyframes
+    safeStage(onStage, 'extracting_frames');
+    const frameCount = Math.max(
+      1,
+      Math.min(8, Number((await getConfig('media', 'video_frame_count')) ?? DEFAULT_VIDEO_FRAME_COUNT)),
+    );
+    const frames = await extractKeyframes(temp.path, probe.durationSec, {
+      count: frameCount,
+    }).catch(() => [] as Buffer[]);
+    const blocks: AttachmentBlock[] = frames.map((f) => ({
+      kind: 'image' as const,
+      format: 'jpeg' as const,
+      bytes: f,
+    }));
+
+    logger.info(
+      {
+        surface: input.surface,
+        chatId: input.chatId,
+        durationSec: Math.round(probe.durationSec),
+        frames: blocks.length,
+        transcriptLength: transcript?.length ?? 0,
+        tooLong,
+      },
+      'video processed',
+    );
+    return { blocks, transcript };
+  } finally {
+    activeVideoJobs -= 1;
+    if (temp) await temp.cleanup().catch(() => {});
+  }
+}
+
 function buildAck(
   kind: MediaKind,
   fileName: string,
@@ -301,10 +505,6 @@ function buildAck(
     // returning '' lets the handler swallow the ack and respond normally.
     if (hasTranscript) return '';
     return `got the ${kind} note (${kbSize} KB), stored. Couldn't transcribe it just now — type out the question and I'll answer.`;
-  }
-  if (kind === 'video') {
-    // Video understanding lands in the next increment; until then store+ack.
-    return `got the video (${kbSize} KB), stored. I can't watch videos yet — that's coming soon.`;
   }
   return `got the attachment, stored.`;
 }

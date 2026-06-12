@@ -56,6 +56,26 @@ export interface TelegramDocument {
   file_size?: number;
 }
 
+export interface TelegramVideo {
+  file_id: string;
+  file_unique_id: string;
+  width: number;
+  height: number;
+  duration: number;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
+/** Round "video message" recorded in-app. Always MP4, square, <=60s. */
+export interface TelegramVideoNote {
+  file_id: string;
+  file_unique_id: string;
+  length: number;
+  duration: number;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   date: number;
@@ -67,6 +87,8 @@ export interface TelegramMessage {
   voice?: TelegramVoice;
   audio?: TelegramAudio;
   document?: TelegramDocument;
+  video?: TelegramVideo;
+  video_note?: TelegramVideoNote;
   reply_to_message?: TelegramMessage;
 }
 
@@ -78,7 +100,7 @@ export interface TelegramUpdate {
 }
 
 export interface IncomingAttachment {
-  kind: 'photo' | 'voice' | 'audio' | 'document';
+  kind: 'photo' | 'voice' | 'audio' | 'document' | 'video';
   fileId: string;
   fileName?: string;
   mimeType?: string;

@@ -93,8 +93,8 @@ export async function downloadSlackFile(
 export interface SlackFilesResult {
   /** Inline multimodal blocks for the agent turn. */
   blocks: AttachmentBlock[];
-  /** Transcripts from voice/audio files. */
-  transcripts: string[];
+  /** Transcripts from voice/audio/video files. */
+  transcripts: Array<{ text: string; kind: 'audio' | 'video' }>;
   /** Ack lines for files that could not be analyzed inline (stored/KB-only). */
   acks: string[];
   /** Knowledge-base confirmations to post after the turn. */
@@ -141,23 +141,16 @@ export async function processSlackFiles(args: {
       (stage) => args.onStage?.(stage, dl.fileName),
     );
     out.blocks.push(...media.blocks);
-    if (media.transcript) out.transcripts.push(media.transcript);
+    if (media.transcript) {
+      out.transcripts.push({
+        text: media.transcript,
+        kind: media.transcriptKind ?? 'audio',
+      });
+    }
     if (media.ackText) out.acks.push(media.ackText);
     if (media.kb) out.kbConfirmations.push(buildKbConfirmation(media.kb, dl.fileName));
   }
   return out;
 }
 
-/** Display copy for pipeline stages, shown by editing the placeholder. */
-export function stageLabel(stage: MediaStage, fileName: string): string {
-  switch (stage) {
-    case 'storing':
-      return `📥 saving ${fileName}…`;
-    case 'transcribing':
-      return `🎙️ transcribing ${fileName}…`;
-    case 'extracting_frames':
-      return `🎞️ watching ${fileName}…`;
-    case 'indexing':
-      return `📚 indexing ${fileName} into the knowledge base…`;
-  }
-}
+export { stageLabel } from '../../lib/media/process.js';

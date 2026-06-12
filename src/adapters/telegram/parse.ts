@@ -50,6 +50,22 @@ export function parseUpdate(
       mimeType: msg.document.mime_type,
       size: msg.document.file_size,
     };
+  } else if (msg.video) {
+    attachment = {
+      kind: 'video',
+      fileId: msg.video.file_id,
+      fileName: msg.video.file_name,
+      mimeType: msg.video.mime_type ?? 'video/mp4',
+      size: msg.video.file_size,
+    };
+  } else if (msg.video_note) {
+    // Round in-app video message — always MP4.
+    attachment = {
+      kind: 'video',
+      fileId: msg.video_note.file_id,
+      mimeType: 'video/mp4',
+      size: msg.video_note.file_size,
+    };
   }
 
   if (!text && !attachment) return null;

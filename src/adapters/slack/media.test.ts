@@ -114,6 +114,7 @@ describe('processSlackFiles', () => {
       .mockResolvedValueOnce({
         blocks: [],
         transcript: 'hello from audio',
+        transcriptKind: 'audio',
         ackText: '',
         kb: null,
       });
@@ -125,7 +126,7 @@ describe('processSlackFiles', () => {
       chatId: 'owner:mark',
     });
     expect(out.blocks).toHaveLength(1);
-    expect(out.transcripts).toEqual(['hello from audio']);
+    expect(out.transcripts).toEqual([{ text: 'hello from audio', kind: 'audio' }]);
     expect(out.kbConfirmations).toEqual(['indexed report.pdf (4)']);
     expect(out.failed).toBe(0);
     expect(processMediaMock).toHaveBeenCalledWith(
