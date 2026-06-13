@@ -124,6 +124,77 @@ export async function updateMessage(
   }
 }
 
+/**
+ * Upload a file (generated images) to a channel via Slack's external-upload
+ * flow: files.getUploadURLExternal -> raw POST of the bytes ->
+ * files.completeUploadExternal (which shares it into the channel/thread).
+ * Requires the `files:write` bot scope. Honors slack_posting.
+ */
+export async function uploadFile(
+  channel: string,
+  file: { bytes: Buffer; filename: string; title?: string },
+  opts: { threadTs?: string; tokenOverride?: string } = {},
+): Promise<SlackPostResult> {
+  const token = opts.tokenOverride || botToken();
+  if (!token || token === 'REPLACE_ME') {
+    return { ok: false, error: 'slack token not configured' };
+  }
+  const posting = await isKillSwitchActive('slack_posting');
+  if (posting.active) {
+    logger.warn(
+      { channel, reason: posting.reason },
+      'slack_posting kill switch active; skipping uploadFile',
+    );
+    return { ok: false, error: 'slack_posting kill switch active' };
+  }
+  try {
+    // 1. reserve an upload URL
+    const urlResp = await fetch(
+      `https://slack.com/api/files.getUploadURLExternal?filename=${encodeURIComponent(file.filename)}&length=${file.bytes.length}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
+    );
+    const urlJson = (await urlResp.json()) as {
+      ok: boolean;
+      upload_url?: string;
+      file_id?: string;
+      error?: string;
+    };
+    if (!urlJson.ok || !urlJson.upload_url || !urlJson.file_id) {
+      return { ok: false, error: urlJson.error ?? 'getUploadURLExternal failed' };
+    }
+    // 2. post the raw bytes
+    const put = await fetch(urlJson.upload_url, {
+      method: 'POST',
+      body: new Uint8Array(file.bytes),
+    });
+    if (!put.ok) return { ok: false, error: `upload POST HTTP ${put.status}` };
+    // 3. complete + share into the channel
+    const complete = await fetch('https://slack.com/api/files.completeUploadExternal', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({
+        files: [{ id: urlJson.file_id, title: file.title ?? file.filename }],
+        channel_id: channel,
+        ...(opts.threadTs ? { thread_ts: opts.threadTs } : {}),
+      }),
+    });
+    const completeJson = (await complete.json()) as { ok: boolean; error?: string };
+    if (!completeJson.ok) {
+      logger.warn(
+        { channel, error: completeJson.error },
+        'slack files.completeUploadExternal failed (missing files:write scope?)',
+      );
+      return { ok: false, error: completeJson.error ?? 'completeUploadExternal failed' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Tiny convenience for typing-indicator-like UX: post an ephemeral first then update. */
 export function describeSenderError(error?: string): string {
   if (!error) return 'unknown error';

@@ -278,6 +278,60 @@ export async function sendVoice(
   }
 }
 
+/**
+ * Send a photo (generated images, video keyframes). Multipart per the Bot
+ * API spec — mirrors sendVoice, honors the telegram_posting kill switch.
+ */
+export async function sendPhoto(
+  agentId: string,
+  chatId: string | number,
+  photo: { bytes: Buffer; filename: string; contentType: string },
+  options: { replyToMessageId?: number; caption?: string } = {},
+): Promise<SendMessageResult> {
+  const token = getBotToken(agentId);
+  if (!token) {
+    return { ok: false, error: `no Telegram token for agent '${agentId}'` };
+  }
+  const posting = await isKillSwitchActive('telegram_posting');
+  if (posting.active) {
+    logger.warn(
+      { agentId, chatId },
+      'telegram_posting kill switch active; skipping sendPhoto',
+    );
+    return { ok: false, error: 'telegram_posting kill switch active' };
+  }
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (options.replyToMessageId) {
+    fd.append('reply_to_message_id', String(options.replyToMessageId));
+  }
+  if (options.caption) fd.append('caption', options.caption.slice(0, 1024));
+  fd.append(
+    'photo',
+    new Blob([new Uint8Array(photo.bytes)], { type: photo.contentType }),
+    photo.filename,
+  );
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: fd,
+    });
+    const json = (await r.json().catch(() => null)) as
+      | { ok?: boolean; result?: { message_id?: number }; description?: string }
+      | null;
+    if (!r.ok || !json?.ok) {
+      logger.warn(
+        { agentId, chatId, status: r.status, description: json?.description },
+        'telegram sendPhoto failed',
+      );
+      return { ok: false, error: json?.description ?? `HTTP ${r.status}` };
+    }
+    return { ok: true, messageId: json.result?.message_id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Test-only: reset the token cache so unit tests can mutate env between cases. */
 export function resetTokenCache(): void {
   cachedTokens = null;

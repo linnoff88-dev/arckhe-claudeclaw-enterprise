@@ -16,7 +16,7 @@
  * Telegram-specific download and delegates here.
  */
 
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { writeAudit } from '../audit/audit-writer.js';
 import { logger, truncateForLog } from '../../observability/logger.js';
 import { isKillSwitchActive } from '../state/kill-switches-repo.js';
@@ -42,6 +42,15 @@ import {
 
 export type { ChatSurface } from './chat-kb-ingest.js';
 export { buildKbConfirmation } from './chat-kb-ingest.js';
+
+/** Fetch a raw-bucket object (e.g. a generated image for native delivery). */
+export async function getRawObject(key: string, bucket?: string): Promise<Buffer> {
+  const b = bucket || RAW_BUCKET;
+  if (!b) throw new Error('RAW_BUCKET not configured');
+  const out = await s3().send(new GetObjectCommand({ Bucket: b, Key: key }));
+  if (!out.Body) throw new Error(`object not found: s3://${b}/${key}`);
+  return Buffer.from(await out.Body.transformToByteArray());
+}
 
 /** Classify a chat upload by MIME type — shared by Slack + dashboard. */
 export function kindForMime(mimeType?: string): MediaKind {

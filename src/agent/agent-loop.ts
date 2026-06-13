@@ -26,7 +26,7 @@ import {
 } from '../lib/bedrock/client.js';
 import { pickDefaultModel, turnCost, resolveModelInvocation } from '../lib/bedrock/models.js';
 import { loadAgent } from '../lib/config/agent-loader.js';
-import { tools } from '../lib/tools/registry.js';
+import { tools, type ToolMedia } from '../lib/tools/registry.js';
 import { mcpToolsFor, isMcpToolName, invokeMcpTool } from '../lib/mcp/mcp-tools.js';
 import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
@@ -208,6 +208,12 @@ export interface AgentTurnResponse {
    * safety note rather than attributing the words to the agent.
    */
   blocked?: boolean;
+  /**
+   * Binary artifacts tools produced this turn (generated images). Surfaces
+   * deliver them natively after the text reply — Telegram sendPhoto, Slack
+   * file upload, dashboard `image` SSE event. Capped at 4 per turn.
+   */
+  media?: ToolMedia[];
 }
 
 /** A guardrail intervention replaces the model output with a block message. */
@@ -634,6 +640,10 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   let toolCallCount = 0;
   let lastText = '';
   let lastStopReason = 'unknown';
+  // Binary artifacts (generated images) tools produce; delivered natively by
+  // the surface after the text reply. Capped to keep delivery bounded.
+  const turnMedia: ToolMedia[] = [];
+  const MAX_TURN_MEDIA = 4;
 
   const cacheEnabled = process.env.CCE_PROMPT_CACHE !== '0';
   const cachedSystem = cacheEnabled
@@ -724,6 +734,9 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
       const result = isMcpToolName(tu.name ?? '')
         ? await invokeMcpTool(tu.name ?? '', args, toolCtx)
         : await tools.invoke(tu.name ?? '', args, toolCtx);
+      if (result.media?.length) {
+        turnMedia.push(...result.media.slice(0, MAX_TURN_MEDIA - turnMedia.length));
+      }
       toolResults.push({
         toolResult: {
           toolUseId: tu.toolUseId ?? '',
@@ -863,5 +876,7 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
     outputTokens: totalOut,
     toolCallCount,
     blocked: wasBlocked,
+    // Suppress media delivery on guardrail-blocked turns.
+    ...(turnMedia.length > 0 && !wasBlocked ? { media: turnMedia } : {}),
   };
 }

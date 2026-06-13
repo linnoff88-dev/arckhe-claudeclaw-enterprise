@@ -42,6 +42,8 @@ import { writeAudit } from '../audit/audit-writer.js';
 import { logger } from '../../observability/logger.js';
 import { getDailyCostUsd, SpendIndeterminateError } from '../usage/token-tracker.js';
 import { getEffectiveCostCap } from '../state/cost-cap-repo.js';
+import { getConfig } from '../state/runtime-config-repo.js';
+import { checkAndConsumeStrict } from '../state/rate-limits-repo.js';
 import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
@@ -293,6 +295,28 @@ registerIfConfigured(
             isError: true,
           };
         }
+        const enabled = (await getConfig('images', 'enabled')) ?? '1';
+        if (enabled === '0') {
+          return { text: 'Image generation is switched off (images/enabled).', isError: true };
+        }
+        // Global per-day count guard, independent of the dollar cap: images
+        // are the easiest tool to burn money with, so a flat daily ceiling
+        // backstops runaway loops. Operator-tunable via images/daily_limit
+        // and the Rate Limits page (scope image_gen_daily).
+        const dailyLimit = Math.max(
+          1,
+          Number((await getConfig('images', 'daily_limit')) ?? 25),
+        );
+        const quota = await checkAndConsumeStrict('global', 'image_gen_daily', {
+          limit: dailyLimit,
+          windowSec: 86_400,
+        });
+        if (!quota.allowed) {
+          return {
+            text: `Daily image budget reached (${dailyLimit}/day). Try again tomorrow or raise images/daily_limit.`,
+            isError: true,
+          };
+        }
         // Image generation is ~30-100x the cost of a text turn, so the
         // cost-cap kill switch is re-checked here even though the agent
         // loop already checks it once per turn. A long-running tool
@@ -442,6 +466,19 @@ registerIfConfigured(
           });
           return {
             text: `Image (${mode}, ${width}x${height}). URL valid 24h:\n${url}`,
+            // The surface delivers the actual image (Telegram photo, Slack
+            // file upload, dashboard <img>) after the turn — the URL in the
+            // text is just the fallback.
+            media: [
+              {
+                kind: 'image',
+                s3Bucket: RAW_BUCKET,
+                s3Key: key,
+                contentType: 'image/png',
+                presignedUrl: url,
+                caption: prompt.slice(0, 200) || mode,
+              },
+            ],
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

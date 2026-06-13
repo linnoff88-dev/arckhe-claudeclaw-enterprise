@@ -21,11 +21,29 @@ export interface ToolContext {
   userId?: string;
 }
 
+/**
+ * A binary artifact a tool produced (e.g. a generated image). The model only
+ * sees `text`; media rides alongside so the SURFACE can deliver the real
+ * thing — a Telegram photo, a Slack file upload, an <img> in dashboard chat —
+ * instead of a bare presigned URL.
+ */
+export interface ToolMedia {
+  kind: 'image';
+  s3Bucket: string;
+  s3Key: string;
+  contentType: string;
+  /** Presigned GET, used by surfaces that render by URL (dashboard chat). */
+  presignedUrl?: string;
+  caption?: string;
+}
+
 export interface ToolResult {
   /** Free-form text returned to the model. */
   text: string;
   /** Mark this as an error result so the model knows. */
   isError?: boolean;
+  /** Binary artifacts for the surface to deliver after the turn. */
+  media?: ToolMedia[];
 }
 
 export interface ToolHandler {

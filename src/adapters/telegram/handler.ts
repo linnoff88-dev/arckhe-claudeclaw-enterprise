@@ -21,6 +21,7 @@ import {
   sendChatAction,
   editMessage,
   sendVoice,
+  sendPhoto,
   knownAgents,
 } from './send.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
@@ -29,7 +30,7 @@ import { synthesize } from '../../lib/polly/synth.js';
 import { transcodeToOpusOgg } from '../../lib/audio/opus.js';
 import type { IncomingAttachment, TelegramUpdate } from './types.js';
 import { downloadAndStore } from './media.js';
-import { buildKbConfirmation, stageLabel } from '../../lib/media/process.js';
+import { buildKbConfirmation, stageLabel, getRawObject } from '../../lib/media/process.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
@@ -352,6 +353,25 @@ async function handleMessage(
     // footer) so it survives footer flags and is visible at a glance.
     if (kbConfirmation && !result.blocked) {
       void sendMessage(botAgentId, replyChatId, kbConfirmation).catch(() => {});
+    }
+
+    // Generated images: deliver as real photos after the text reply. Fail
+    // soft — the presigned URL is already in the reply text as fallback.
+    for (const m of result.media ?? []) {
+      try {
+        const bytes = await getRawObject(m.s3Key, m.s3Bucket);
+        await sendPhoto(
+          botAgentId,
+          replyChatId,
+          { bytes, filename: 'image.png', contentType: m.contentType },
+          { caption: m.caption },
+        );
+      } catch (err) {
+        logger.warn(
+          { errMessage: err instanceof Error ? err.message : String(err), s3Key: m.s3Key },
+          'telegram image delivery failed; URL fallback remains in the reply',
+        );
+      }
     }
 
     // Voice reply: if the user spoke and TTS is enabled, follow up with

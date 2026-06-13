@@ -15,7 +15,7 @@ interface Agent { id: string; displayName: string; status: string }
 // red bubble (and as a " [error: ...]" suffix when text had already streamed)
 // instead of a silent blank reply. `kb` carries knowledge-base confirmations
 // ("Indexed report.pdf…") rendered as chips under the assistant bubble.
-interface Message { role: 'user' | 'assistant'; text: string; ts: number; error?: boolean; kb?: string[] }
+interface Message { role: 'user' | 'assistant'; text: string; ts: number; error?: boolean; kb?: string[]; images?: Array<{ url: string; caption: string }> }
 interface Model { label: string; id: string; contextWindow: number; family: string; isDefault: boolean }
 
 // Friendly names for the env-driven model labels the backend returns.
@@ -197,6 +197,7 @@ export function Chat() {
       // after the loop instead of pushing an empty assistant reply.
       let errorText = '';
       const kbChips: string[] = [];
+      const images: Array<{ url: string; caption: string }> = [];
       let curEvent = 'chunk'; // SSE without an event: line defaults to "message"; we treat bare data as a chunk
       let curData = '';
       let buffer = '';
@@ -234,6 +235,12 @@ export function Chat() {
             const k = JSON.parse(curData);
             if (k.text) kbChips.push(k.text);
           } catch { /* ignore malformed kb event */ }
+        } else if (curEvent === 'image') {
+          // { url, caption } — generated image, rendered inline under the reply.
+          try {
+            const im = JSON.parse(curData);
+            if (im.url) images.push({ url: im.url, caption: im.caption ?? '' });
+          } catch { /* ignore malformed image event */ }
         } else if (curEvent === 'error') {
           // Plain-text error message from the SSE writer; surfaced as an error bubble.
           errorText = curData;
@@ -289,6 +296,7 @@ export function Chat() {
         text: fullText,
         ts: Date.now() / 1000,
         ...(kbChips.length > 0 ? { kb: kbChips } : {}),
+        ...(images.length > 0 ? { images } : {}),
       }]);
     } catch {
       setMessages((prev) => [...prev, { role: 'assistant', text: 'Error: Failed to get response.', ts: Date.now() / 1000, error: true }]);
@@ -358,6 +366,20 @@ export function Chat() {
                     ? <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>
                     : <div class="chat-md break-words" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />)
                 : <pre class="whitespace-pre-wrap font-sans break-words">{m.text}</pre>}
+              {m.images && m.images.length > 0 && (
+                <div class="mt-2 space-y-2">
+                  {m.images.map((im, j) => (
+                    <a key={j} href={im.url} target="_blank" rel="noopener noreferrer" class="block">
+                      <img
+                        src={im.url}
+                        alt={im.caption || 'generated image'}
+                        class="rounded-lg border border-border max-w-full max-h-96"
+                        loading="lazy"
+                      />
+                    </a>
+                  ))}
+                </div>
+              )}
               {m.kb && m.kb.length > 0 && (
                 <div class="mt-2 space-y-1">
                   {m.kb.map((k, j) => (

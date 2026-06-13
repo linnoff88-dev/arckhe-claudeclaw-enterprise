@@ -20,9 +20,11 @@ import {
   parseInteractivePayload,
 } from './interactive-dispatch.js';
 import { isKillSwitchActive } from '../../lib/state/kill-switches-repo.js';
-import { postMessage, updateMessage, describeSenderError, defaultBotToken } from './send.js';
+import { postMessage, updateMessage, uploadFile, describeSenderError, defaultBotToken } from './send.js';
 import type { SlackEventCallback, SlackInbound } from './types.js';
 import { processSlackFiles, stageLabel } from './media.js';
+import { getRawObject } from '../../lib/media/process.js';
+import type { ToolMedia } from '../../lib/tools/registry.js';
 import { runAgentTurn, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { runCommand } from '../../agent/commands.js';
 import { pickAgent } from '../../agent/picker.js';
@@ -465,6 +467,9 @@ async function handlePerAgentSlackEvent(
       }).catch(() => {});
     }
 
+    // Generated images: upload as real Slack files (parity with Telegram).
+    await deliverSlackImages(channel, result.media, ev.thread_ts, botToken);
+
     const now = Math.floor(Date.now() / 1000);
     const spec = resolveModel(result.modelId);
     await appendTurns(agentId, chatId, [
@@ -655,6 +660,9 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       }).catch(() => {});
     }
 
+    // Generated images: upload as real Slack files (parity with Telegram).
+    await deliverSlackImages(channel, result.media, ev.thread_ts);
+
     // Guardrail-blocked exchanges are NOT persisted: keeping them poisoned the
     // session (the guardrail re-scans the whole transcript every turn, so one
     // blocked message blocked everything after it until /newchat).
@@ -674,6 +682,34 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
     const errMessage = err instanceof Error ? err.message : String(err);
     logger.error({ channel, agentId: targetAgentId, errMessage }, 'agent turn failed');
     await updateMessage(channel, placeholderTs, `Something went wrong: ${errMessage.slice(0, 300)}`);
+  }
+}
+
+/**
+ * Deliver generated images as native Slack file uploads after the text
+ * reply. Fail soft — the presigned URL stays in the reply text as fallback
+ * (and a missing files:write scope logs loudly inside uploadFile).
+ */
+async function deliverSlackImages(
+  channel: string,
+  media: ToolMedia[] | undefined,
+  threadTs?: string,
+  botToken?: string,
+): Promise<void> {
+  for (const m of media ?? []) {
+    try {
+      const bytes = await getRawObject(m.s3Key, m.s3Bucket);
+      await uploadFile(
+        channel,
+        { bytes, filename: 'image.png', title: m.caption },
+        { threadTs, ...(botToken ? { tokenOverride: botToken } : {}) },
+      );
+    } catch (err) {
+      logger.warn(
+        { errMessage: err instanceof Error ? err.message : String(err), s3Key: m.s3Key },
+        'slack image delivery failed; URL fallback remains in the reply',
+      );
+    }
   }
 }
 

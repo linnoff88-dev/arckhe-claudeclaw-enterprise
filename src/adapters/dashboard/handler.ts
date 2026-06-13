@@ -1676,6 +1676,16 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           for (const k of [...kbConfirmations, ...acks]) {
             await stream.writeSSE({ event: 'kb', data: JSON.stringify({ text: k }) });
           }
+          // Generated images: the browser renders the presigned URL directly
+          // (parity with Telegram sendPhoto / Slack file upload).
+          for (const m of result.media ?? []) {
+            if (m.presignedUrl) {
+              await stream.writeSSE({
+                event: 'image',
+                data: JSON.stringify({ url: m.presignedUrl, caption: m.caption ?? '' }),
+              });
+            }
+          }
         }
         // Guardrail-blocked exchanges are not persisted; a kept block notice
         // used to poison the session and re-trip the guardrail on every
