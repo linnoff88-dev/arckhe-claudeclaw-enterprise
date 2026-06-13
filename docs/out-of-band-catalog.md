@@ -26,6 +26,7 @@ the AWS account id, `<region>` the deploy region.
 | `managed-policy-iam-copilot` | IAM managed policy | `CCE-IamCopilot` | CLI (live-attached) |
 | `managed-policy-playground-nonanthropic` | IAM managed policy | `CCE-Playground-NonAnthropicInvoke` | CLI (live-attached) |
 | `managed-policy-cost-remediation` | IAM managed policy | `CCE-CostRemediation` | CLI (live-attached) |
+| `managed-policy-imagegen-stability` | IAM managed policy | `CCE-ImageGen-Stability` | CLI (live-attached) |
 
 Notes that matter for ordering:
 
@@ -42,9 +43,13 @@ Notes that matter for ordering:
 - **Runtime EventBridge schedules**: the schedules *inside* the group are app
   data. Teardown inventories and deletes them **before** deleting the group
   itself (`aws scheduler delete-schedule-group`) so deletion cannot wedge.
-- The **three managed policies** are detached from every entity before
+- The **four managed policies** are detached from every entity before
   deletion (IAM refuses to delete an attached policy). Detaching is also each
   feature's documented kill switch, so this path doubles as revocation.
+  `CCE-ImageGen-Stability` grants the task role `bedrock:InvokeModel` on
+  `arn:aws:bedrock:*::foundation-model/stability.*` (image generation moved off
+  the now-LEGACY Amazon Nova Canvas to an active Stability model in us-west-2);
+  detach it to revoke image generation entirely.
 
 ## App-owned but report-only
 

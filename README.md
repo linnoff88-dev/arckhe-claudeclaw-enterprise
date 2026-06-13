@@ -12,12 +12,13 @@ AI agents your team talks to in Slack and Telegram, running entirely in your AWS
 
 <!-- screenshot strip: docs/assets/screens/*.png, captured from the synthetic demo deployment at launch (plan item 37) -->
 
-- **Chat surfaces.** Slack (Events API, slash commands, per-user memory scoping, markdown-to-mrkdwn rendering) and Telegram (per-agent bots, voice notes in and out, photo + PDF multimodal), both with live tool-call status while the agent works.
-- **Mission Control dashboard.** A 26-tab SPA: Chat, Agents (editor + version history + surface connections), **War Room** (multi-agent sessions), **Knowledge** (vector search + ingest UI), **Compliance** (SOC 2 / HIPAA control scoring), Cost, Playground, Audit Log, Kill Switches, DLP, Security Posture with an AI IAM copilot, Members (team RBAC), and more.
+- **Chat surfaces.** Slack and Telegram (per-agent bots, slash commands, per-user memory scoping, live tool-call status), both with the full media pipeline: drop a PDF/DOCX/PPTX/audio and it is analyzed inline **and auto-ingested into the knowledge base** (queryable later from any surface); send a **video** and the agent watches it (Amazon Transcribe transcript + ffmpeg keyframes); voice notes in and out; generated images delivered as real photos / file uploads. The same human talking across Slack and Telegram is **one continuous conversation** (cross-surface session legibility).
+- **Mission Control dashboard.** A 26-tab SPA: Chat (with file/image attachments), Agents (editor + version history + surface connections + a **template gallery** of pre-built vertical agents), **War Room** (multi-agent sessions), **Knowledge** (vector search + ingest UI), **Scheduled Tasks** (create/edit proactive routines), **Integrations** (one-click OAuth Connect for Slack + Salesforce), **Compliance** (SOC 2 / HIPAA control scoring), Cost, Playground, Audit Log, Kill Switches, DLP, Security Posture with an AI IAM copilot, Members (team RBAC), and more.
 - **Jarvis.** A browser voice co-pilot (Amazon Nova Sonic bidirectional streaming) with a fail-closed role manifest.
-- **Knowledge ingest.** PDF, DOCX, PPTX, HTML, Markdown, text, and audio in; Titan embeddings + S3 Vectors out; citation-bearing retrieval as a model tool.
+- **Knowledge ingest.** PDF, DOCX, PPTX, HTML, Markdown, text, audio, and video transcripts in — from the dashboard **or any chat surface**; Titan embeddings + S3 Vectors out; citation-bearing retrieval as a model tool.
+- **Proactive + collaborative agents.** Schedule a recurring brief that arrives in your pocket ("brief me every morning at 8"), and let one agent ask another mid-turn (`ask_agent`) and relay the answer.
 - **Cost guardrails.** A daily Bedrock spend cap that fails closed, AWS Budget + Cost Anomaly Detection, a live Cost tab with a waste scanner, and per-tier defaults so a hobby install cannot surprise you.
-- **Operations built in.** 37 runtime kill switches, an immutable dual-write audit log, a synthetic canary, 9 CloudWatch alarms, daily DynamoDB exports, and drift detection.
+- **Operations built in.** 42 runtime kill switches, an immutable dual-write audit log, a synthetic canary, 9 CloudWatch alarms, daily DynamoDB exports, and drift detection.
 
 ## Table of contents
 
@@ -48,7 +49,10 @@ Grouped by mechanism, so you know where each step actually happens. `npm run doc
 
 - **Anthropic Claude**: always required.
 - **Titan Embed v2**: only if knowledge ingest is enabled.
-- **Nova Canvas / Nova Sonic**: only if image generation / Jarvis voice are enabled. Setup defaults console-grant-heavy features OFF at T0/T1 so a first deploy needs only Claude (plus Titan if you enable knowledge).
+- **Nova Sonic**: only if Jarvis voice is enabled.
+- **Image generation** runs on a **Stability** text-to-image model (`stability.stable-image-core-v1:1`), which on Bedrock is **us-west-2-only** and **active** — Amazon's own image models (Nova Canvas, Titan Image) went provider-LEGACY in mid-2026 and Bedrock refuses them for new callers. Enabling image gen grants `bedrock:InvokeModel` on `stability.*` (see [docs/out-of-band-catalog.md](docs/out-of-band-catalog.md)); first use auto-creates a $0-subscription AWS Marketplace agreement (metered per image, ~$0.04). It still runs inside Bedrock — prompts are not used to train the provider's models. Override with `BEDROCK_IMAGE_MODEL` / `BEDROCK_IMAGE_REGION`.
+
+Setup defaults console-grant-heavy features OFF at T0/T1 so a first deploy needs only Claude (plus Titan if you enable knowledge).
 
 **[CLI] Local machine and AWS account.**
 
@@ -130,7 +134,7 @@ The claim "runs entirely in your AWS account" is backed with specifics in [docs/
 - **Secrets:** placeholders in CDK templates, real values populated post-deploy into Secrets Manager with per-deploy staging labels; secret material never appears in synth output.
 - **Surface auth:** Slack HMAC with a 5-minute replay window; Telegram webhook secret token; capability-based dashboard auth.
 - **Model safety:** a Bedrock Guardrail on every Converse call (20 PII entity types, 6 content filters), plus an outbound PII gate on web-search queries.
-- **Runtime control:** 37 kill switches in DynamoDB (the [runbook](docs/runbooks/kill-switches.md) shows how to trip one in seconds) and a daily cost cap that fails closed.
+- **Runtime control:** 42 kill switches in DynamoDB (the [runbook](docs/runbooks/kill-switches.md) shows how to trip one in seconds) and a daily cost cap that fails closed.
 - **Tiered hardening:** WAFv2 on the ALB at T2+; GuardDuty and AWS Config at T3.
 - **Drift stays loud:** an opt-in daily drift-watch worker runs CloudFormation drift detection across the stacks, and CI runs a scheduled `cdk diff` gate; resources applied out-of-band are cataloged in [docs/out-of-band-catalog.md](docs/out-of-band-catalog.md) so nothing is invisible to verify or teardown.
 - **The IAM copilot's write path is off by default** (runtime-config `iam/apply_enabled`), refuses the orchestrator's own and CDK roles, and is fully audited; detach its managed policy to revoke the capability entirely.
@@ -179,28 +183,30 @@ If the state bucket itself is lost, teardown still runs in a break-glass degrade
 
 ## Agent tools and add-ons
 
-26 tools register at boot; add-ons register only when their key or config is present, each paired with a kill switch, and the orchestrator logs a one-line skip for anything unconfigured.
+28 built-in tools register at boot; capability add-ons register only when their key or config is present, each paired with a kill switch, and the orchestrator logs a one-line skip for anything unconfigured.
 
 | Add-on | Required | Kill switch |
 |---|---|---|
-| Image generation (Nova Canvas) | Bedrock grant only, no vendor key | `image_gen_disabled` |
+| Image generation (Stability on Bedrock, us-west-2) | Bedrock grant on `stability.*`, no vendor key | `image_gen_disabled` |
 | Document generation (PDF/DOCX/XLSX) | nothing | `document_gen_disabled` |
 | Voice replies (Polly TTS) | nothing | `tts_disabled` |
 | Email send (SES) | `CCE_EMAIL_FROM` + verified sender | `email_send_disabled` |
 | Web search | a Tavily / Brave / Exa / Serper key (adapter picks the first configured) | `web_search_disabled` |
+| Salesforce (SOQL + record CRUD) | an OAuth connection (Integrations → Connect Salesforce) | `salesforce_disabled` |
 
 <details>
 <summary>The full built-in tool catalog</summary>
 
 - `get_time`, `list_agents`: boring but useful
 - `add_memory`, `list_memories`, `search_memories`, `forget_memory`: per-(agent, chat) long-term recall; top memories auto-inject into every turn
-- `s3_vectors_search`, `ingest_document`: Titan v2 embeddings, paragraph-aware chunking, citation-bearing retrieval
+- `s3_vectors_search`, `ingest_document`: Titan v2 embeddings, paragraph-aware chunking, citation-bearing retrieval; files dropped in chat auto-ingest here too
 - `dynamodb_query`: allowlisted-table reads with per-table caps
-- `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`: one-shot reminders + recurring jobs
+- `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`: one-shot reminders + recurring jobs (wall-clock + timezone aware; also creatable/editable from the Scheduled Tasks tab, with a delivery target so a "morning brief" reaches Telegram/Slack)
+- `ask_agent`: ask another agent a question and wait for its answer in this turn (synchronous delegation; depth-capped)
 - `send_dm`, `read_inbox`: inter-agent messaging, queued into the recipient's next turn
 - `log_to_hive`, `search_hive`: cross-agent shared scratchpad
 - `create_mission`, `list_missions`, `update_mission`: tracked work units with auto-assigned owners
-- `generate_image`, `generate_document`, `send_email`, `web_search`: the add-ons above
+- `generate_image`, `generate_document`, `send_email`, `web_search`, `salesforce_query`, `salesforce_record`: the add-ons above
 - `start_identity_claim`, `complete_identity_claim`: link one person across Slack/Telegram/web
 - `forget_me`: GDPR-style purge for the current chat (an audit row stays with a pre-delete sha256)
 
@@ -219,7 +225,7 @@ Everything under `/api/*`, capability-gated (viewer / analyst / operator / admin
 |---|---|---|
 | `/api/auth/login`, `/verify`, `/logout`, `/invite/:token`(+`/accept`) | GET, POST | Magic-link login, token verify, logout, invite accept |
 | `/api/whoami` | GET | Current principal + role + capabilities |
-| `/api/agents` (+`/create`, `/validate-id`, `/templates`, `/:id`, `/:id/activate`, `/:id/deactivate`) | GET, POST, PATCH, DELETE | Agent CRUD + activation |
+| `/api/agents` (+`/create`, `/validate-id`, `/templates`(+`/:id`), `/:id`, `/:id/activate`, `/:id/deactivate`) | GET, POST, PATCH, DELETE | Agent CRUD + activation; template gallery (list + full prompt preview) |
 | `/api/agents/:id/file`, `/history`, `/history/:revId` | GET, PUT | Agent CLAUDE.md read/save + revision history |
 | `/api/agents/:id/{telegram,slack}/{validate-token,connect,disconnect}` | GET, POST | Per-agent surface connections; `/slack/manifest` returns the app manifest |
 | `/api/agents/health`, `/:id/health` | GET | Per-agent health rollup |
@@ -239,10 +245,11 @@ Everything under `/api/*`, capability-gated (viewer / analyst / operator / admin
 | `/api/panic`(+`/restore`,`/force-release`) | GET, POST | Global panic stop |
 | `/api/rate-limits/:key/{policy,usage,reset}` | GET, POST | Per-key rate limits |
 | `/api/alerts/subscribe`, `/subscriptions`(+`/:email`) | GET, POST, DELETE | Ops-alert recipients |
-| `/api/integrations`(+`/secrets-posture`) | GET | Integration inventory + secrets posture |
+| `/api/integrations`(+`/secrets-posture`,`/mcp`) | GET, PUT | Integration inventory, secrets posture, MCP server registry |
+| `/api/oauth/:provider/start`(admin), `/oauth/callback`, `/oauth/status`, `/oauth/:provider/credentials` | GET, POST, PUT | One-click OAuth Connect (Slack + Salesforce); state-signed callback, redacted status |
 | `/api/memories`, `/api/hive` | GET | Memories for a `?chatId`; Hive Mind notes |
 | `/api/missions`(+`/:owner/:id/status`,`/reassign`) | GET, POST | Mission kanban |
-| `/api/scheduled`(+`/:agentId/:taskId`), `/api/inbox` | GET, DELETE | Scheduled tasks; inter-agent inbox |
+| `/api/scheduled`(+`/:agentId/:taskId`), `/api/inbox` | GET, POST, PUT, DELETE | Scheduled tasks (create/edit/cancel); inter-agent inbox |
 | `/api/vectors`(+`/search`,`/answer`,`/upload-url`,`/:scope/:docId`), `/api/ingest`(+`/stream`) | GET, POST, DELETE | Vector index ops; presigned upload (WAF 8 KB bypass) |
 | `/api/warroom`(+`/:id`,`/history`,`/turn`,`/stream`,`/participants`,`/end`) | GET, POST | Multi-agent War Room (SSE) |
 | `/api/jarvis/{manifest,text-turn,ws-ticket,canary/:tokenHash}` | GET, POST, DELETE | Voice co-pilot |
@@ -303,7 +310,7 @@ Dockerfile              multi-stage, ARM64, non-root, healthcheck
 
 ## Acknowledgements
 
-- Built on AWS [Bedrock](https://aws.amazon.com/bedrock/) (Anthropic Claude, Titan Embed v2, Amazon Nova Canvas + Nova Sonic).
+- Built on AWS [Bedrock](https://aws.amazon.com/bedrock/) (Anthropic Claude, Titan Embed v2, Amazon Nova Sonic, Amazon Transcribe, and Stability Stable Image Core for image generation).
 - Inherits design opinions from [ClaudeClaw OS](https://github.com/earlyaidopters/claudeclaw-os): where OS is feature-maximalist, Enterprise is reduction-maximalist. Every feature must answer a real question shape or remove an operational risk, and be a must rather than a nice; otherwise it is deferred to a higher tier or dropped.
 
 ## License
