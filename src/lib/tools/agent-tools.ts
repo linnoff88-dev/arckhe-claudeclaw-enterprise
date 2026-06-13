@@ -23,6 +23,9 @@ import {
   searchHiveText,
 } from '../state/hive-mind-repo.js';
 import { listKnownAgents } from '../config/agent-loader.js';
+import { getConfig } from '../state/runtime-config-repo.js';
+import { writeAudit } from '../audit/audit-writer.js';
+import { logger } from '../../observability/logger.js';
 
 function spec(name: string, description: string, schema: unknown): BedrockTool {
   return {
@@ -34,6 +37,121 @@ function spec(name: string, description: string, schema: unknown): BedrockTool {
     },
   };
 }
+
+// ── ask_agent: synchronous delegation ───────────────────────────────────────
+// Unlike send_dm (fire-and-forget inbox), ask_agent runs a one-shot turn for
+// the target agent INSIDE this turn and returns its answer — "ask @research
+// to dig into this" from any chat surface. Guards (each unit-tested):
+//   1. delegation/enabled runtime flag (default on; 30s-propagation kill)
+//   2. hard recursion cap: depth 1 (the nested turn's ask_agent refuses)
+//   3. no self-ask; target must exist and pass delegation/allowed_agents
+//   4. input <= 2000 chars; reply truncated to delegation/max_reply_chars
+// The nested turn re-runs cost-cap / guardrail / rate limits for free, and
+// its usage is attributed to the TARGET agent under a delegation: chatId.
+tools.register('ask_agent', {
+  spec: spec(
+    'ask_agent',
+    'Ask another agent a question and wait for its answer in this turn. Use when the user wants another agent\'s expertise NOW ("ask research to dig into this"). For fire-and-forget handoffs or FYIs use send_dm instead.',
+    {
+      type: 'object',
+      required: ['to_agent', 'question'],
+      properties: {
+        to_agent: {
+          type: 'string',
+          description: 'The agent id to ask (e.g. "research", "ops").',
+        },
+        question: {
+          type: 'string',
+          description:
+            'The question or subtask. Be self-contained — the target agent cannot see this conversation.',
+        },
+        context: {
+          type: 'string',
+          description: 'Optional background the target agent needs (it has no access to this chat).',
+        },
+      },
+    },
+  ),
+  async invoke(args, ctx) {
+    const enabled = (await getConfig('delegation', 'enabled')) ?? '1';
+    if (enabled === '0') {
+      return { text: 'Agent delegation is switched off (delegation/enabled).', isError: true };
+    }
+    if ((ctx.delegationDepth ?? 0) >= 1) {
+      return {
+        text: 'Delegation depth limit reached — answer with what you have instead of asking further agents.',
+        isError: true,
+      };
+    }
+    const toAgent = String(args.to_agent ?? '').trim();
+    const question = String(args.question ?? '').trim();
+    const context = String(args.context ?? '').trim();
+    if (!toAgent || !question) {
+      return { text: 'to_agent and question are required', isError: true };
+    }
+    if (toAgent === ctx.agentId) {
+      return { text: 'You cannot ask yourself — answer directly.', isError: true };
+    }
+    if (!listKnownAgents().includes(toAgent)) {
+      return {
+        text: `Unknown agent "${toAgent}". Known agents: ${listKnownAgents().join(', ')}`,
+        isError: true,
+      };
+    }
+    const allowed = (await getConfig('delegation', 'allowed_agents')) ?? '*';
+    if (allowed !== '*') {
+      const list = allowed.split(',').map((s) => s.trim()).filter(Boolean);
+      if (!list.includes(toAgent)) {
+        return { text: `Delegation to "${toAgent}" is not allowed (delegation/allowed_agents).`, isError: true };
+      }
+    }
+    if (question.length + context.length > 2000) {
+      return { text: 'question + context must be under 2000 characters', isError: true };
+    }
+    // Dynamic import keeps module init order independent of the agent loop.
+    const { runAgentTurn } = await import('../../agent/agent-loop.js');
+    const t0 = Date.now();
+    try {
+      const result = await runAgentTurn({
+        agentId: toAgent,
+        // Isolated namespace: keeps the nested turn out of any user session
+        // and makes its cost/audit rows trivially attributable.
+        chatId: `delegation:${ctx.agentId}:${ctx.chatId}`.slice(0, 100),
+        userText: context
+          ? `${question}\n\nContext from ${ctx.agentId}: ${context}`
+          : question,
+        history: [], // stateless one-shot; nothing is persisted afterwards
+        surface: 'system',
+        delegationDepth: (ctx.delegationDepth ?? 0) + 1,
+      });
+      const maxChars = Math.max(200, Number((await getConfig('delegation', 'max_reply_chars')) ?? 2400));
+      const reply = result.text.length > maxChars
+        ? `${result.text.slice(0, maxChars)}…`
+        : result.text;
+      void writeAudit({
+        action: 'agent_delegation',
+        agentId: ctx.agentId,
+        chatId: ctx.chatId,
+        toolName: 'ask_agent',
+        detail: {
+          toAgent,
+          costUsd: result.costUsd,
+          latencyMs: Date.now() - t0,
+          blocked: result.blocked ?? false,
+        },
+        result: result.blocked ? 'blocked' : 'ok',
+      });
+      if (result.blocked) {
+        return { text: `${toAgent} could not answer (response was blocked).`, isError: true };
+      }
+      return { text: `${toAgent} answered:\n${reply}` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn({ toAgent, errMessage: msg }, 'ask_agent delegation failed');
+      return { text: `Asking ${toAgent} failed: ${msg}`, isError: true };
+    }
+  },
+});
 
 tools.register('send_dm', {
   spec: spec(

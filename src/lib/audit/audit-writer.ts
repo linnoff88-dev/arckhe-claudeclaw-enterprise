@@ -174,7 +174,10 @@ export interface AuditEvent {
     | 'mcp_servers_updated'
     // Dashboard scheduled-task CRUD (proactive routines).
     | 'scheduled_task_created'
-    | 'scheduled_task_updated';
+    | 'scheduled_task_updated'
+    // ask_agent synchronous delegation (cost lands on the target agent under
+    // a delegation: chatId; this entry records the ASKING side).
+    | 'agent_delegation';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */

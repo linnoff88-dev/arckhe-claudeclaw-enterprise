@@ -10,8 +10,14 @@
 
 import { MCP_TOOL_PREFIX } from '../mcp/mcp-tools.js';
 
+/** Hand-mapped names where the de-mangled form reads poorly in live status. */
+const SPECIAL: Record<string, string> = {
+  ask_agent: 'Asking another agent',
+};
+
 export function humanizeToolName(raw: string): string {
   if (!raw) return 'a tool';
+  if (SPECIAL[raw]) return SPECIAL[raw];
   if (raw.startsWith(MCP_TOOL_PREFIX)) {
     const rest = raw.slice(MCP_TOOL_PREFIX.length);
     const sep = rest.indexOf('__');
