@@ -67,6 +67,14 @@ export interface Turn {
   role: 'user' | 'assistant';
   text: string;
   ts: number; // epoch seconds
+  /**
+   * Which surface produced this turn. Optional (older stored turns lack it).
+   * Stamped centrally by appendTurns from enrichment.surface. For
+   * owner-aliased/claimed principals, Telegram and Slack write into the SAME
+   * session row — the per-turn tag is what makes that merged transcript
+   * legible to the model (see buildCrossSurfaceNote in agent-loop).
+   */
+  surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
 }
 
 export interface Session {
@@ -149,10 +157,15 @@ export interface SessionEnrichment {
 export async function appendTurns(
   agentId: string,
   chatId: string,
-  newTurns: Turn[],
+  turnsIn: Turn[],
   usage?: ContextUsage,
   enrichment?: SessionEnrichment,
 ): Promise<void> {
+  // Stamp each turn with the producing surface (from the enrichment every
+  // call site already passes) so merged cross-surface sessions stay legible.
+  const newTurns = enrichment?.surface
+    ? turnsIn.map((t) => (t.surface ? t : { ...t, surface: enrichment.surface }))
+    : turnsIn;
   const existing = await getSession(agentId, chatId);
   const combined = [...(existing?.turns ?? []), ...newTurns];
   const merged = combined.slice(-MAX_TURNS);

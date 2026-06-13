@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { resolveOwnerChatId } from './owner-alias.js';
+import { resolveOwnerChatId, isPrincipalScopedChatId } from './owner-alias.js';
 
 const ORIGINAL_ENV: Record<string, string | undefined> = {};
 const KEYS = [
   'CCE_OWNER_TELEGRAM_CHATS',
   'CCE_OWNER_SLACK_USERS',
+  'CCE_OWNER_DASHBOARD_EMAILS',
   'CCE_OWNER_LABEL',
 ] as const;
 
@@ -76,5 +77,24 @@ describe('resolveOwnerChatId', () => {
   it('treats undefined identifier as no match', () => {
     process.env.CCE_OWNER_SLACK_USERS = 'U_ABC';
     expect(resolveOwnerChatId('slack', undefined)).toBeNull();
+  });
+
+  it('maps a configured dashboard email case-insensitively', () => {
+    process.env.CCE_OWNER_DASHBOARD_EMAILS = 'Boss@Example.com, two@example.com';
+    process.env.CCE_OWNER_LABEL = 'mark';
+    expect(resolveOwnerChatId('dashboard', 'boss@example.com')).toBe('owner:mark');
+    expect(resolveOwnerChatId('dashboard', 'BOSS@EXAMPLE.COM')).toBe('owner:mark');
+    expect(resolveOwnerChatId('dashboard', 'other@example.com')).toBeNull();
+    expect(resolveOwnerChatId('dashboard', undefined)).toBeNull();
+  });
+});
+
+describe('isPrincipalScopedChatId', () => {
+  it('accepts only owner/user scoped ids — never channel or dashboard sessions', () => {
+    expect(isPrincipalScopedChatId('owner:mark')).toBe(true);
+    expect(isPrincipalScopedChatId('user:abc-123')).toBe(true);
+    expect(isPrincipalScopedChatId('slack:C0123:U0456')).toBe(false);
+    expect(isPrincipalScopedChatId('dashboard:171234')).toBe(false);
+    expect(isPrincipalScopedChatId('12345678')).toBe(false);
   });
 });

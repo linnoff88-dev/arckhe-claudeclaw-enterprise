@@ -81,6 +81,7 @@ import {
 } from '../../lib/state/kill-switches-repo.js';
 import { runAgentTurn, KillSwitchActiveError, CostCapExceededError, type AttachmentBlock } from '../../agent/agent-loop.js';
 import { processMedia, buildKbConfirmation, kindForMime, stageLabel } from '../../lib/media/process.js';
+import { resolveOwnerChatId, isPrincipalScopedChatId } from '../../lib/identity/owner-alias.js';
 import { runCommand } from '../../agent/commands.js';
 import { listAvailableModels, pickDefaultModel, resolveModel } from '../../lib/bedrock/models.js';
 import { converseTurn } from '../../lib/bedrock/client.js';
@@ -1629,6 +1630,46 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       }
       if (rawAttachments.length > 0 && !userText) userText = 'What is this?';
 
+      // Cross-surface peek (flag default OFF): when the authenticated member
+      // is a configured owner (CCE_OWNER_DASHBOARD_EMAILS), inject their
+      // recent Telegram/Slack conversation with this agent as READ-ONLY
+      // context. Dashboard turns still persist under the dashboard: chatId —
+      // the owner session is never written from here (write containment).
+      // The peek source is hard-limited to principal-scoped chatIds; a Slack
+      // channel session can never leak in.
+      let peekNote: string | undefined;
+      try {
+        if ((await getConfig('sessions', 'cross_surface_peek')) === '1') {
+          const principal = getPrincipal(c);
+          const email = principal?.userId
+            ? (await getUser(principal.userId))?.emailLower
+            : undefined;
+          const ownerChat = resolveOwnerChatId('dashboard', email);
+          if (ownerChat && isPrincipalScopedChatId(ownerChat)) {
+            const peekTurns = Math.max(
+              1,
+              Math.min(10, Number((await getConfig('sessions', 'cross_surface_peek_turns')) ?? 6)),
+            );
+            const ownerSession = await getSession(agentId, ownerChat);
+            const recent = (ownerSession?.turns ?? []).slice(-peekTurns);
+            if (recent.length > 0) {
+              // Neutralize angle brackets exactly like the hive block so a
+              // chat message can't close </other_surfaces> and inject
+              // pseudo-structure into the system prompt.
+              const lines = recent
+                .map((t) => {
+                  const safe = t.text.slice(0, 240).replace(/</g, '‹').replace(/>/g, '›');
+                  return `- [${t.surface ?? 'chat'}] ${t.role === 'user' ? 'user' : 'you'}: ${safe}`;
+                })
+                .join('\n');
+              peekNote = `<other_surfaces>\nThe same person's recent conversation with you on other chat surfaces (read-only background):\n${lines}\n</other_surfaces>`;
+            }
+          }
+        }
+      } catch {
+        // Peek is best-effort context; never fail the turn over it.
+      }
+
       const session = await getSession(agentId, chatId);
       const history = session?.turns ?? [];
       // Per-turn model: an explicit picker choice wins, else the chat's sticky
@@ -1647,6 +1688,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
           surface: 'dashboard',
           userId: dashboardIdentity(c),
           ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
+          ...(peekNote ? { systemNote: peekNote } : {}),
           onChunk: (cumulative) => {
             // fire and forget; await would serialize the stream
             void stream.writeSSE({ event: 'chunk', data: cumulative });

@@ -30,6 +30,7 @@ import { tools, type ToolMedia } from '../lib/tools/registry.js';
 import { mcpToolsFor, isMcpToolName, invokeMcpTool } from '../lib/mcp/mcp-tools.js';
 import { logger, truncateForLog } from '../observability/logger.js';
 import type { Turn } from '../lib/state/sessions-repo.js';
+import { getConfig } from '../lib/state/runtime-config-repo.js';
 import { isKillSwitchActive } from '../lib/state/kill-switches-repo.js';
 import { buildMemoryContext } from '../lib/memory/context-builder.js';
 import { listInbox, markStatus } from '../lib/state/inter-agent-tasks-repo.js';
@@ -133,11 +134,45 @@ const BASE_CONDUCT = [
   '- Format for a phone screen: short paragraphs, and for a list of records give each its own short line or a small card (a bold title, then the key facts) — never a Markdown table, which renders as raw pipes on mobile.',
 ].join('\n');
 
+/**
+ * When a session's history interleaves turns from more than one surface
+ * (owner-aliased/claimed principals share one session row across Telegram,
+ * Slack, and — when peeked — the dashboard), emit a small system-prompt note
+ * that makes the merge legible: the model should treat it as one continuous
+ * conversation and not re-introduce itself per surface. Pure; ≤~120 tokens.
+ */
+export function buildCrossSurfaceNote(
+  history: Turn[],
+  currentSurface: string | undefined,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): string | undefined {
+  if (!currentSurface) return undefined;
+  const others = new Map<string, number>(); // surface -> most recent ts
+  for (const t of history) {
+    if (t.surface && t.surface !== currentSurface && t.surface !== 'system') {
+      others.set(t.surface, Math.max(others.get(t.surface) ?? 0, t.ts));
+    }
+  }
+  if (others.size === 0) return undefined;
+  const ago = (ts: number): string => {
+    const d = Math.max(0, nowSec - ts);
+    if (d < 90) return 'moments ago';
+    if (d < 3600) return `${Math.round(d / 60)}m ago`;
+    if (d < 86400) return `${Math.round(d / 3600)}h ago`;
+    return `${Math.round(d / 86400)}d ago`;
+  };
+  const recency = [...others.entries()]
+    .map(([s, ts]) => `last ${s} message ${ago(ts)}`)
+    .join(', ');
+  return `<other_surfaces>\nThis is one continuous conversation with the same person across chat surfaces — the history above interleaves them (${recency}). Do not re-introduce yourself or repeat answers already given on another surface; continue naturally here on ${currentSurface}.\n</other_surfaces>`;
+}
+
 async function buildSystemPrompt(
   agentId: string,
   chatId: string,
   basePrompt: string,
   extraNote?: string,
+  crossSurfaceNote?: string,
 ): Promise<string> {
   const [memoryCtx, inbox, hive] = await Promise.all([
     buildMemoryContext(agentId, chatId).catch(() => ({ text: '', layerCounts: { memories: 0, consolidations: 0, semantic: 0 } })),
@@ -189,6 +224,9 @@ async function buildSystemPrompt(
     );
     // Marking these delivered prevents re-injection on every turn.
     void Promise.all(inbox.map((t) => markStatus(t, 'delivered').catch(() => {})));
+  }
+  if (crossSurfaceNote) {
+    sections.push(crossSurfaceNote);
   }
   return sections.join('\n\n');
 }
@@ -507,11 +545,20 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
   const guardrailKilled = await isKillSwitchActive('guardrail_disabled');
   const effectiveGuardrailId =
     guardrailKilled.active || req.skipGuardrail ? undefined : guardrailId;
+  // Cross-surface legibility: only fires when the history actually mixes
+  // surfaces (i.e. an owner-aliased/claimed principal), so the flag default-on
+  // costs nothing for everyone else. sessions/cross_surface_note_enabled=0
+  // kills it fleet-wide in ≤30s.
+  const crossSurfaceNote =
+    (await getConfig('sessions', 'cross_surface_note_enabled').catch(() => undefined)) !== '0'
+      ? buildCrossSurfaceNote(req.history, req.surface)
+      : undefined;
   const systemPromptWithMemories = await buildSystemPrompt(
     req.agentId,
     req.chatId,
     agent.systemPrompt,
     req.systemNote,
+    crossSurfaceNote,
   );
 
   logger.info(
