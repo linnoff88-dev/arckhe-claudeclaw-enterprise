@@ -47,13 +47,27 @@ import { checkAndConsumeStrict } from '../state/rate-limits-repo.js';
 import { captureAwsClient } from '../observability/xray.js';
 
 const region = process.env.AWS_REGION ?? 'us-east-1';
-const MODEL_ID = process.env.BEDROCK_NOVA_CANVAS_MODEL ?? 'amazon.nova-canvas-v1:0';
+// June 2026: Amazon flagged nova-canvas-v1 (and titan-image v2) LEGACY and
+// Bedrock refuses invocation for accounts not already using them ("Access
+// denied. This Model is marked by provider as Legacy"). The ACTIVE
+// text-to-image generators live under the stability.* namespace — and only
+// in us-west-2 — so the default moved there. BEDROCK_IMAGE_MODEL overrides
+// (BEDROCK_NOVA_CANVAS_MODEL kept as a back-compat alias); installs that
+// still have Canvas access can pin it back and keep the editing modes.
+const MODEL_ID =
+  process.env.BEDROCK_IMAGE_MODEL ??
+  process.env.BEDROCK_NOVA_CANVAS_MODEL ??
+  'stability.stable-image-core-v1:1';
+const IS_STABILITY = MODEL_ID.startsWith('stability.');
+// Stability generators are us-west-2-only; Nova/Titan ride the deploy region.
+const IMAGE_REGION =
+  process.env.BEDROCK_IMAGE_REGION ?? (IS_STABILITY ? 'us-west-2' : region);
 const RAW_BUCKET = process.env.RAW_BUCKET ?? '';
 const PRESIGN_TTL_SEC = 60 * 60 * 24; // 24h
 
 let _bedrock: BedrockRuntimeClient | null = null;
 function bedrock(): BedrockRuntimeClient {
-  if (!_bedrock) _bedrock = captureAwsClient(new BedrockRuntimeClient({ region }));
+  if (!_bedrock) _bedrock = captureAwsClient(new BedrockRuntimeClient({ region: IMAGE_REGION }));
   return _bedrock;
 }
 let _s3: S3Client | null = null;
@@ -216,6 +230,48 @@ export function buildNovaBody(args: {
   }
 }
 
+/** Stability generators take an aspect ratio, not pixel dims — map the
+ * tool's width/height enums to the nearest supported ratio. */
+export function aspectRatioFor(width: number, height: number): string {
+  const ratio = width / height;
+  const options: Array<[string, number]> = [
+    ['1:1', 1],
+    ['16:9', 16 / 9],
+    ['9:16', 9 / 16],
+    ['3:2', 3 / 2],
+    ['2:3', 2 / 3],
+    ['5:4', 5 / 4],
+    ['4:5', 4 / 5],
+    ['21:9', 21 / 9],
+    ['9:21', 9 / 21],
+  ];
+  let best = '1:1';
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const [label, r] of options) {
+    const dist = Math.abs(Math.log(ratio / r));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = label;
+    }
+  }
+  return best;
+}
+
+/** Request body for stability.* text-to-image (stable-image-core/ultra, sd3.5). */
+export function buildStabilityBody(args: {
+  prompt: string;
+  negative?: string;
+  width: number;
+  height: number;
+}): Record<string, unknown> {
+  return {
+    prompt: args.prompt,
+    ...(args.negative ? { negative_prompt: args.negative } : {}),
+    aspect_ratio: aspectRatioFor(args.width, args.height),
+    output_format: 'png',
+  };
+}
+
 registerIfConfigured(
   {
     id: 'image_gen_nova',
@@ -233,7 +289,9 @@ registerIfConfigured(
     tools.register('generate_image', {
       spec: spec(
         'generate_image',
-        'Generate or edit an image via Amazon Nova Canvas. Modes: TEXT_IMAGE (default, generate from prompt), INPAINTING (edit a region described by mask_prompt), OUTPAINTING (extend an image beyond its frame), IMAGE_VARIATION (variations of an existing image), BACKGROUND_REMOVAL (transparent background). Returns a presigned S3 URL valid 24h.',
+        IS_STABILITY
+          ? 'Generate an image from a text prompt (Bedrock Stability model). Only TEXT_IMAGE mode is available. The image is delivered to the chat and a presigned S3 URL (valid 24h) is returned.'
+          : 'Generate or edit an image via Amazon Nova Canvas. Modes: TEXT_IMAGE (default, generate from prompt), INPAINTING (edit a region described by mask_prompt), OUTPAINTING (extend an image beyond its frame), IMAGE_VARIATION (variations of an existing image), BACKGROUND_REMOVAL (transparent background). Returns a presigned S3 URL valid 24h.',
         {
           type: 'object',
           required: ['prompt'],
@@ -362,6 +420,15 @@ registerIfConfigured(
           mode === 'OUTPAINTING' ||
           mode === 'IMAGE_VARIATION' ||
           mode === 'BACKGROUND_REMOVAL';
+        if (IS_STABILITY && mode !== 'TEXT_IMAGE') {
+          // Stability splits editing into separate per-operation model ids;
+          // only generation is wired. Editing modes return when an install
+          // pins a Nova Canvas-capable model via BEDROCK_IMAGE_MODEL.
+          return {
+            text: `${mode} is not available with the current image model (${MODEL_ID}); only TEXT_IMAGE generation is supported.`,
+            isError: true,
+          };
+        }
         let sourceImageB64: string | undefined;
         if (needsSource) {
           const src = String(args.source_image ?? '').trim();
@@ -404,16 +471,18 @@ registerIfConfigured(
         const height = Number.isFinite(args.height) ? Number(args.height) : 1024;
         const t0 = Date.now();
         try {
-          const requestBody = buildNovaBody({
-            mode,
-            prompt,
-            negative,
-            width,
-            height,
-            sourceImageB64,
-            maskImageB64,
-            maskPrompt,
-          });
+          const requestBody = IS_STABILITY
+            ? buildStabilityBody({ prompt, negative, width, height })
+            : buildNovaBody({
+                mode,
+                prompt,
+                negative,
+                width,
+                height,
+                sourceImageB64,
+                maskImageB64,
+                maskPrompt,
+              });
           const resp = await bedrock().send(
             new InvokeModelCommand({
               modelId: MODEL_ID,
@@ -422,13 +491,24 @@ registerIfConfigured(
               body: JSON.stringify(requestBody),
             }),
           );
-          const body = JSON.parse(new TextDecoder().decode(resp.body)) as NovaCanvasResponse;
+          const body = JSON.parse(new TextDecoder().decode(resp.body)) as NovaCanvasResponse & {
+            errors?: string[];
+            finish_reasons?: Array<string | null>;
+          };
           if (body.error) {
-            return { text: `Nova Canvas error: ${body.error}`, isError: true };
+            return { text: `Image model error: ${body.error}`, isError: true };
+          }
+          if (body.errors?.length) {
+            return { text: `Image model error: ${body.errors.join('; ')}`, isError: true };
+          }
+          // Stability signals a content-filter hit via a non-null finish reason.
+          const filtered = body.finish_reasons?.find((r) => r);
+          if (filtered) {
+            return { text: `Image request was filtered by the model (${filtered}). Rephrase the prompt.`, isError: true };
           }
           const base64 = body.images?.[0];
           if (!base64) {
-            return { text: 'Nova Canvas returned no image', isError: true };
+            return { text: 'Image model returned no image', isError: true };
           }
           const bytes = Buffer.from(base64, 'base64');
           const id = randomUUID();

@@ -91,3 +91,25 @@ describe('buildNovaBody', () => {
     expect(body.imageGenerationConfig).toBeUndefined();
   });
 });
+
+describe('stability support (Nova Canvas went provider-legacy June 2026)', () => {
+  it('maps width/height to the nearest stability aspect ratio', async () => {
+    const { aspectRatioFor } = await import('./nova-canvas-tools.js');
+    expect(aspectRatioFor(1024, 1024)).toBe('1:1');
+    expect(aspectRatioFor(1024, 576)).toBe('16:9');
+    expect(aspectRatioFor(576, 1024)).toBe('9:16');
+    // 0.75 has no exact Stability ratio; 4:5 (0.8) is nearest by log distance
+    expect(aspectRatioFor(768, 1024)).toBe('4:5');
+  });
+
+  it('builds the stability text-to-image body', async () => {
+    const { buildStabilityBody } = await import('./nova-canvas-tools.js');
+    const body = buildStabilityBody({ prompt: 'a phone', negative: 'no text', width: 1024, height: 1024 });
+    expect(body).toEqual({
+      prompt: 'a phone',
+      negative_prompt: 'no text',
+      aspect_ratio: '1:1',
+      output_format: 'png',
+    });
+  });
+});
