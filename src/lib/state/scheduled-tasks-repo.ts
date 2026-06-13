@@ -48,6 +48,18 @@ export interface ScheduledTask {
   lastFiredAt?: string;
   /** Free-form description shown in dashboard. */
   description?: string;
+  /**
+   * Explicit delivery target. Without it, delivery falls back to chatId
+   * prefix routing — which cannot deliver principal-scoped chatIds
+   * (owner:* / user:*). See src/lib/scheduler/delivery.ts.
+   */
+  deliveryTarget?: { surface: 'telegram' | 'slack'; chatId: string };
+  /** IANA timezone the schedule was authored in (display + local-time math). */
+  timezone?: string;
+  /** Jarvis routine this task was created from (prompt is snapshotted). */
+  sourceRoutineId?: string;
+  /** Dashboard operator identity for audit/UI attribution. */
+  createdByIdentity?: string;
 }
 
 function pad(n: number): string {
@@ -63,6 +75,10 @@ export async function createScheduledTask(args: {
   endAt?: string;
   createdBy?: 'user' | 'agent' | 'system';
   description?: string;
+  deliveryTarget?: { surface: 'telegram' | 'slack'; chatId: string };
+  timezone?: string;
+  sourceRoutineId?: string;
+  createdByIdentity?: string;
 }): Promise<ScheduledTask> {
   if (args.intervalSec !== undefined) {
     // The minimum recurrence interval is configurable per-scheduler via the
@@ -87,6 +103,10 @@ export async function createScheduledTask(args: {
     createdAt,
     createdBy: args.createdBy ?? 'agent',
     ...(args.description ? { description: args.description } : {}),
+    ...(args.deliveryTarget ? { deliveryTarget: args.deliveryTarget } : {}),
+    ...(args.timezone ? { timezone: args.timezone } : {}),
+    ...(args.sourceRoutineId ? { sourceRoutineId: args.sourceRoutineId } : {}),
+    ...(args.createdByIdentity ? { createdByIdentity: args.createdByIdentity } : {}),
   };
   await ddb().send(
     new PutCommand({
@@ -233,5 +253,98 @@ function toTask(i: Record<string, unknown>): ScheduledTask {
     createdBy: (i.createdBy as 'user' | 'agent' | 'system' | undefined) ?? 'agent',
     ...(i.lastFiredAt ? { lastFiredAt: String(i.lastFiredAt) } : {}),
     ...(i.description ? { description: String(i.description) } : {}),
+    ...(i.deliveryTarget
+      ? { deliveryTarget: i.deliveryTarget as ScheduledTask['deliveryTarget'] }
+      : {}),
+    ...(i.timezone ? { timezone: String(i.timezone) } : {}),
+    ...(i.sourceRoutineId ? { sourceRoutineId: String(i.sourceRoutineId) } : {}),
+    ...(i.createdByIdentity ? { createdByIdentity: String(i.createdByIdentity) } : {}),
   };
+}
+
+/**
+ * Edit an ACTIVE task (conditional — done/cancelled tasks are immutable).
+ * Keeps GSI1SK in sync when nextRunAt changes; callers that use EventBridge
+ * Scheduler must upsertSchedule() afterwards or EB fires on the stale time.
+ * Pass null to clear intervalSec/endAt/deliveryTarget. Returns the updated
+ * task, or null when the task is missing or not active.
+ */
+export async function updateScheduledTask(
+  agentId: string,
+  taskId: string,
+  patch: {
+    promptText?: string;
+    nextRunAt?: number;
+    intervalSec?: number | null;
+    endAt?: string | null;
+    description?: string;
+    deliveryTarget?: { surface: 'telegram' | 'slack'; chatId: string } | null;
+    timezone?: string;
+  },
+): Promise<ScheduledTask | null> {
+  if (patch.intervalSec != null) {
+    const minInterval = await getSchedulerMinIntervalSec(MIN_INTERVAL_SEC_FALLBACK);
+    if (patch.intervalSec < minInterval) {
+      throw new Error(`intervalSec must be >= ${minInterval} (rate limiting)`);
+    }
+  }
+  const sets: string[] = [];
+  const removes: string[] = [];
+  const names: Record<string, string> = { '#s': 'status' };
+  const vals: Record<string, unknown> = { ':active': 'active' };
+  const setField = (field: string, value: unknown): void => {
+    names[`#${field}`] = field;
+    sets.push(`#${field} = :${field}`);
+    vals[`:${field}`] = value;
+  };
+  if (patch.promptText !== undefined) setField('promptText', patch.promptText);
+  if (patch.description !== undefined) setField('description', patch.description);
+  if (patch.timezone !== undefined) setField('timezone', patch.timezone);
+  if (patch.nextRunAt !== undefined) {
+    setField('nextRunAt', Math.floor(patch.nextRunAt));
+    setField('GSI1SK', `NEXTRUN#${pad(Math.floor(patch.nextRunAt))}#${taskId}`);
+  }
+  if (patch.intervalSec !== undefined) {
+    if (patch.intervalSec === null) {
+      names['#intervalSec'] = 'intervalSec';
+      removes.push('#intervalSec');
+    } else setField('intervalSec', patch.intervalSec);
+  }
+  if (patch.endAt !== undefined) {
+    if (patch.endAt === null) {
+      names['#endAt'] = 'endAt';
+      removes.push('#endAt');
+    } else setField('endAt', patch.endAt);
+  }
+  if (patch.deliveryTarget !== undefined) {
+    if (patch.deliveryTarget === null) {
+      names['#deliveryTarget'] = 'deliveryTarget';
+      removes.push('#deliveryTarget');
+    } else setField('deliveryTarget', patch.deliveryTarget);
+  }
+  if (sets.length === 0 && removes.length === 0) {
+    const existing = await listScheduledTasksForAgent(agentId, 200);
+    return existing.find((t) => t.id === taskId && t.status === 'active') ?? null;
+  }
+  const expr =
+    (sets.length > 0 ? `SET ${sets.join(', ')}` : '') +
+    (removes.length > 0 ? ` REMOVE ${removes.join(', ')}` : '');
+  try {
+    const out = await ddb().send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: `AGENT#${agentId}`, SK: `TASK#${taskId}` },
+        UpdateExpression: expr.trim(),
+        ConditionExpression: '#s = :active',
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: vals,
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return out.Attributes ? toTask(out.Attributes as Record<string, unknown>) : null;
+  } catch (err) {
+    const name = (err as { name?: string } | undefined)?.name ?? '';
+    if (name === 'ConditionalCheckFailedException') return null;
+    throw err;
+  }
 }

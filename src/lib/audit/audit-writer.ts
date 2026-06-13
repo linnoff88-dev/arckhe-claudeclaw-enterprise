@@ -171,7 +171,10 @@ export interface AuditEvent {
     | 'user_disabled'
     // MCP server registry changes (AgentCore gateways / remote MCP servers an
     // agent can call tools on). Config-tier write, always worth a trail.
-    | 'mcp_servers_updated';
+    | 'mcp_servers_updated'
+    // Dashboard scheduled-task CRUD (proactive routines).
+    | 'scheduled_task_created'
+    | 'scheduled_task_updated';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */

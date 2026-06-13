@@ -331,6 +331,7 @@ async function handleMessage(
       onChunk,
       onToolEvent,
       surface: 'telegram',
+      replyChatId,
       ...(userId ? { userId } : {}),
       ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });

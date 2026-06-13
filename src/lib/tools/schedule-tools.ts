@@ -20,6 +20,7 @@ import {
   listScheduledTasksForAgent,
 } from '../state/scheduled-tasks-repo.js';
 import { upsertSchedule, deleteSchedule } from '../scheduler/eb-scheduler.js';
+import { nextOccurrenceUtc } from '../scheduler/local-time.js';
 
 function spec(name: string, description: string, schema: unknown): BedrockTool {
   return {
@@ -88,12 +89,22 @@ tools.register('schedule_task', {
     'Create a one-shot reminder or recurring scheduled task. The bot will run the saved prompt at the chosen time as if the user had just typed it, and reply on the same surface (Telegram/Slack). Use this when the user says "remind me at 3pm", "every Monday morning send X", or "in 30 minutes ask Y".',
     {
       type: 'object',
-      required: ['when', 'prompt_text'],
+      required: ['prompt_text'],
       properties: {
         when: {
           type: 'string',
           description:
-            'First (or only) firing time. Either an ISO 8601 timestamp ("2026-05-20T15:00:00Z") or a relative duration ("+30m", "+2h", "+1d"). Always think of the user\'s timezone when picking the wall-clock value, then convert to UTC ISO before passing.',
+            'First (or only) firing time as an ISO 8601 timestamp ("2026-05-20T15:00:00Z") or a relative duration ("+30m", "+2h", "+1d"). For wall-clock times ("every morning at 8") use at_local_time + timezone instead — do NOT convert to UTC yourself.',
+        },
+        at_local_time: {
+          type: 'string',
+          description:
+            'Wall-clock first-fire time "HH:mm" (24h) in the user\'s timezone. Preferred whenever the user names a clock time ("at 8am", "every morning at 8"). Requires timezone. The backend converts to UTC, including DST.',
+        },
+        timezone: {
+          type: 'string',
+          description:
+            'IANA timezone for at_local_time (e.g. "America/Toronto"). Check long-term memory for the user\'s timezone, or ask if unknown.',
         },
         prompt_text: {
           type: 'string',
@@ -119,12 +130,25 @@ tools.register('schedule_task', {
   ),
   async invoke(args, ctx) {
     const when = String(args.when ?? '').trim();
+    const atLocalTime = String(args.at_local_time ?? '').trim();
+    const timezone = String(args.timezone ?? '').trim();
     const promptText = String(args.prompt_text ?? '').trim();
-    if (!when) return { text: 'when is required', isError: true };
+    if (!when && !atLocalTime) {
+      return { text: 'when or at_local_time is required', isError: true };
+    }
     if (!promptText) return { text: 'prompt_text is required', isError: true };
     let nextRunAt: number;
     try {
-      nextRunAt = parseWhen(when);
+      if (atLocalTime) {
+        // Wall-clock path: the backend owns the timezone math (the model
+        // converting to UTC itself was the recurring failure mode).
+        if (!timezone) {
+          return { text: 'timezone (IANA, e.g. America/Toronto) is required with at_local_time', isError: true };
+        }
+        nextRunAt = nextOccurrenceUtc(atLocalTime, timezone);
+      } else {
+        nextRunAt = parseWhen(when);
+      }
     } catch (err) {
       return { text: (err as Error).message, isError: true };
     }
@@ -138,6 +162,14 @@ tools.register('schedule_task', {
     } catch (err) {
       return { text: (err as Error).message, isError: true };
     }
+    // Stamp the surface-native reply id as the delivery target: ctx.chatId
+    // may be a principal alias (owner:*) no chat API can deliver to. This is
+    // what makes "brief me every morning at 8" from an aliased owner chat
+    // actually arrive (see src/lib/scheduler/delivery.ts).
+    const deliveryTarget =
+      (ctx.surface === 'telegram' || ctx.surface === 'slack') && ctx.replyChatId
+        ? { surface: ctx.surface, chatId: ctx.replyChatId }
+        : undefined;
     const task = await createScheduledTask({
       agentId: ctx.agentId,
       chatId: ctx.chatId,
@@ -149,6 +181,8 @@ tools.register('schedule_task', {
       ...(typeof args.description === 'string' && args.description
         ? { description: args.description }
         : {}),
+      ...(deliveryTarget ? { deliveryTarget } : {}),
+      ...(timezone ? { timezone } : {}),
     });
     // A1: pair the DDB row with an EB Scheduler one-shot entry that
     // fires SQS at nextRunAt. No-op when EB Scheduler is disabled.

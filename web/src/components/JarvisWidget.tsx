@@ -236,19 +236,35 @@ export function JarvisWidget(): preact.JSX.Element | null {
           {jarvisRoutines.value
             .filter((r) => r.showOnHover)
             .map((r) => (
-              <button
-                key={`routine-${r.id}`}
-                type="button"
-                class="jarvis-suggestion-chip jarvis-routine-chip"
-                title={r.prompt}
-                onClick={() => {
-                  setHovered(false);
-                  void runJarvisTextTurn(r.prompt);
-                }}
-              >
-                <Play class="w-3 h-3" />
-                {r.name}
-              </button>
+              <span key={`routine-${r.id}`} class="inline-flex items-center">
+                <button
+                  type="button"
+                  class="jarvis-suggestion-chip jarvis-routine-chip"
+                  title={r.prompt}
+                  onClick={() => {
+                    setHovered(false);
+                    void runJarvisTextTurn(r.prompt);
+                  }}
+                >
+                  <Play class="w-3 h-3" />
+                  {r.name}
+                </button>
+                {/* Schedule this routine: deep-link into the Scheduled Tasks
+                    create modal with the routine preselected (?routineId=). */}
+                <button
+                  type="button"
+                  class="jarvis-suggestion-chip"
+                  style={{ padding: '2px 6px', marginLeft: '-4px' }}
+                  title={`Schedule "${r.name}" to run automatically`}
+                  aria-label={`Schedule ${r.name}`}
+                  onClick={() => {
+                    setHovered(false);
+                    window.location.href = `/dashboard/scheduled?routineId=${encodeURIComponent(r.id)}`;
+                  }}
+                >
+                  ⏰
+                </button>
+              </span>
             ))}
           {suggestionsForRoute(location).map((p) => (
             <button

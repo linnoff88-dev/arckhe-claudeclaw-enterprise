@@ -27,8 +27,7 @@ import { ddb } from '../lib/state/ddb.js';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { runAgentTurn } from './agent-loop.js';
 import { appendTurns, getSession } from '../lib/state/sessions-repo.js';
-import { sendMessage as sendTelegram } from '../adapters/telegram/send.js';
-import { postMessage as sendSlack } from '../adapters/slack/send.js';
+import { deliverScheduledReply } from '../lib/scheduler/delivery.js';
 import { writeAudit } from '../lib/audit/audit-writer.js';
 
 const TABLE = process.env.TABLE_SCHEDULED_TASKS ?? 'claudeclaw-scheduled-tasks';
@@ -209,39 +208,3 @@ async function fireTask(task: ScheduledTask): Promise<void> {
   });
 }
 
-async function deliverScheduledReply(
-  task: ScheduledTask,
-  text: string,
-): Promise<void> {
-  const chatId = task.chatId;
-  if (chatId.startsWith('slack:')) {
-    // Possible shapes after Phase B2 (multi-user awareness):
-    //   slack:CXXXX                       (DM, legacy pre-v3)
-    //   slack:CXXXX:UYYYY                 (channel, user-scoped)
-    //   slack:CXXXX:1234567890.123456     (DM thread, legacy)
-    //   slack:CXXXX:UYYYY:1234567890.123  (channel thread, user-scoped)
-    //
-    // Slack channel ids start with C/G/D, user ids with U/W. Thread ts
-    // is a numeric.decimal string. Disambiguate by inspecting each seg.
-    const rest = chatId.slice('slack:'.length);
-    const parts = rest.split(':');
-    const channel = parts[0];
-    let threadTs: string | undefined;
-    for (const seg of parts.slice(1)) {
-      if (/^\d+\.\d+$/.test(seg)) {
-        threadTs = seg;
-        break;
-      }
-    }
-    await sendSlack(channel, text, threadTs ? { threadTs } : {});
-    return;
-  }
-  if (chatId.startsWith('dashboard:') || chatId.startsWith('system:')) {
-    // No outbound surface for these — the response is persisted as a
-    // turn, and the dashboard polls /api/sessions for the result.
-    return;
-  }
-  // Default to Telegram. We don't know which bot this chat originated
-  // from from chatId alone; default to the agent that scheduled the task.
-  await sendTelegram(task.agentId, chatId, text, {});
-}

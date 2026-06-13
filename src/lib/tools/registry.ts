@@ -19,6 +19,17 @@ export interface ToolContext {
   chatId: string;
   /** Speaker id if known (Slack user / Telegram chat); used for audit attribution. */
   userId?: string;
+  /** Surface this turn came from — lets tools tailor side effects. */
+  surface?: 'telegram' | 'slack' | 'dashboard' | 'system';
+  /**
+   * Surface-native reply id (Telegram chat id; "slack:<channel>[:threadTs]").
+   * chatId may be a principal alias (owner:*) that no API can deliver to —
+   * tools that schedule future sends (schedule_task) stamp THIS as the
+   * delivery target.
+   */
+  replyChatId?: string;
+  /** Agent-to-agent delegation depth; ask_agent refuses past 1. */
+  delegationDepth?: number;
 }
 
 /**

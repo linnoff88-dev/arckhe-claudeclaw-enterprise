@@ -442,6 +442,7 @@ async function handlePerAgentSlackEvent(
       onChunk,
       onToolEvent,
       surface: 'slack',
+      replyChatId: `slack:${channel}${ev.thread_ts ? `:${ev.thread_ts}` : ''}`,
       ...(ev.user ? { userId: ev.user } : {}),
       ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });
@@ -636,6 +637,7 @@ async function handleSlackEvent(callback: SlackEventCallback): Promise<void> {
       onChunk,
       onToolEvent,
       surface: 'slack',
+      replyChatId: `slack:${channel}${ev.thread_ts ? `:${ev.thread_ts}` : ''}`,
       ...(userId ? { userId } : {}),
       ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
     });

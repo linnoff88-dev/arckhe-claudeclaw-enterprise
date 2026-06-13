@@ -32,8 +32,7 @@ import { ddb } from '../state/ddb.js';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { runAgentTurn } from '../../agent/agent-loop.js';
 import { appendTurns, getSession } from '../state/sessions-repo.js';
-import { sendMessage as sendTelegram } from '../../adapters/telegram/send.js';
-import { postMessage as sendSlack } from '../../adapters/slack/send.js';
+import { deliverScheduledReply } from './delivery.js';
 import { writeAudit } from '../audit/audit-writer.js';
 import { upsertSchedule, deleteSchedule, isEbSchedulerEnabled } from './eb-scheduler.js';
 
@@ -109,31 +108,6 @@ async function claim(task: ScheduledTask): Promise<boolean> {
     );
     return false;
   }
-}
-
-async function deliverScheduledReply(
-  task: ScheduledTask,
-  text: string,
-): Promise<void> {
-  const chatId = task.chatId;
-  if (chatId.startsWith('slack:')) {
-    const rest = chatId.slice('slack:'.length);
-    const parts = rest.split(':');
-    const channel = parts[0];
-    let threadTs: string | undefined;
-    for (const seg of parts.slice(1)) {
-      if (/^\d+\.\d+$/.test(seg)) {
-        threadTs = seg;
-        break;
-      }
-    }
-    await sendSlack(channel, text, threadTs ? { threadTs } : {});
-    return;
-  }
-  if (chatId.startsWith('dashboard:') || chatId.startsWith('system:')) {
-    return;
-  }
-  await sendTelegram(task.agentId, chatId, text, {});
 }
 
 async function fireTask(task: ScheduledTask): Promise<void> {

@@ -98,6 +98,14 @@ export interface AgentTurnRequest {
   /** Optional speaker id. For Slack this is the Slack user id; for
    * Telegram the numeric chat id; for dashboard a passed-in label. */
   userId?: string;
+  /**
+   * Surface-native reply id (Telegram chat id; "slack:<channel>[:threadTs]").
+   * Threaded into ToolContext so scheduling tools can stamp a deliverable
+   * target even when chatId is a principal alias (owner:*).
+   */
+  replyChatId?: string;
+  /** Agent-to-agent delegation depth (ask_agent). Default 0. */
+  delegationDepth?: number;
 }
 
 export class KillSwitchActiveError extends Error {
@@ -777,6 +785,9 @@ export async function runAgentTurn(req: AgentTurnRequest): Promise<AgentTurnResp
         agentId: req.agentId,
         chatId: req.chatId,
         ...(req.userId ? { userId: req.userId } : {}),
+        ...(req.surface ? { surface: req.surface } : {}),
+        ...(req.replyChatId ? { replyChatId: req.replyChatId } : {}),
+        ...(req.delegationDepth !== undefined ? { delegationDepth: req.delegationDepth } : {}),
       };
       const result = isMcpToolName(tu.name ?? '')
         ? await invokeMcpTool(tu.name ?? '', args, toolCtx)

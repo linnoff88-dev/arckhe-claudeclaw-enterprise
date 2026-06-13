@@ -109,7 +109,12 @@ import { transcribeAudio } from '../../lib/transcribe/transcriber.js';
 import {
   listScheduledTasksForAgent,
   cancelScheduledTask,
+  createScheduledTask,
+  updateScheduledTask,
 } from '../../lib/state/scheduled-tasks-repo.js';
+import { upsertSchedule } from '../../lib/scheduler/eb-scheduler.js';
+import { nextOccurrenceUtc } from '../../lib/scheduler/local-time.js';
+import { listRoutines } from '../../lib/jarvis/jarvis-routines.js';
 import { listInbox } from '../../lib/state/inter-agent-tasks-repo.js';
 import { recentHive } from '../../lib/state/hive-mind-repo.js';
 import { getDailyCostUsd, getUsageByDay, recordUsage, usageAgentPartitions, PLAYGROUND_USAGE_AGENT, KNOWLEDGE_USAGE_AGENT, SpendIndeterminateError } from '../../lib/usage/token-tracker.js';
@@ -2656,6 +2661,204 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
     const agentId = c.req.query('agentId') ?? 'main';
     const tasks = await listScheduledTasksForAgent(agentId, 200);
     return c.json({ agentId, count: tasks.length, tasks });
+  });
+
+  // Create a scheduled task from the dashboard ("morning brief to your
+  // pocket"). Source is a free-text prompt OR a Jarvis routine (its prompt is
+  // SNAPSHOTTED — later routine edits don't rewrite scheduled history).
+  // Cadence is either an absolute startAtIso or a wall-clock atLocalTime +
+  // IANA timezone (the backend does the conversion; clients and models get
+  // UTC math wrong). Same operator-wide authority as the DELETE below.
+  router.post('/scheduled', async (c) => {
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
+    const body = await c.req
+      .json<{
+        agentId?: string;
+        promptText?: string;
+        routineId?: string;
+        startAtIso?: string;
+        atLocalTime?: string;
+        timezone?: string;
+        intervalSec?: number;
+        endAt?: string;
+        description?: string;
+        deliveryTarget?: { surface?: string; chatId?: string };
+      }>()
+      .catch(() => null);
+    if (!body) return c.json({ error: 'invalid_json' }, 400);
+    const agentId = (body.agentId ?? '').trim();
+    if (!agentId || !listKnownAgents().includes(agentId)) {
+      return c.json({ error: 'unknown_agent', agentId }, 400);
+    }
+    // Exactly one prompt source.
+    let promptText = (body.promptText ?? '').trim();
+    let sourceRoutineId: string | undefined;
+    if (body.routineId) {
+      if (promptText) return c.json({ error: 'prompt_or_routine_not_both' }, 400);
+      const routine = (await listRoutines()).find((r) => r.id === body.routineId);
+      if (!routine) return c.json({ error: 'unknown_routine', routineId: body.routineId }, 404);
+      promptText = routine.prompt;
+      sourceRoutineId = routine.id;
+    }
+    if (!promptText) return c.json({ error: 'missing_prompt' }, 400);
+    if (promptText.length > 4000) return c.json({ error: 'prompt_too_long', max: 4000 }, 400);
+    // First fire time.
+    let nextRunAt: number;
+    if (body.atLocalTime) {
+      const timezone = (body.timezone ?? '').trim();
+      if (!timezone) return c.json({ error: 'timezone_required_with_atLocalTime' }, 400);
+      try {
+        nextRunAt = nextOccurrenceUtc(body.atLocalTime, timezone);
+      } catch (err) {
+        return c.json({ error: 'invalid_local_time', detail: err instanceof Error ? err.message : String(err) }, 400);
+      }
+    } else if (body.startAtIso) {
+      const t = Date.parse(body.startAtIso);
+      if (!Number.isFinite(t)) return c.json({ error: 'invalid_startAtIso' }, 400);
+      nextRunAt = Math.floor(t / 1000);
+      if (nextRunAt < Math.floor(Date.now() / 1000) - 60) {
+        return c.json({ error: 'startAt_in_the_past' }, 400);
+      }
+    } else {
+      return c.json({ error: 'missing_start_time' }, 400);
+    }
+    // Delivery target (optional in the API; the dashboard form always sends
+    // one because a system: chatId has nowhere to deliver without it).
+    let deliveryTarget: { surface: 'telegram' | 'slack'; chatId: string } | undefined;
+    if (body.deliveryTarget) {
+      const surface = body.deliveryTarget.surface;
+      const target = (body.deliveryTarget.chatId ?? '').trim();
+      if (
+        (surface !== 'telegram' && surface !== 'slack') ||
+        !target ||
+        !/^[A-Za-z0-9:._-]{1,100}$/.test(target)
+      ) {
+        return c.json({ error: 'invalid_delivery_target' }, 400);
+      }
+      deliveryTarget = { surface, chatId: target };
+    }
+    try {
+      const task = await createScheduledTask({
+        agentId,
+        // Dashboard-created tasks run under a system chatId so they never
+        // pollute a user session; delivery is via the explicit target.
+        chatId: `system:dashboard-${randomUUID().slice(0, 8)}`,
+        promptText,
+        nextRunAt,
+        ...(body.intervalSec !== undefined ? { intervalSec: Number(body.intervalSec) } : {}),
+        ...(body.endAt ? { endAt: body.endAt } : {}),
+        createdBy: 'user',
+        ...(body.description ? { description: body.description.slice(0, 200) } : {}),
+        ...(deliveryTarget ? { deliveryTarget } : {}),
+        ...(body.timezone ? { timezone: body.timezone } : {}),
+        ...(sourceRoutineId ? { sourceRoutineId } : {}),
+        createdByIdentity: dashboardIdentity(c),
+      });
+      await upsertSchedule({ taskId: task.id, agentId, nextRunAtUnixSec: task.nextRunAt });
+      void writeAudit({
+        action: 'scheduled_task_created',
+        agentId,
+        chatId: task.chatId,
+        surface: 'dashboard',
+        userId: dashboardIdentity(c),
+        detail: {
+          taskId: task.id,
+          nextRunAt: task.nextRunAt,
+          intervalSec: task.intervalSec ?? null,
+          deliveryTarget: deliveryTarget ?? null,
+          sourceRoutineId: sourceRoutineId ?? null,
+        },
+        result: 'ok',
+      });
+      return c.json({ ok: true, task }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // The repo enforces the cadence floor; surface it as a 400.
+      if (msg.includes('intervalSec')) return c.json({ error: 'interval_too_short', detail: msg }, 400);
+      throw err;
+    }
+  });
+
+  // Edit an ACTIVE scheduled task. Conditional update; done/cancelled tasks
+  // are immutable (404 mirrors the DELETE semantics).
+  router.put('/scheduled/:agentId/:taskId', async (c) => {
+    if (!(await hasCapability(c, 'agents:write'))) {
+      return c.json({ error: 'forbidden', requiredCapability: 'agents:write' }, 403);
+    }
+    const agentId = c.req.param('agentId');
+    const taskId = c.req.param('taskId');
+    const body = await c.req
+      .json<{
+        promptText?: string;
+        startAtIso?: string;
+        atLocalTime?: string;
+        timezone?: string;
+        intervalSec?: number | null;
+        endAt?: string | null;
+        description?: string;
+        deliveryTarget?: { surface?: string; chatId?: string } | null;
+      }>()
+      .catch(() => null);
+    if (!body) return c.json({ error: 'invalid_json' }, 400);
+    if (body.promptText !== undefined && (!body.promptText.trim() || body.promptText.length > 4000)) {
+      return c.json({ error: 'invalid_prompt' }, 400);
+    }
+    let nextRunAt: number | undefined;
+    if (body.atLocalTime) {
+      const timezone = (body.timezone ?? '').trim();
+      if (!timezone) return c.json({ error: 'timezone_required_with_atLocalTime' }, 400);
+      try {
+        nextRunAt = nextOccurrenceUtc(body.atLocalTime, timezone);
+      } catch (err) {
+        return c.json({ error: 'invalid_local_time', detail: err instanceof Error ? err.message : String(err) }, 400);
+      }
+    } else if (body.startAtIso) {
+      const t = Date.parse(body.startAtIso);
+      if (!Number.isFinite(t)) return c.json({ error: 'invalid_startAtIso' }, 400);
+      nextRunAt = Math.floor(t / 1000);
+    }
+    let deliveryTarget: { surface: 'telegram' | 'slack'; chatId: string } | null | undefined;
+    if (body.deliveryTarget === null) deliveryTarget = null;
+    else if (body.deliveryTarget) {
+      const surface = body.deliveryTarget.surface;
+      const target = (body.deliveryTarget.chatId ?? '').trim();
+      if ((surface !== 'telegram' && surface !== 'slack') || !/^[A-Za-z0-9:._-]{1,100}$/.test(target)) {
+        return c.json({ error: 'invalid_delivery_target' }, 400);
+      }
+      deliveryTarget = { surface, chatId: target };
+    }
+    try {
+      const updated = await updateScheduledTask(agentId, taskId, {
+        ...(body.promptText !== undefined ? { promptText: body.promptText.trim() } : {}),
+        ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+        ...(body.intervalSec !== undefined ? { intervalSec: body.intervalSec } : {}),
+        ...(body.endAt !== undefined ? { endAt: body.endAt } : {}),
+        ...(body.description !== undefined ? { description: body.description.slice(0, 200) } : {}),
+        ...(deliveryTarget !== undefined ? { deliveryTarget } : {}),
+        ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
+      });
+      if (!updated) return c.json({ error: 'not_found_or_not_active', agentId, taskId }, 404);
+      // EB Scheduler must learn the new fire time or it fires on the stale one.
+      if (nextRunAt !== undefined) {
+        await upsertSchedule({ taskId: updated.id, agentId, nextRunAtUnixSec: updated.nextRunAt });
+      }
+      void writeAudit({
+        action: 'scheduled_task_updated',
+        agentId,
+        chatId: updated.chatId,
+        surface: 'dashboard',
+        userId: dashboardIdentity(c),
+        detail: { taskId: updated.id, nextRunAt: updated.nextRunAt, intervalSec: updated.intervalSec ?? null },
+        result: 'ok',
+      });
+      return c.json({ ok: true, task: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('intervalSec')) return c.json({ error: 'interval_too_short', detail: msg }, 400);
+      throw err;
+    }
   });
 
   router.delete('/scheduled/:agentId/:taskId', async (c) => {
