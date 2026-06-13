@@ -54,6 +54,196 @@ const POSTURE_BADGE: Record<SecretPosture['status'], { variant: 'success' | 'war
   unknown: { variant: 'muted', label: 'Unknown' },
 };
 
+// ── OAuth Connect cards (Slack MCP bridge + Salesforce) ─────────────────────
+// One-click connections: the backend mints a state row + authorize URL, the
+// browser top-level-redirects to the provider, and /api/oauth/callback lands
+// the token. Reads here are fully redacted (booleans only).
+
+interface OAuthStatus {
+  redirectUri: string | null;
+  providers: {
+    slack: { mcpConnected: boolean; mcpClientConfigured: boolean; appsConfigured: string[] };
+    salesforce: { connected: boolean; instanceUrl: string | null; clientConfigured: boolean };
+  };
+}
+
+function OAuthConnectionsSection() {
+  const [status, setStatus] = useState<OAuthStatus | null>(null);
+  const [busy, setBusy] = useState('');
+  const [credsFor, setCredsFor] = useState(''); // 'slack' | 'salesforce'
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [loginUrl, setLoginUrl] = useState('');
+  const [notice, setNotice] = useState('');
+
+  function loadStatus() {
+    api.get<OAuthStatus>('/oauth/status').then(setStatus).catch(() => {});
+  }
+
+  useEffect(() => {
+    loadStatus();
+    // Returning from a provider redirect: surface the outcome once.
+    const params = new URLSearchParams(window.location.search);
+    const oauth = params.get('oauth');
+    if (oauth) {
+      const ok = params.get('status') === 'ok';
+      setNotice(ok ? `${oauth} connected.` : `${oauth} connect failed (${params.get('reason') ?? 'unknown'}). Try again.`);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  async function connect(provider: string, mode: string) {
+    setBusy(`${provider}:${mode}`);
+    try {
+      const r = await api.post<{ authorizeUrl?: string; error?: string; missing?: string[] }>(
+        `/oauth/${provider}/start`,
+        { mode },
+      );
+      if (r.authorizeUrl) {
+        window.location.assign(r.authorizeUrl);
+        return;
+      }
+      setNotice('Connect failed.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Connect failed';
+      if (msg.includes('credentials_needed') || msg.includes('409')) {
+        setCredsFor(provider);
+        setNotice('Enter the app credentials first (one time).');
+      } else {
+        setNotice(msg);
+      }
+    }
+    setBusy('');
+  }
+
+  async function saveCreds(provider: string) {
+    setBusy(`${provider}:creds`);
+    try {
+      await api.put(`/oauth/${provider}/credentials`, {
+        clientId,
+        clientSecret,
+        ...(provider === 'salesforce' && loginUrl ? { loginUrl } : {}),
+      });
+      setCredsFor('');
+      setClientId('');
+      setClientSecret('');
+      setNotice('Credentials saved. Click Connect to finish.');
+      loadStatus();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Save failed');
+    }
+    setBusy('');
+  }
+
+  const slack = status?.providers.slack;
+  const sf = status?.providers.salesforce;
+
+  return (
+    <section class="mb-8">
+      <div class="flex items-center gap-2 mb-1">
+        <h2 class="text-heading-sm font-semibold text-secondary uppercase tracking-wider">Connections</h2>
+        <Badge variant="info">One-click OAuth</Badge>
+      </div>
+      <p class="text-body-sm text-secondary mb-3">
+        Connect provider accounts so agents can use them from any chat surface. Tokens are stored encrypted and never displayed.
+      </p>
+      {notice && (
+        <div class="text-body-sm text-secondary bg-bg-sunken border border-border rounded-lg px-3 py-2 mb-3">{notice}</div>
+      )}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="bg-surface border border-border rounded-xl p-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-body-sm font-semibold text-primary">Slack (agent tools)</p>
+              <p class="text-caption text-muted mt-0.5">Search and post in your workspace via the vendor Slack MCP server.</p>
+            </div>
+            {slack?.mcpConnected ? (
+              <Badge variant="success">Connected</Badge>
+            ) : (
+              <Button size="sm" loading={busy === 'slack:mcp'} onClick={() => connect('slack', 'mcp')}>
+                Connect
+              </Button>
+            )}
+          </div>
+          {!slack?.mcpClientConfigured && (
+            <button class="text-caption text-primary hover:underline mt-2" onClick={() => setCredsFor('slack')}>
+              Enter Slack app credentials (one time)
+            </button>
+          )}
+        </div>
+        <div class="bg-surface border border-border rounded-xl p-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-body-sm font-semibold text-primary">Salesforce</p>
+              <p class="text-caption text-muted mt-0.5">
+                {sf?.connected
+                  ? `SOQL + records via ${sf.instanceUrl ?? 'your org'}`
+                  : 'Query and update records from chat (salesforce_query, salesforce_record).'}
+              </p>
+            </div>
+            {sf?.connected ? (
+              <Badge variant="success">Connected</Badge>
+            ) : (
+              <Button size="sm" loading={busy === 'salesforce:api'} onClick={() => connect('salesforce', 'api')}>
+                Connect
+              </Button>
+            )}
+          </div>
+          {!sf?.clientConfigured && (
+            <button class="text-caption text-primary hover:underline mt-2" onClick={() => setCredsFor('salesforce')}>
+              Enter Connected App credentials (one time)
+            </button>
+          )}
+        </div>
+      </div>
+      {credsFor && (
+        <div class="mt-3 bg-surface border border-border rounded-xl p-4 space-y-2">
+          <p class="text-body-sm font-medium text-primary">
+            {credsFor === 'slack' ? 'Slack app credentials' : 'Salesforce Connected App credentials'}
+          </p>
+          <p class="text-caption text-muted">
+            {status?.redirectUri
+              ? `Add this redirect URL to the app first: ${status.redirectUri}`
+              : 'Set CCE_DASHBOARD_URL on the backend to enable connect flows.'}
+          </p>
+          <input
+            value={clientId}
+            onInput={(e) => setClientId((e.target as HTMLInputElement).value)}
+            placeholder={credsFor === 'slack' ? 'Client ID' : 'Consumer Key'}
+            class="w-full bg-bg-sunken border border-border rounded-lg px-3 py-2 text-body-sm font-mono"
+          />
+          <input
+            value={clientSecret}
+            onInput={(e) => setClientSecret((e.target as HTMLInputElement).value)}
+            placeholder={credsFor === 'slack' ? 'Client Secret' : 'Consumer Secret'}
+            type="password"
+            class="w-full bg-bg-sunken border border-border rounded-lg px-3 py-2 text-body-sm font-mono"
+          />
+          {credsFor === 'salesforce' && (
+            <input
+              value={loginUrl}
+              onInput={(e) => setLoginUrl((e.target as HTMLInputElement).value)}
+              placeholder="Login URL (optional, default login.salesforce.com)"
+              class="w-full bg-bg-sunken border border-border rounded-lg px-3 py-2 text-body-sm font-mono"
+            />
+          )}
+          <div class="flex gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setCredsFor('')}>Cancel</Button>
+            <Button
+              size="sm"
+              loading={busy === `${credsFor}:creds`}
+              disabled={!clientId || !clientSecret}
+              onClick={() => saveCreds(credsFor)}
+            >
+              Save credentials
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 // Brand marks sit on a light chip so dark logos (Notion, Zendesk, Confluence)
 // stay visible in dark mode.
 function ToolTile({ tool }: { tool: CatalogTool }) {
@@ -317,6 +507,8 @@ export function Integrations() {
           {!loading && riskyCount > 0 && ` ${riskyCount} surface${riskyCount > 1 ? 's' : ''} would accept unverified inbound (soft bypass).`}
         </p>
       </div>
+
+      <OAuthConnectionsSection />
 
       <section data-tour="integrations-catalog" class="mb-8">
         <div class="flex items-center gap-2 mb-1">

@@ -34,6 +34,7 @@ import { buildIamPostureRouter } from './adapters/dashboard/posture-iam.js';
 import { buildObservabilityPostureRouter } from './adapters/dashboard/posture-observability.js';
 import { buildAlertsRouter } from './adapters/dashboard/alerts.js';
 import { buildIntegrationsRouter } from './adapters/dashboard/integrations.js';
+import { buildOAuthRouter } from './adapters/dashboard/oauth.js';
 import { buildComplianceRouter } from './adapters/dashboard/compliance.js';
 import { buildBrandingRouter } from './adapters/dashboard/branding.js';
 import { buildJarvisRouter } from './adapters/dashboard/jarvis.js';
@@ -53,6 +54,7 @@ import './lib/tools/web-search-tools.js';
 import './lib/tools/privacy-tools.js';
 import './lib/tools/document-generation-tools.js';
 import './lib/tools/identity-tools.js';
+import './lib/tools/salesforce-tools.js';
 
 export function buildApp(env: Env): Hono {
   const app = new Hono();
@@ -73,6 +75,7 @@ export function buildApp(env: Env): Hono {
   app.route('/api/iam', buildIamCopilotRouter());
   app.route('/api/drift', buildDriftRouter());
   app.route('/api/rate-limits', buildRateLimitsRouter());
+  app.route('/api/oauth', buildOAuthRouter());
   // Tier B read-only posture: GET-only status cards. Mounted before the
   // /api catch-all so the specific posture paths match first.
   app.route('/api/posture/network', buildNetworkPostureRouter());

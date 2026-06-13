@@ -177,7 +177,10 @@ export interface AuditEvent {
     | 'scheduled_task_updated'
     // ask_agent synchronous delegation (cost lands on the target agent under
     // a delegation: chatId; this entry records the ASKING side).
-    | 'agent_delegation';
+    | 'agent_delegation'
+    // in-app OAuth connect (detail carries provider/mode/key NAMES, never values)
+    | 'oauth_connected'
+    | 'oauth_credentials_set';
   agentId?: string;
   chatId?: string;
   /** Speaker id when known (Slack user, Telegram chat numeric, dashboard operator). */

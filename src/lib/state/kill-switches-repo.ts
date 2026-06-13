@@ -105,7 +105,10 @@ export type KillSwitchName =
   // media_upload_disabled already stops ALL media downloads upstream; these
   // scope finer (ingest-only / video-only).
   | 'chat_kb_ingest_disabled'
-  | 'video_processing_disabled';
+  | 'video_processing_disabled'
+  // in-app OAuth connect flows + the Salesforce tool surface
+  | 'oauth_connect_disabled'
+  | 'salesforce_disabled';
 
 export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'bedrock_global',
@@ -148,6 +151,8 @@ export const ALL_KILL_SWITCHES: readonly KillSwitchName[] = [
   'jarvis_canary_mode',
   'chat_kb_ingest_disabled',
   'video_processing_disabled',
+  'oauth_connect_disabled',
+  'salesforce_disabled',
 ];
 
 interface CacheEntry {
@@ -280,6 +285,8 @@ export const KILL_SWITCH_META: Record<KillSwitchName, KillSwitchMeta> = {
   telegram_signature_check_disabled: { description: 'Skip signature verification on Telegram webhooks. Break-glass only.', category: 'Integrations' },
   media_upload_disabled: { description: 'Refuse chat media downloads and processing (Telegram, Slack, dashboard chat).', category: 'Integrations' },
   chat_kb_ingest_disabled: { description: 'Stop auto-ingesting chat-dropped documents into the knowledge base. Inline analysis still works.', category: 'Integrations' },
+  oauth_connect_disabled: { description: 'Disable the in-app OAuth Connect flows (start + callback refuse).', category: 'Integrations' },
+  salesforce_disabled: { description: 'Disable the Salesforce query/record tools.', category: 'Integrations' },
   video_processing_disabled: { description: 'Disable video understanding (transcript + keyframes) for chat-uploaded videos. Files are still stored.', category: 'Integrations' },
   image_gen_disabled: { description: 'Disable image generation add-on.', category: 'Integrations' },
   tts_disabled: { description: 'Disable text-to-speech add-on.', category: 'Integrations' },

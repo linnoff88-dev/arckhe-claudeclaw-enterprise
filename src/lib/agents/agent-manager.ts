@@ -449,11 +449,17 @@ export function generateSlackManifest(
           'im:history',
           'chat:write',
           'chat:write.customize',
-          // files:read powers chat file uploads (downloading url_private).
-          // Existing apps need a reinstall after adding this scope.
+          // files:read powers chat file uploads (downloading url_private);
+          // files:write powers generated-image delivery. Existing apps need
+          // a reinstall after adding scopes (the OAuth Connect button makes
+          // that one click).
           'files:read',
+          'files:write',
         ],
       },
+      // In-app OAuth Connect (Integrations tab) installs/reinstalls the
+      // app through this redirect.
+      redirect_urls: [`https://${domain}/api/oauth/callback`],
     },
     settings: {
       event_subscriptions: {
