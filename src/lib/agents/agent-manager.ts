@@ -122,7 +122,9 @@ export async function createAgentFull(
     new PutObjectCommand({
       Bucket: bucket,
       Key: `agents/${opts.id}/CLAUDE.md`,
-      Body: template.claudeMd,
+      // Built lazily so the embedded "Today is ..." date is creation time,
+      // not the orchestrator task's boot time.
+      Body: template.buildClaudeMd(),
       ContentType: 'text/markdown; charset=utf-8',
     }),
   );

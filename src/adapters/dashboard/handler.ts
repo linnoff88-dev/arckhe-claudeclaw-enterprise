@@ -152,7 +152,7 @@ import {
 } from '../../lib/agents/agent-manager.js';
 import { listAgents, getAgent } from '../../lib/state/agents-repo.js';
 import { redactAgent } from '../../lib/agents/types.js';
-import { listTemplates } from '../../lib/agents/templates.js';
+import { listTemplates, getTemplate } from '../../lib/agents/templates.js';
 import {
   getConfig,
   setConfig,
@@ -1093,9 +1093,30 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
       id: t.id,
       displayName: t.displayName,
       description: t.description,
-      claudeMdPreview: t.claudeMd.slice(0, 300),
+      tagline: t.tagline,
+      icon: t.icon,
+      category: t.category,
+      suggestedModel: t.suggestedModel ?? null,
+      suggestedKnowledgeScope: t.suggestedKnowledgeScope ?? null,
+      suggestedFirstMessage: t.suggestedFirstMessage ?? null,
+      claudeMdPreview: t.buildClaudeMd().slice(0, 300),
     }));
     return c.json({ templates });
+  });
+
+  // Full prompt for the gallery's "preview prompt" modal.
+  router.get('/agents/templates/:id', (c) => {
+    const t = getTemplate(c.req.param('id'));
+    if (!t) return c.json({ error: 'not_found' }, 404);
+    return c.json({
+      id: t.id,
+      displayName: t.displayName,
+      description: t.description,
+      tagline: t.tagline,
+      icon: t.icon,
+      category: t.category,
+      claudeMd: t.buildClaudeMd(),
+    });
   });
 
   router.post('/agents/validate-id', async (c) => {
@@ -1108,6 +1129,7 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
   router.post('/agents/create', async (c) => {
     const body = await c.req.json<{
       id: string; name: string; description: string; model?: string; template?: string;
+      knowledgeScope?: string;
     }>().catch(() => null);
     if (!body?.id || !body?.name) return c.json({ error: 'missing required fields' }, 400);
     try {
@@ -1117,6 +1139,9 @@ export function buildDashboardRouter(): Hono<DashboardEnv> {
         description: body.description ?? '',
         model: body.model,
         template: body.template,
+        // Template-suggested (or user-picked) vector corpus; previously this
+        // was silently dropped and every new agent landed on 'default'.
+        ...(body.knowledgeScope ? { knowledgeScope: body.knowledgeScope } : {}),
         createdBy: operatorIdentity(c),
       });
       return c.json({ ok: true, agent: redactAgent(agent) });

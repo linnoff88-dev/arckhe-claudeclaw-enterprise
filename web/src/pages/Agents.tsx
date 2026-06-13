@@ -30,7 +30,20 @@ interface Template {
   id: string;
   displayName: string;
   description: string;
+  tagline?: string;
+  icon?: string;
+  category?: string;
+  suggestedModel?: string | null;
+  suggestedKnowledgeScope?: string | null;
+  suggestedFirstMessage?: string | null;
 }
+
+const TEMPLATE_CATEGORY_LABELS: Record<string, string> = {
+  general: 'General',
+  finance: 'Investment teams',
+  nonprofit: 'Nonprofits',
+  business: 'Business',
+};
 
 export function Agents() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -283,10 +296,27 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
   const [creating, setCreating] = useState(false);
   const [createdId, setCreatedId] = useState('');
   const [createError, setCreateError] = useState('');
+  // Template prompt preview modal
+  const [previewId, setPreviewId] = useState('');
+  const [previewPrompt, setPreviewPrompt] = useState('');
 
   useEffect(() => {
     api.get<{ templates: Template[] }>('/agents/templates').then((d) => setTemplates(d.templates)).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!previewId) return;
+    setPreviewPrompt('Loading…');
+    api.get<{ claudeMd: string }>(`/agents/templates/${previewId}`)
+      .then((d) => setPreviewPrompt(d.claudeMd))
+      .catch(() => setPreviewPrompt('Failed to load the template prompt.'));
+  }, [previewId]);
+
+  // Picking a template prefills the model when the template suggests one.
+  function selectTemplate(t: Template) {
+    setTemplate(t.id);
+    if (t.suggestedModel) setModel(t.suggestedModel);
+  }
 
   function handleIdChange(val: string) {
     setId(val);
@@ -315,7 +345,17 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
     setCreating(true);
     setCreateError('');
     try {
-      await api.post('/agents/create', { id, name, description, model, template });
+      const picked = templates.find((t) => t.id === template);
+      await api.post('/agents/create', {
+        id,
+        name,
+        description,
+        model,
+        template,
+        // Template-suggested vector corpus (e.g. 'deals', 'grants') so the
+        // new agent's knowledge starts in the right partition.
+        ...(picked?.suggestedKnowledgeScope ? { knowledgeScope: picked.suggestedKnowledgeScope } : {}),
+      });
       setCreatedId(id);
       setStep(3);
     } catch (err) {
@@ -378,22 +418,40 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
               {templates.length > 0 && (
                 <div>
                   <label class="block text-caption text-secondary font-medium mb-1">Template</label>
-                  <div class="grid grid-cols-2 gap-2">
-                    {templates.map((t) => (
-                      <button
-                        key={t.id}
-                        onClick={() => setTemplate(t.id)}
-                        class={`text-left p-3 rounded-lg border text-body-sm transition-colors ${
-                          template === t.id
-                            ? 'border-primary bg-primary/5 text-primary'
-                            : 'border-border hover:border-border-strong'
-                        }`}
-                      >
-                        <div class="font-medium">{t.displayName}</div>
-                        <div class="text-caption text-muted mt-0.5">{t.description}</div>
-                      </button>
+                  {['general', 'finance', 'nonprofit', 'business']
+                    .filter((cat) => templates.some((t) => (t.category ?? 'general') === cat))
+                    .map((cat) => (
+                      <div key={cat} class="mb-2">
+                        <p class="text-overline text-muted uppercase tracking-wider mb-1">
+                          {TEMPLATE_CATEGORY_LABELS[cat] ?? cat}
+                        </p>
+                        <div class="grid grid-cols-2 gap-2">
+                          {templates
+                            .filter((t) => (t.category ?? 'general') === cat)
+                            .map((t) => (
+                              <button
+                                key={t.id}
+                                onClick={() => selectTemplate(t)}
+                                class={`text-left p-3 rounded-lg border text-body-sm transition-colors ${
+                                  template === t.id
+                                    ? 'border-primary bg-primary/5 text-primary'
+                                    : 'border-border hover:border-border-strong'
+                                }`}
+                              >
+                                <div class="font-medium">{t.icon ? `${t.icon} ` : ''}{t.displayName}</div>
+                                <div class="text-caption text-muted mt-0.5">{t.tagline ?? t.description}</div>
+                              </button>
+                            ))}
+                        </div>
+                      </div>
                     ))}
-                  </div>
+                  <button
+                    type="button"
+                    class="text-caption text-primary hover:underline mt-1"
+                    onClick={() => setPreviewId(template)}
+                  >
+                    Preview this template's system prompt
+                  </button>
                 </div>
               )}
               <div>
@@ -429,6 +487,25 @@ function CreateAgentWizard({ onClose }: { onClose: () => void }) {
               <div class="flex gap-3">
                 <Button variant="secondary" class="flex-1" onClick={() => setStep(1)}>Back</Button>
                 <Button class="flex-1" onClick={handleCreate} loading={creating}>Create Agent</Button>
+              </div>
+            </div>
+          )}
+
+          {previewId && (
+            <div
+              class="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-6"
+              onClick={(e) => { if (e.target === e.currentTarget) setPreviewId(''); }}
+            >
+              <div class="bg-surface border border-border rounded-xl shadow-xl w-full max-w-2xl max-h-[80vh] flex flex-col">
+                <div class="flex items-center justify-between p-4 border-b border-border">
+                  <h3 class="text-heading-sm font-bold text-primary">
+                    {templates.find((t) => t.id === previewId)?.displayName ?? previewId} — system prompt
+                  </h3>
+                  <button onClick={() => setPreviewId('')} class="text-muted hover:text-primary text-xl p-1">&times;</button>
+                </div>
+                <pre class="p-4 overflow-y-auto text-caption font-mono whitespace-pre-wrap text-secondary">
+                  {previewPrompt}
+                </pre>
               </div>
             </div>
           )}
