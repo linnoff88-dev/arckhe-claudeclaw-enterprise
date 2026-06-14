@@ -2,14 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { listTemplates, getTemplate } from './templates.js';
 
 describe('agent templates', () => {
-  it('ships the full gallery (5 general + 6 vertical)', () => {
+  it('ships the full gallery (5 general + 12 vertical)', () => {
     const all = listTemplates();
-    expect(all.length).toBe(11);
+    expect(all.length).toBe(17);
     const ids = all.map((t) => t.id);
     for (const id of [
       'blank', 'comms', 'content', 'ops', 'research',
       'due-diligence', 'lp-update', 'deal-memo',
       'grant-writer', 'compliance-reviewer', 'exec-assistant',
+      'support', 'sdr', 'social', 'marketing-strategist',
+      'community-manager', 'bookkeeper',
     ]) {
       expect(ids).toContain(id);
     }

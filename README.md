@@ -13,7 +13,7 @@ AI agents your team talks to in Slack and Telegram, running entirely in your AWS
 <!-- screenshot strip: docs/assets/screens/*.png, captured from the synthetic demo deployment at launch (plan item 37) -->
 
 - **Chat surfaces.** Slack and Telegram (per-agent bots, slash commands, per-user memory scoping, live tool-call status), both with the full media pipeline: drop a PDF/DOCX/PPTX/audio and it is analyzed inline **and auto-ingested into the knowledge base** (queryable later from any surface); send a **video** and the agent watches it (Amazon Transcribe transcript + ffmpeg keyframes); voice notes in and out; generated images delivered as real photos / file uploads. The same human talking across Slack and Telegram is **one continuous conversation** (cross-surface session legibility).
-- **Mission Control dashboard.** A 26-tab SPA: Chat (with file/image attachments), Agents (editor + version history + surface connections + a **template gallery** of pre-built vertical agents), **War Room** (multi-agent sessions), **Knowledge** (vector search + ingest UI), **Scheduled Tasks** (create/edit proactive routines), **Integrations** (one-click OAuth Connect for Slack + Salesforce), **Compliance** (SOC 2 / HIPAA control scoring), Cost, Playground, Audit Log, Kill Switches, DLP, Security Posture with an AI IAM copilot, Members (team RBAC), and more.
+- **Mission Control dashboard.** A 26-tab SPA: Chat (with file/image attachments), Agents (editor + version history + surface connections + a **template gallery** of 17 starter agents spanning support, sales, social, marketing, community, bookkeeping, finance, and compliance roles), **War Room** (multi-agent sessions), **Knowledge** (vector search + ingest UI), **Scheduled Tasks** (create/edit proactive routines), **Integrations** (one-click OAuth Connect for Slack + Salesforce), **Compliance** (SOC 2 / HIPAA control scoring), Cost, Playground, Audit Log, Kill Switches, DLP, Security Posture with an AI IAM copilot, Members (team RBAC), and more.
 - **Jarvis.** A browser voice co-pilot (Amazon Nova Sonic bidirectional streaming) with a fail-closed role manifest.
 - **Knowledge ingest.** PDF, DOCX, PPTX, HTML, Markdown, text, audio, and video transcripts in — from the dashboard **or any chat surface**; Titan embeddings + S3 Vectors out; citation-bearing retrieval as a model tool.
 - **Proactive + collaborative agents.** Schedule a recurring brief that arrives in your pocket ("brief me every morning at 8"), and let one agent ask another mid-turn (`ask_agent`) and relay the answer.
@@ -170,6 +170,7 @@ If the state bucket itself is lost, teardown still runs in a break-glass degrade
 | `npm run verify` | `status` in strict mode; the post-deploy gate (includes paid Bedrock probes, about a cent). Nonzero exit on failure. |
 | `npm run status` | Same checks, non-strict; `--json` for CI. |
 | `npm run seed` | Idempotent runtime-config defaults (also embedded in deploy). |
+| `npm run demo:seed` / `npm run demo:reset` | Public-demo setup (seed fleet + synthetic KB + lockdown) and reset (scrub + re-seed). Target a dedicated demo deployment with `--env=demo`. |
 | `npm run dashboard:tunnel` | Private dashboard access via SSM port-forward (no-domain `infra-only`). |
 | `npm run deploy:rollback` | Image rollback (`--list`, `--to=<sha>`); about 60 seconds. |
 | `npm run teardown` | Inventoried, ordered destruction with typed confirm; `--dry-run` for the costed plan. |
@@ -180,6 +181,15 @@ If the state bucket itself is lost, teardown still runs in a break-glass degrade
 | `npm run dev` | Local orchestrator, tsx watch. |
 | `npm run mission` / `npm run schedule:cli` / `npm run audit-query` | Terminal CLIs for missions, scheduled tasks, saved Athena audit queries. |
 | `npm run battle` / `npm run loadtest` | Behavior battle harness (`--chaos`) / k6 load test. |
+
+## Public demo mode
+
+To show ClaudeClaw to a non-technical audience without asking anyone to deploy their own, run a dedicated demo deployment seeded with a fictional business:
+
+- `npm run demo:seed -- --env=demo` activates a six-agent creator/SMB fleet (support, sales, social, marketing, community, bookkeeping), ingests a synthetic knowledge base so the grounded agents have real docs to cite, and applies a lockdown: a low daily Bedrock cap that fails closed, paid and outbound tools off (image, TTS, email, document gen, web search, Telegram, Slack), guardrail and PII redaction on.
+- A nightly reset (the `DemoReset` stack, gated behind `CCE_DEMO_RESET_ENABLED=1`) scrubs the conversational tables and any visitor-created agents on a daily cron, preserving the seed fleet. It is dormant unless that flag is set, so production deploys never create it.
+
+Point both at a **separate** deployment, never production: the reset deletes non-seed agents and empties the session and memory tables. `npm run demo:reset -- --env=demo` does the same wipe plus a full re-seed for manual recovery.
 
 ## Agent tools and add-ons
 

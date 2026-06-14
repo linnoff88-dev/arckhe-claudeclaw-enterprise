@@ -21,6 +21,8 @@
     "status": "tsx scripts/status.ts",
     "doctor": "tsx scripts/doctor.ts",
     "seed": "tsx scripts/seed.ts",
+    "demo:seed": "tsx scripts/demo/seed.ts",
+    "demo:reset": "tsx scripts/demo/reset.ts",
     "verify": "tsx scripts/status.ts --strict",
     "teardown": "tsx scripts/teardown.ts",
     "update": "tsx scripts/update.ts",

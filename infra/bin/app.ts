@@ -15,6 +15,7 @@ import { ChaosStack } from '../lib/chaos-stack.js';
 import { ExtensionsStack } from '../lib/extensions-stack.js';
 import { CodeBuildStack } from '../lib/codebuild-stack.js';
 import { CostGuardrailsStack } from '../lib/cost-guardrails-stack.js';
+import { DemoResetStack } from '../lib/demo-reset-stack.js';
 import type { DeployTier } from '../lib/constants.js';
 
 const app = new App();
@@ -210,6 +211,49 @@ if (process.env.CCE_CODEBUILD_ENABLED === '1') {
   });
   codebuild.addDependency(iam);
   void codebuild;
+}
+
+// Public-demo nightly reset (a Lambda + daily cron that scrubs conversational
+// tables and visitor-created agents, preserving the seed fleet). Fail-closed
+// like CodeBuild: only materializes when CCE_DEMO_RESET_ENABLED=1, so prod
+// deploys never create it. Point it at a dedicated demo deployment. The seed
+// ids mirror SEED_AGENT_IDS in scripts/demo/seed.ts (the fleet to preserve).
+if (process.env.CCE_DEMO_RESET_ENABLED === '1') {
+  const demoReset = new DemoResetStack(app, `${stackPrefix}-DemoReset`, {
+    ...baseProps,
+    alertTopic: observability.alertTopic,
+    configBucket: storage.configBucket,
+    agentsTable: dynamo.agentsTable,
+    seedAgentIds: [
+      'support',
+      'sdr',
+      'social',
+      'marketing-strategist',
+      'community-manager',
+      'bookkeeper',
+    ],
+    wipeTables: [
+      dynamo.sessionsTable,
+      dynamo.memoriesTable,
+      dynamo.hiveMindTable,
+      dynamo.consolidationsTable,
+      dynamo.missionTasksTable,
+      dynamo.scheduledTasksTable,
+      dynamo.interAgentTasksTable,
+      dynamo.warroomMeetingsTable,
+      dynamo.warroomTurnsTable,
+      dynamo.warroomConnectionsTable,
+      dynamo.chatConfigTable,
+      dynamo.tokenUsageTable,
+      dynamo.auditLogTable,
+      dynamo.rateLimitsTable,
+      dynamo.compactionEventsTable,
+    ],
+  });
+  demoReset.addDependency(dynamo);
+  demoReset.addDependency(storage);
+  demoReset.addDependency(observability);
+  void demoReset;
 }
 
 app.synth();
