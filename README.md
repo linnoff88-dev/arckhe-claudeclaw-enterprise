@@ -25,6 +25,7 @@ AI agents your team talks to in Slack and Telegram, running entirely in your AWS
 - [Prerequisites](#prerequisites)
 - [Domains and HTTPS](#domains-and-https)
 - [Quick start](#quick-start)
+- [Agent-driven standalone install](#agent-driven-standalone-install)
 - [What it costs](#cost)
 - [After the deploy](#after-the-deploy)
 - [Architecture at a glance](#architecture-at-a-glance)
@@ -87,6 +88,17 @@ npm run verify    # the gate: stack checks, value checks, external + Bedrock pro
 `npm run doctor` is the free preflight: it runs the same read-only checks deploy runs first (identity, CDK bootstrap, Bedrock grants for your selected features, quotas, name collisions, domain/TLS, pending-deletion secrets), creates nothing, and prints a remediation per failure. Run it as often as you like before committing to a deploy. Deploy embeds the runtime-config seed, so three commands is the whole quick start; deploys are phased and idempotent, and a re-run after an interruption is safe. Always deploy through `npm run deploy` rather than a bare `cdk deploy`: the script forwards only a safe allowlist of your `.env` to synth, takes the lifecycle lock, and records a manifest that rollback depends on.
 
 Setup asks one **deployment mode** question. `chat` makes Slack/Telegram first-class: it requires at least one surface token and a domain, and `verify` proves webhook delivery, not just token validity. `infra-only` is the dashboard-only install: no chat surfaces, no domain needed, readiness is satisfied by a working model plus dashboard auth, and the Chat tab drives the same agent loop the chat surfaces would. You can re-run setup later to switch modes. Either way setup also picks a tier (T0 Hobby to T3 Enterprise), which gates resources like WAF, X-Ray, CloudFront, and GuardDuty; tier upgrades are non-destructive.
+
+<a name="agent-driven-standalone-install"></a>
+## Agent-driven standalone install
+
+A separate, newer install path takes a brand-new STANDALONE AWS account from a cloned repo to a verified deploy, driven by an AI coding agent (or a careful human) acting only on typed command output. It adds safety boundaries the default path does not need: a deny-by-default isolation scan that refuses a non-empty or Organizations-managed account, a scoped-deploy role whose permission boundary technically denies the off-account foothold catalog, an atomic fail-closed spend ledger, and a TTL tripwire that auto-destroys an abandoned half-deploy so no one is ever stuck paying.
+
+- **Point your AI agent at [docs/agent-setup.md](docs/agent-setup.md)** — the signed, phase-ordered runbook (Phases 0 to 7, the typed-envelope contract, the named human gates, the single DONE predicate).
+- **AWS-side prerequisites are handheld in [docs/aws-getting-started.md](docs/aws-getting-started.md)** — create a standalone account, install and configure the AWS CLI v2, verify identity, and grant Bedrock model access, with a read-only checkpoint the agent confirms before the install starts.
+- **Try it for $0 first:** `npm run validate:tier1` runs the read-only Phases 1 to 3 and stops at the resource-creation boundary, so you can prove credentials, model access, account isolation, and the scoped-role boundary without creating a single paid resource.
+
+This path is additive and default-off; it does not change the `setup`/`deploy`/`verify` quickstart above.
 
 <a name="cost"></a>
 ## What it costs
@@ -181,6 +193,17 @@ If the state bucket itself is lost, teardown still runs in a break-glass degrade
 | `npm run dev` | Local orchestrator, tsx watch. |
 | `npm run mission` / `npm run schedule:cli` / `npm run audit-query` | Terminal CLIs for missions, scheduled tasks, saved Athena audit queries. |
 | `npm run battle` / `npm run loadtest` | Behavior battle harness (`--chaos`) / k6 load test. |
+
+**Standalone, agent-driven install (new path, see [Agent-driven standalone install](#agent-driven-standalone-install)).** These commands belong to the brand-new-account onboarding flow defined in [docs/agent-setup.md](docs/agent-setup.md). They are additive and do not change the `setup`/`deploy`/`verify` path above.
+
+| Command | What it does |
+|---|---|
+| `npm run validate:tier1` | Zero-cost validation of onboarding Phases 1 to 3 (doctor, early-win, bootstrap gates). Creates nothing; `--plan` runs nothing. |
+| `npm run early-win` | One bounded guardrailed Bedrock probe (max 32 output tokens). Proves model access with zero AWS resources. |
+| `npm run bootstrap` | Phase 3: isolation gate, arm the TTL tripwire, create state primitives, mint the scoped-deploy role with its permission boundary. |
+| `npm run destroy` | Phase 7: idempotent teardown with multi-identifier completeness plus the off-account foothold sweep. |
+| `npm run verify:boundary` | Prove the scoped-role boundary denies the I4 foothold catalog via `iam:SimulateCustomPolicy` (read-only, $0, no account-mutation). |
+| `npm run doctor -- --envelope` / `npm run verify -- --envelope` | The same preflight/verify checks emitted as the I1 typed command envelope. |
 
 ## Public demo mode
 
@@ -282,6 +305,7 @@ infra/                  AWS CDK app (15 stacks)
   lib/*-stack.ts        network, storage, guardrails, secrets, dynamo, messaging,
                         iam, compute, observability, security, backup, chaos,
                         extensions, cost-guardrails, codebuild
+  lib/tripwire-stack.ts onboarding TTL tripwire (standalone, not in the app graph)
 src/
   index.ts              boot + in-process scheduler + canary
   server.ts             Hono app: /tg /slack /api /dashboard, tool wiring
@@ -290,13 +314,19 @@ src/
                         memory-ingest, scheduler, canary
   adapters/             telegram/, slack/, dashboard/ (the /api routers + SPA shell)
   workers/              cost-watch, drift-watch, consolidation-worker
+  lambdas/              ttl-tripwire (onboarding auto-destroy handler)
   lib/                  bedrock/, aws/ (cost, budget, iam-copilot, posture),
-                        audit/, state/ (repos), tools/, search/adapters/,
-                        vectors/, jarvis/, pii/, addons/registry.ts
+                        audit/, state/ (repos), cost/ (onboarding spend ledger +
+                        KMS-MAC integrity), tools/, search/adapters/, vectors/,
+                        jarvis/, pii/, addons/registry.ts
 web/                    Vite + Preact dashboard SPA (one page per tab)
 scripts/                setup, doctor, deploy, status/verify, seed, teardown,
                         dashboard-tunnel, rollback, restore-ddb, cost-estimate,
-                        CLIs + lib/lifecycle/ (bootstrap-state, lock, journal)
+                        onboarding CLIs (bootstrap, destroy, early-win,
+                        tier1-validate, verify-boundary), CLIs +
+                        lib/lifecycle/ (bootstrap-state, lock, journal) +
+                        lib/{envelope, run-state, isolation, onboarding} (the
+                        typed-envelope I1, run-state, scanner, scoped-role)
 tests/                  load/ (k6) + e2e/ (Playwright harnesses)
 docs/                   the documentation site-in-a-repo (docs/README.md is the index)
 examples/               worked agent + MCP registry samples

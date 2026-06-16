@@ -19,7 +19,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: false,
-    include: ['src/**/*.integration.test.ts'],
+    include: ['src/**/*.integration.test.ts', 'scripts/**/*.integration.test.ts'],
     // LocalStack cold start + DDB table create per test file is slow;
     // bump from vitest's default 5s.
     testTimeout: 30_000,

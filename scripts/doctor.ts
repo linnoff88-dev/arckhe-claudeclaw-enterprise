@@ -7,7 +7,8 @@
  * modifies, or deletes any AWS resource.
  *
  *   npm run doctor                 # human-readable, exit 1 on any FAIL
- *   npm run doctor -- --json       # machine-readable JSON on stdout
+ *   npm run doctor -- --json       # machine-readable JSON on stdout (legacy)
+ *   npm run doctor -- --envelope   # I1 typed command Envelope on stdout
  *   npm run doctor -- --env=staging  # resolve .env.staging like deploy.ts
  */
 
@@ -20,6 +21,10 @@ import { parseEnvFile, resolveEnvFlag, envFileNameFor } from './lib/env-file.js'
 import { buildContext, runPreflight, summarize } from './lib/preflight/checks.js';
 // Shared with deploy.ts so the embedded preflight prints identically.
 import { renderCheckResults, renderSummary } from './lib/preflight/render.js';
+// I1 typed command contract (ONBOARDING-PLAN.md). `--envelope` emits the typed
+// Envelope; legacy `--json` and prose output are unchanged.
+import { printEnvelope } from './lib/envelope/envelope.js';
+import { legacyChecksToEnvelope } from './lib/envelope/from-legacy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot = dirname(dirname(__filename));
@@ -32,6 +37,8 @@ const log = (msg: string): void => {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const jsonMode = args.includes('--json');
+  const envelopeMode = args.includes('--envelope');
+  const quiet = jsonMode || envelopeMode;
   const envFlag = resolveEnvFlag(args);
   const envPath = join(repoRoot, envFileNameFor(envFlag));
 
@@ -41,7 +48,7 @@ async function main(): Promise<void> {
       (envFlag === 'prod'
         ? 'Run `npm run setup` first.'
         : 'Create it by copying .env.staging.example or following docs/staging.md.');
-    if (jsonMode) {
+    if (quiet) {
       log(JSON.stringify({ error: message }, null, 2));
     } else {
       log(fail(message));
@@ -52,7 +59,7 @@ async function main(): Promise<void> {
   const env = parseEnvFile(readFileSync(envPath, 'utf-8'));
   const ctx = buildContext(env);
 
-  if (!jsonMode) {
+  if (!quiet) {
     log('\n' + bold(`ClaudeClaw Enterprise · Doctor (${envFlag})`));
     log(gray('─'.repeat(40)));
     log(
@@ -70,6 +77,19 @@ async function main(): Promise<void> {
 
   const results = await runPreflight(ctx);
   const summary = summarize(results);
+
+  if (envelopeMode) {
+    // I1 typed contract: emit the Envelope and exit on its typed `ok`.
+    const envelope = legacyChecksToEnvelope({
+      command: 'doctor',
+      results,
+      account: ctx.resolvedAccount ?? ctx.account,
+      region: ctx.region,
+      mode: ctx.mode,
+    });
+    printEnvelope(envelope, { json: true });
+    process.exit(envelope.ok ? 0 : 1);
+  }
 
   if (jsonMode) {
     log(

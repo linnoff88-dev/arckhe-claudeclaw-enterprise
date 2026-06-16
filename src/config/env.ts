@@ -61,6 +61,19 @@ const envSchema = z.object({
 
   // ── Cost cap + feature flags ────────────────────────────────────
   CCE_DAILY_COST_CAP_USD: z.string().optional(),
+  // Onboarding I3 (atomic reserve-settle spend ledger, src/lib/cost/*). OFF by
+  // default so existing behavior is unchanged until the ledger table + the
+  // key-separated KMS MAC key are deployed and validated against a live account.
+  CCE_LEDGER_ENABLED: z.string().optional(),
+  TABLE_SPEND_LEDGER: z.string().optional(),
+  // The separated KMS HMAC key for ledger integrity (I3 key separation). Read
+  // only by the auditor principal, NEVER injected into the task env.
+  CCE_LEDGER_MAC_KEY_ARN: z.string().optional(),
+  // Onboarding I6 (TTL tripwire, infra/lib/tripwire-stack.ts). The grace window
+  // in hours before an unverified install auto-destroys, and the install id the
+  // tripwire stack is armed for (set by bootstrap; gates the standalone synth).
+  CCE_TRIPWIRE_TTL_HOURS: z.string().optional(),
+  CCE_TRIPWIRE_INSTALL_ID: z.string().optional(),
   CCE_SCHEDULER_TICK_SEC: z.string().optional(),
   CCE_SCHEDULER_DISABLED: z.string().optional(),
   CCE_TRANSCRIBE_DISABLED: z.string().optional(),

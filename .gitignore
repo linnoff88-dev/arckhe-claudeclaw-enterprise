@@ -86,3 +86,6 @@ scripts/publish/personal-values.txt
 dist-release/
 .cce-update/
 scripts/release/keys/
+
+# Onboarding durable run-state (local, per-install, never committed)
+.cladeclaw/

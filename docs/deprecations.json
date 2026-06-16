@@ -789,6 +789,31 @@
       "id": "promotion-attestation",
       "introduced": "0.0.1",
       "notes": "Promotion attestation binding a final v* tag to the exact rc-tested commit + digests (item 44). Schema-versioned via PROMOTION_ATTESTATION_SCHEMA_VERSION in scripts/lib/release/promotion.ts (currently 1)."
+    },
+    {
+      "surface": "env",
+      "id": "CCE_LEDGER_ENABLED",
+      "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
+      "id": "TABLE_SPEND_LEDGER",
+      "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
+      "id": "CCE_LEDGER_MAC_KEY_ARN",
+      "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
+      "id": "CCE_TRIPWIRE_TTL_HOURS",
+      "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
+      "id": "CCE_TRIPWIRE_INSTALL_ID",
+      "introduced": "0.0.1"
     }
   ]
 }
