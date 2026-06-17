@@ -4,7 +4,9 @@
 
 AI agents your team talks to in Slack and Telegram, running entirely in your AWS account. One Fargate service hosts every agent; every model call goes through Amazon Bedrock; state lives in your DynamoDB and S3. An agent is configuration (a CLAUDE.md, an `agent.yaml`, a model selection), not a process, so you add agents without adding infrastructure. You deploy it with three commands, watch it from a built-in Mission Control dashboard, and nothing leaves your account except the chat platforms and vendors you explicitly connect ([the full list is one page](docs/security-model.md)).
 
-[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml) [![CDK](https://img.shields.io/badge/CDK-2.170-orange)](infra/) [![License](https://img.shields.io/badge/license-TBD-lightgrey)](#license) <!-- license badge: TBD until LICENSE lands -->
+[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml) [![CDK](https://img.shields.io/badge/CDK-2.170-orange)](infra/) [![License](https://img.shields.io/badge/license-Members%20only-blue)](LICENSE)
+
+> **Who can use this.** ClaudeClaw Enterprise is members-only, source-available software, not open source. This **v0.x** release is licensed to every active Early AI-dopters community member, of any tier. **v1.0 and every later release is for premium members only.** If you are not an active member, you have no license to access, run, copy, or keep it. Binding terms: [LICENSE](LICENSE); plain-English summary under [License](#license).
 
 ---
 
@@ -355,4 +357,11 @@ Dockerfile              multi-stage, ARM64, non-root, healthcheck
 
 ## License
 
-TBD. A LICENSE file lands with the public launch ([publish checklist](docs/publish-checklist.md)); the badge above updates with it.
+ClaudeClaw Enterprise is **members-only, source-available software, not open source.** [LICENSE](LICENSE) is the binding text; this is the plain-English summary.
+
+- **v0.x (this release)** is licensed to every person holding an active Early AI-dopters community membership, of any tier. Run it in your own AWS account, for your own use, and modify it for that use; do not redistribute it or share access with non-members.
+- **v1.0 and every later release** is licensed to **premium members only.** A non-premium membership grants no license to those versions.
+- **Your license tracks your membership.** It is limited, non-transferable, and revocable, and it ends automatically when your membership lapses (or, for v1.0+, drops below premium).
+- **Not a member?** You have no license to access, run, copy, or keep the Software. Join the Early AI-dopters community for access.
+
+The licensor is Prompt Advisers (Mark Kashef). For eligibility, premium access, or a commercial arrangement, reach out through the community.

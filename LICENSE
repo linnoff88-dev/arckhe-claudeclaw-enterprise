@@ -1,21 +1,141 @@
-MIT License
+ClaudeClaw Enterprise License Agreement
+Early AI-dopters community members (v0) and premium members (v1.0+)
 
-Copyright (c) 2026 Early AI-dopters
+Copyright (c) 2026 Prompt Advisers (Mark Kashef). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This is a proprietary, source-available license. It is NOT an open-source
+license. ClaudeClaw Enterprise (the "Software") is made available only to
+members of the Early AI-dopters community, and only on the terms below. If you
+are not an eligible member, you have no license to the Software and may not
+access, copy, run, install, or retain it.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Definitions
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   "Licensor" means Prompt Advisers, operated by Mark Kashef, the copyright
+   holder of the Software.
+
+   "Software" means this repository and all source code, configuration,
+   documentation, and assets contained in it, in every version.
+
+   "Community" means the Early AI-dopters community as operated by the
+   Licensor (currently hosted on Skool).
+
+   "Member" means a person who holds a current, active Early AI-dopters
+   membership of any tier.
+
+   "Premium Member" means a Member whose active membership is at a paid,
+   premium tier of the Community, as designated by the Licensor.
+
+   "Community Versions" means the 0.x release series of the Software, that is,
+   every version numbered v0.0.0 up to but not including v1.0.0.
+
+   "Premium Versions" means version v1.0.0 and every later release of the
+   Software.
+
+2. Grant of license
+
+   Subject to your continuous compliance with this Agreement and your
+   maintenance of the required active membership:
+
+   (a) Community Versions. The Licensor grants every active Member a limited,
+       personal, non-exclusive, non-transferable, non-sublicensable, and
+       revocable license to install, run, and use the Community Versions in
+       the Member's own AWS account, for the Member's own internal or business
+       use, and to modify them for that same use.
+
+   (b) Premium Versions. The Licensor grants every active Premium Member the
+       same limited license, on the same terms, for the Premium Versions. A
+       Member who is not a Premium Member has NO license to any Premium
+       Version.
+
+   No other rights are granted. All rights not expressly granted are reserved
+   by the Licensor.
+
+3. Eligibility and automatic termination
+
+   Your license exists only while your required membership is active. The
+   moment your Early AI-dopters membership lapses, is cancelled, or is revoked
+   (or, for Premium Versions, drops below the premium tier), the corresponding
+   license terminates automatically, with no notice required. On termination
+   you must stop using the affected Software and destroy all copies in your
+   possession or control. Software you have already lawfully deployed and put
+   into operation may be wound down in an orderly way, but may not be extended
+   or redeployed after termination.
+
+4. Restrictions
+
+   You may NOT, and may not permit anyone else to:
+
+   (a) distribute, publish, sell, rent, lease, lend, host for third parties,
+       or otherwise make the Software, or access to it, available to anyone
+       who is not an eligible Member or Premium Member;
+
+   (b) sublicense, relicense, or purport to grant any rights in the Software;
+
+   (c) share your repository access, credentials, or copies of the Software
+       with a non-member;
+
+   (d) remove, alter, or obscure any copyright, license, or attribution
+       notice in the Software;
+
+   (e) use the Software, in whole or in part, to build, train, or operate a
+       product or service that competes with the Software or the Community;
+
+   (f) use the Software in violation of applicable law.
+
+   Running the Software in your own AWS account for your own use, and
+   modifying it for that purpose, is permitted. Redistributing it, modified or
+   not, is not.
+
+5. Ownership
+
+   The Software is licensed, not sold. The Licensor and its licensors retain
+   all right, title, and interest in and to the Software, including all
+   intellectual property rights. This Agreement grants you no rights in any
+   trademark, service mark, logo, or branding of the Licensor or the
+   Community.
+
+6. Third-party and AWS components
+
+   The Software runs in your own AWS account and calls Amazon Bedrock and
+   other AWS services, and may call other vendors you choose to connect. Your
+   use of those services is governed by your own agreements with AWS and those
+   vendors, and you bear all resulting costs. The Software may include
+   third-party open-source components, each governed by its own license;
+   nothing in this Agreement narrows the rights those licenses grant you in
+   those components on their own.
+
+7. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF
+   ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+   OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND
+   NONINFRINGEMENT. YOU RUN THE SOFTWARE, AND INCUR ALL AWS AND VENDOR COSTS,
+   AT YOUR OWN RISK.
+
+8. Limitation of liability
+
+   TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE LICENSOR WILL NOT BE LIABLE FOR
+   ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR EXEMPLARY DAMAGES, OR
+   FOR ANY LOSS OF PROFITS, REVENUE, DATA, OR CLOUD-SPEND OVERAGES, ARISING OUT
+   OF OR RELATED TO THE SOFTWARE OR THIS AGREEMENT, EVEN IF ADVISED OF THE
+   POSSIBILITY. THE LICENSOR'S TOTAL LIABILITY UNDER THIS AGREEMENT WILL NOT
+   EXCEED THE GREATER OF THE MEMBERSHIP FEES YOU PAID IN THE TWELVE MONTHS
+   BEFORE THE CLAIM OR USD 100.
+
+9. Termination for breach
+
+   Any breach of Section 4 terminates your license immediately. Sections 5, 7,
+   8, 9, and 10 survive termination.
+
+10. General
+
+    This Agreement is the entire agreement about the Software between you and
+    the Licensor and supersedes any prior understanding. If any provision is
+    found unenforceable, the rest remains in effect. The Licensor's failure to
+    enforce a provision is not a waiver of it. The Licensor may set different
+    terms for future versions; the LICENSE distributed with a given release
+    governs that release.
+
+Questions about eligibility, premium access, or a commercial arrangement:
+contact the Licensor through the Early AI-dopters community.

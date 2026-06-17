@@ -98,9 +98,10 @@ Per-PR docs CI is hermetic; these run at RELEASE time:
 
 ## 5. Last look
 
-- [ ] LICENSE: MIT, copyright "Early AI-dopters" — swap holder/license here
-      if the org decides otherwise BEFORE the repo is public; relicensing
-      after forks exist is much harder.
+- [ ] LICENSE: members-only license in place (v0 community, v1.0+ premium),
+      copyright Prompt Advisers (Mark Kashef). Confirm the holder and the
+      version tiers are current BEFORE the repo reaches anyone outside the
+      core team; changing license terms after copies are out is much harder.
 - [ ] SECURITY.md: replace `<security contact — set at publish>` with the
       real mailbox and confirm it is monitored.
 - [ ] Issue-template Discussions link points at the FINAL org/repo name.

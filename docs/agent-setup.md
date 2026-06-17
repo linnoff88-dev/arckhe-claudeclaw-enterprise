@@ -3,7 +3,7 @@
 > **Point your AI agent here.** This is the single file to hand an AI coding
 > agent to drive the whole install. It is the signed, phase-ordered runbook an
 > AI agent (or a careful human) follows to take ClaudeClaw Enterprise from a
-> freshly cloned public repo to a verified, single-tenant deployment in a
+> freshly cloned members repo to a verified, single-tenant deployment in a
 > brand-new standalone AWS account. Every command speaks one typed JSON
 > envelope; you act only on its typed fields, never on the prose AWS hands back.
 > You stop at a small set of named human gates, and a TTL tripwire guarantees
@@ -42,7 +42,7 @@ shared service. People talk to agents through Slack, Telegram, or the dashboard.
 There is no per-user compute. The whole thing deploys via AWS CDK into the
 operator's OWN AWS account.
 
-**The goal of this run.** Take a person from cloning the public repo to a
+**The goal of this run.** Take a person from cloning the members repo to a
 verified, working, single-tenant deployment in their own brand-new AWS account,
 driven by you with minimal human help.
 
