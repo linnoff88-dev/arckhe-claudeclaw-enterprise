@@ -36,10 +36,13 @@ asset MUST be committed alongside a provenance sidecar
 ```
 
 Screenshots need the same sidecar with `generator` set to the capture
-mechanism and the app version visible in the shot (e.g.
-`"generator": "capture script, synthetic demo deployment, v1.2.3"`).
-Screenshots are captured ONLY from a synthetic demo deployment — seeded fake
-agents, fake data, throwaway account — never from a real install (item 37).
+mechanism and the app version (e.g.
+`"generator": "macOS screencapture from the prod dashboard, v0.x, owner-reviewed"`).
+For **v0**, screenshots may be captured from the maintainer's own
+single-tenant install, provided a `docs/assets/**` code owner reviews every
+pixel before commit and the "no account-identifying data or secrets" rule
+below is met. A synthetic demo deployment is still preferred once one exists,
+and stays required for any third-party or customer-facing capture.
 
 ## Hard rules
 
@@ -53,10 +56,13 @@ agents, fake data, throwaway account — never from a real install (item 37).
   low-bandwidth or reduced-motion setups.
 - **No videos in-repo** — link out instead. CI fails video extensions under
   `docs/`.
-- **No real data in pixels** — text-based secret scanning cannot see images.
-  CI runs OCR + metadata scans over changed images at launch (item 37), and a
-  human code-owner review is the backstop. Nothing from a real account:
-  no real account IDs, ARNs, domains, names, or chat content.
+- **No account-identifying data or secrets in pixels.** Text-based secret
+  scanning cannot see images, so CI runs OCR + metadata scans over changed
+  images at launch (item 37) and a human code-owner review is the backstop.
+  Never commit secrets, tokens, full AWS account IDs, ARNs, or any customer
+  or third-party data in a shot. For v0, the maintainer's own agent names,
+  innocuous chat snippets, and spend figures from their single-tenant install
+  are acceptable once a code owner has reviewed the image.
 
 ## Size budgets (enforced by docs CI)
 

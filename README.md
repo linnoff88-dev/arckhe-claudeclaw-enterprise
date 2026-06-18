@@ -1,6 +1,6 @@
 # ClaudeClaw Enterprise
 
-<!-- hero image: docs/assets/hero.png, added at launch -->
+![ClaudeClaw Enterprise Mission Control dashboard, Overview tab: today's Bedrock spend, active-agent count, 24-hour session total, kill-switch status, and a recent-sessions list](docs/assets/screens/overview.png)
 
 AI agents your team talks to in Slack and Telegram, running entirely in your AWS account. One Fargate service hosts every agent; every model call goes through Amazon Bedrock; state lives in your DynamoDB and S3. An agent is configuration (a CLAUDE.md, an `agent.yaml`, a model selection), not a process, so you add agents without adding infrastructure. You deploy it with three commands, watch it from a built-in Mission Control dashboard, and nothing leaves your account except the chat platforms and vendors you explicitly connect ([the full list is one page](docs/security-model.md)).
 
@@ -12,7 +12,15 @@ AI agents your team talks to in Slack and Telegram, running entirely in your AWS
 
 ## What you get
 
-<!-- screenshot strip: docs/assets/screens/*.png, captured from the synthetic demo deployment at launch (plan item 37) -->
+<p align="center">
+  <img src="docs/assets/screens/agents.png" alt="Agents tab: a gallery of agent cards (Main, Ops, Research and more), each with a role description, its model, and an active toggle" width="49%">
+  <img src="docs/assets/screens/warroom.png" alt="War Room tab: multi-agent collaborative sessions, with agent chips for picking which agents join a room and a list of past rooms" width="49%">
+</p>
+<p align="center">
+  <img src="docs/assets/screens/compliance.png" alt="Compliance tab: SOC 2 and HIPAA control coverage scored against live AWS posture, with met, partial, gap, and manual counts" width="32%">
+  <img src="docs/assets/screens/playground.png" alt="Model Playground tab: send one prompt to several Bedrock models side by side, with Anthropic, OpenAI, DeepSeek, Qwen, Mistral and more selectable" width="32%">
+  <img src="docs/assets/screens/security-posture.png" alt="Security Posture tab: read-only AWS network, encryption, IAM and observability cards, here showing WAF and managed rule groups enabled" width="32%">
+</p>
 
 - **Chat surfaces.** Slack and Telegram (per-agent bots, slash commands, per-user memory scoping, live tool-call status), both with the full media pipeline: drop a PDF/DOCX/PPTX/audio and it is analyzed inline **and auto-ingested into the knowledge base** (queryable later from any surface); send a **video** and the agent watches it (Amazon Transcribe transcript + ffmpeg keyframes); voice notes in and out; generated images delivered as real photos / file uploads. The same human talking across Slack and Telegram is **one continuous conversation** (cross-surface session legibility).
 - **Mission Control dashboard.** A 26-tab SPA: Chat (with file/image attachments), Agents (editor + version history + surface connections + a **template gallery** of 17 starter agents spanning support, sales, social, marketing, community, bookkeeping, finance, and compliance roles), **War Room** (multi-agent sessions), **Knowledge** (vector search + ingest UI), **Scheduled Tasks** (create/edit proactive routines), **Integrations** (one-click OAuth Connect for Slack + Salesforce), **Compliance** (SOC 2 / HIPAA control scoring), Cost, Playground, Audit Log, Kill Switches, DLP, Security Posture with an AI IAM copilot, Members (team RBAC), and more.
