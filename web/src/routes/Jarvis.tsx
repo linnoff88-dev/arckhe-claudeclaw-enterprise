@@ -43,6 +43,8 @@ import {
 } from '../lib/jarvis/routines';
 import { hasRole } from '../lib/auth';
 import { toast } from '../components/Toast';
+import { api } from '../lib/api';
+import { Button } from '../components/Button';
 import '../lib/jarvis/jarvis.css';
 
 const STATUS: Record<JarvisSessionState, string> = {
@@ -246,8 +248,85 @@ export function Jarvis() {
       <JarvisCardLayer />
     </div>
 
+    <NameCard />
     <RoutinesCard />
     </>
+  );
+}
+
+/**
+ * "Your name" — the single name Jarvis greets you with and uses when it refers
+ * to you. Writes the SAME runtime-config variable (profile/first_name) as the
+ * Settings field, so the two stay in sync and a change propagates to the spoken
+ * greeting + system prompt fleet-wide within ~30s. Admin-gated like the backend
+ * write; non-admins see the current value read-only.
+ */
+function NameCard(): preact.JSX.Element {
+  const [firstName, setFirstName] = useState('');
+  const [saving, setSaving] = useState(false);
+  const isAdmin = hasRole('admin');
+  useEffect(() => {
+    let alive = true;
+    api.config
+      .get('profile', 'first_name')
+      .then((c) => {
+        if (alive) setFirstName(c.value ?? '');
+      })
+      .catch(() => {
+        /* fail-quiet: leave the field blank if the read fails */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  async function save() {
+    const next = firstName.trim();
+    setSaving(true);
+    try {
+      await api.config.set('profile', 'first_name', next);
+      setFirstName(next); // reflect the trimmed value we persisted
+      toast(next ? `Jarvis will call you ${next}` : 'Name cleared', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to save name', 'error');
+    }
+    setSaving(false);
+  }
+  return (
+    <div class="bg-surface border border-border rounded-xl p-5 mt-6" data-testid="jarvis-name-card">
+      <h2 class="text-h3 text-primary">Your name</h2>
+      <p class="text-body-sm text-secondary mt-1 mb-4">
+        The name Jarvis greets you with and uses when it refers to you. Leave blank for a neutral
+        greeting. Applies everywhere within ~30 seconds.
+      </p>
+      {isAdmin ? (
+        <div class="flex items-end gap-3">
+          <div class="max-w-[240px]">
+            <label class="block text-caption text-secondary font-medium mb-1">First name</label>
+            <input
+              value={firstName}
+              onInput={(e) => setFirstName((e.target as HTMLInputElement).value)}
+              placeholder="e.g. Mark"
+              maxLength={60}
+              data-testid="jarvis-name-input"
+              class="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2 text-body-sm outline-none focus:ring-2 focus:ring-primary/50"
+            />
+          </div>
+          <Button size="sm" loading={saving} onClick={save}>
+            Save
+          </Button>
+        </div>
+      ) : (
+        <p class="text-body-sm text-muted" data-testid="jarvis-name-readonly">
+          {firstName ? (
+            <>
+              Jarvis addresses you as <span class="font-medium text-secondary">{firstName}</span>.
+            </>
+          ) : (
+            'No name set; Jarvis uses a neutral greeting.'
+          )}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -379,9 +379,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Brian',
         JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'neural',
         JARVIS_TTS_LANGUAGE: process.env.JARVIS_TTS_LANGUAGE ?? 'en-GB',
-        // The exact opening line Nova is scripted to speak (greet-first).
+        // The opening line Nova is scripted to speak (greet-first). Name-templated
+        // so it honors profile/first_name; buildGreetingLine ignores any STATIC
+        // override, so the configured name (not a hardcoded honorific) drives it.
         JARVIS_GREETING:
-          process.env.JARVIS_GREETING ?? 'Hello, sir. How may I help you?',
+          process.env.JARVIS_GREETING ?? 'Good to see you, {name}. What can I help you with?',
         NOVA_HTTP2_TIMEOUT_MS: process.env.NOVA_HTTP2_TIMEOUT_MS ?? '470000',
         // A1: EventBridge Scheduler integration. When CCE_USE_IN_PROCESS_SCHEDULER=1
         // the orchestrator ignores these and falls back to the legacy

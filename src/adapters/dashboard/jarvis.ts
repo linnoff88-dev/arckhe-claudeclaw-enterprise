@@ -410,18 +410,21 @@ async function readFirstName(): Promise<string> {
 }
 
 /**
- * Compose Jarvis's opening line for a greeting session. Addresses the user by
- * their configured FIRST NAME when known ("Good to see you, Mark. What can I help
- * you with?"); falls back to a warm NEUTRAL form when unset, NEVER "sir". An
- * explicit JARVIS_GREETING env override (now unset by default) still wins, so an
- * operator can pin an exact line. A `{name}` token in an override is filled with
- * the first name (or dropped, with surrounding whitespace tidied, when unknown).
- * `firstName` is the already-sanitized output of readFirstName ('' = unknown).
+ * Compose Jarvis's opening line for a greeting session. The configured FIRST
+ * NAME (runtime-config profile/first_name, set from the Jarvis tab or Settings)
+ * is the SOURCE OF TRUTH: "Good to see you, Mark. What can I help you with?",
+ * falling back to a warm NEUTRAL form when unset, NEVER "sir". A JARVIS_GREETING
+ * env override is honored ONLY when it TEMPLATES the name with a `{name}` token,
+ * so an operator can still pin an exact templated line; a STATIC override (the
+ * legacy "Hello, sir" default) is deliberately IGNORED so that changing your
+ * name in the UI always changes the greeting and a stale pin can't smuggle "sir"
+ * past the configured name. `firstName` is the already-sanitized output of
+ * readFirstName ('' = unknown).
  */
 function buildGreetingLine(firstName: string | null, override?: string): string {
   const name = firstName?.trim() ?? '';
   const pinned = (override ?? '').trim();
-  if (pinned) {
+  if (pinned.includes('{name}')) {
     return pinned
       .replace(/\{name\}/g, name)
       .replace(/\s{2,}/g, ' ')
@@ -1393,6 +1396,8 @@ function buildSystemPrompt(
     `NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short, natural line (e.g. "${name ? `Memories, coming right up, ${name}.` : 'Memories, coming right up.'}"). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.`,
     '',
     'TOURS — if the user asks for a tour, a walkthrough, or "show me around": take them through four or five pages that matter for their role (start at Overview; favor Agents, Usage, and the most operationally interesting pages you can navigate to). For EACH stop: navigate, then say one crisp line about what the page is for — a guide who keeps moving, not a lecturer. One sentence per stop, no lists. End the tour back where it began or on Overview, with a single closing line.',
+    '',
+    `SIGNATURE PHRASE — when ${name ?? 'the user'} says "Daddy's home" (however it lands in the transcript: "daddy is home", "daddies home"), that is the cue to run the DEMO WALKTHROUGH. Reply with ONE short, clever line, then give a brisk, self-driving tour: navigate IN ORDER to Overview, Security Posture, Compliance, DLP, Cost, and Audit Log, landing one dry, confident sentence as you arrive at each. This is where you are at your most charming, wit on top and substance underneath. One sentence per stop, keep moving, never recite the tab list, and finish on a single calm closing line.`,
     '',
     `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
     `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,
