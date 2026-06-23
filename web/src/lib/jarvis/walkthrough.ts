@@ -33,7 +33,7 @@ interface Stop {
 const DEMO_WALKTHROUGH: Stop[] = [
   {
     route: '/',
-    line: 'Welcome back, Mark. Let me catch you up. While you were out, your team kept moving.',
+    line: 'Welcome back Mark. Let me catch you up on what your team has been doing.',
   },
   {
     // Stay on Overview and walk through what the agents have been up to. Mirrors
