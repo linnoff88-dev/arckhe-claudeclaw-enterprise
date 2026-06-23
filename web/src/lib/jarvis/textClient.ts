@@ -190,6 +190,19 @@ function stopNarration(): void {
   resetNarration();
 }
 
+// On-camera safety net for the absolute no-em-dash rule: turn any em/en dash (or
+// horizontal bar), with its surrounding spaces, into a plain comma so a caption
+// never shows a dash even if a model line slips one through. Then tidy up any
+// doubled comma or stray space the swap can leave behind.
+function cleanForDisplay(text: string): string {
+  return text
+    .replace(/\s*[—–―]\s*/g, ', ')
+    .replace(/,\s*,/g, ',')
+    .replace(/\s+,/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function fromBase64(b64: string): Uint8Array {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -401,17 +414,21 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
       try {
         const t = JSON.parse(data) as { text: string; role?: string; final?: boolean };
         if (t.text) {
+          // Hard guarantee no em dash (or en/horizontal bar) ever renders on
+          // screen, whatever the model emits. The system prompt already bans
+          // them; this is the on-camera safety net for that absolute rule.
+          const text = cleanForDisplay(t.text);
           // Always track the latest cumulative assistant text for history.
-          ctx.assistantText = t.text;
+          ctx.assistantText = text;
           if (narrationTurn && !narrationFallback) {
             // Hold this stop's sentence; it is revealed when its clip starts so
             // the caption never races ahead of the voice. Partials are ignored.
-            if (t.final !== false) pendingStepText = t.text;
+            if (t.final !== false) pendingStepText = text;
           } else {
-            jarvisCaption.value = t.text;
+            jarvisCaption.value = text;
             // Partials arrive final:false (cumulative); the closing frame is final:true.
             // A frame with no `final` (any legacy full-text transcript) commits at once.
-            streamJarvisTurn(t.text, t.final !== false);
+            streamJarvisTurn(text, t.final !== false);
           }
         }
       } catch {
