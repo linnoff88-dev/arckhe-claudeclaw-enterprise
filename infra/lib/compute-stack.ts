@@ -373,10 +373,12 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         JARVIS_VOICE_ID: process.env.JARVIS_VOICE_ID ?? 'amy',
         JARVIS_MAX_SESSION_SECONDS: process.env.JARVIS_MAX_SESSION_SECONDS ?? '420',
         JARVIS_MAX_CONCURRENT_SESSIONS: process.env.JARVIS_MAX_CONCURRENT_SESSIONS ?? '5',
-        // Polly is NO LONGER the Jarvis voice (Nova speaks natively). These remain
-        // only for the greeting "kick" (a short throwaway clip fed to Nova so it
-        // greets first, never played to the user) and the Telegram voice adapter.
-        JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Brian',
+        // Polly is NO LONGER Nova's voice (Nova speaks natively), but it IS the
+        // voice for spoken narration on the text path (guided routine chips) and
+        // the Telegram voice adapter. This MUST be a FEMALE en-GB Polly voice
+        // matching the Nova persona 'amy' above — 'Amy' is Polly's en-GB female
+        // neural voice. A male voice here (e.g. Brian) mismatches the persona.
+        JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Amy',
         JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'neural',
         JARVIS_TTS_LANGUAGE: process.env.JARVIS_TTS_LANGUAGE ?? 'en-GB',
         // The opening line Nova is scripted to speak (greet-first). Name-templated

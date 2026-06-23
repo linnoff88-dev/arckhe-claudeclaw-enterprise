@@ -241,11 +241,13 @@ const envSchema = z.object({
   // lowercase.
   JARVIS_VOICE_ID: z.string().default('amy'),
   JARVIS_MAX_CONCURRENT_SESSIONS: z.coerce.number().int().min(1).default(5),
-  // The Polly TTS knobs below are NO LONGER on the Jarvis voice path (Nova speaks
-  // natively). They remain only for the greeting "kick" (a short throwaway Polly
-  // clip fed to Nova at session start so it greets first — never played to the
-  // user) and for the Telegram voice adapter.
-  JARVIS_TTS_VOICE_ID: z.string().default('Brian'),
+  // The Polly TTS knobs below are NO LONGER on the Nova voice path (Nova speaks
+  // natively). They drive the greeting "kick" (a short throwaway Polly clip fed
+  // to Nova at session start so it greets first — never played to the user), the
+  // Telegram voice adapter, AND the spoken narration on the text path (guided
+  // routine chips). Keep this a FEMALE en-GB voice matching the 'amy' persona —
+  // 'Amy' is Polly's en-GB female neural voice (Brian is male, a mismatch).
+  JARVIS_TTS_VOICE_ID: z.string().default('Amy'),
   JARVIS_TTS_ENGINE: z.string().default('neural'),
   JARVIS_TTS_LANGUAGE: z.string().default('en-GB'),
   // OPTIONAL greeting OVERRIDE. Unset by default — Jarvis composes its own warm,

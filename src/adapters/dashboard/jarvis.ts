@@ -857,10 +857,10 @@ async function runTextTurn(
 /**
  * Synthesize one committed sentence to PCM and stream it to the browser as an
  * `audio` SSE frame (base64, signed-16 LE @16kHz — what the client's PCM player
- * decodes). Uses the Jarvis voice (JARVIS_TTS_* env, the British "Brian" by
- * default), matching the persona of the WebSocket voice path. Best-effort:
- * narration is an enhancement layered on text that already reached the user, so
- * a synth/stream failure is logged and swallowed, never failing the turn.
+ * decodes). Uses the Jarvis voice (JARVIS_TTS_* env, the en-GB female "Amy" by
+ * default) so it matches the Nova persona 'amy' on the WebSocket voice path.
+ * Best-effort: narration is an enhancement layered on text that already reached
+ * the user, so a synth/stream failure is logged and swallowed, never failing the turn.
  */
 async function narrateSentence(stream: SSEStream, sessionId: string, text: string): Promise<void> {
   const clip = text.trim();
@@ -871,7 +871,7 @@ async function narrateSentence(stream: SSEStream, sessionId: string, text: strin
       format: 'pcm',
       sampleRate: '16000',
       engine: (process.env.JARVIS_TTS_ENGINE as Engine | undefined) ?? 'neural',
-      voiceId: (process.env.JARVIS_TTS_VOICE_ID as VoiceId | undefined) ?? 'Brian',
+      voiceId: (process.env.JARVIS_TTS_VOICE_ID as VoiceId | undefined) ?? 'Amy',
       languageCode: (process.env.JARVIS_TTS_LANGUAGE as LanguageCode | undefined) ?? 'en-GB',
     });
     if (stream.aborted) return;

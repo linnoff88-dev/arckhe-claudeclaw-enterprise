@@ -21,8 +21,9 @@ const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwi
   recordUsage: vi.fn(async () => true),
   getDailyCostUsd: vi.fn(async () => 0),
   // Polly is mocked so the narration path is hermetic: it returns a tiny PCM
-  // buffer the text turn base64-encodes into an `audio` SSE frame.
-  synthesize: vi.fn(async () => ({
+  // buffer the text turn base64-encodes into an `audio` SSE frame. The typed
+  // input param keeps `synthesize.mock.calls[0][0]` accessible under tsc.
+  synthesize: vi.fn(async (_input: { text: string; format?: string; voiceId?: string }) => ({
     bytes: Buffer.from([1, 0, 2, 0]),
     contentType: 'audio/pcm',
     format: 'pcm' as const,
