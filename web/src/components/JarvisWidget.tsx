@@ -243,7 +243,7 @@ export function JarvisWidget(): preact.JSX.Element | null {
                   title={r.prompt}
                   onClick={() => {
                     setHovered(false);
-                    void runJarvisTextTurn(r.prompt);
+                    void runJarvisTextTurn(r.prompt, { speak: true });
                   }}
                 >
                   <Play class="w-3 h-3" />

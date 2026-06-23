@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *   2. the fail-closed gate blocks the call with 503 when Jarvis is disabled.
  */
 
-const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwitchActive, recordUsage, getDailyCostUsd } = vi.hoisted(() => ({
+const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwitchActive, recordUsage, getDailyCostUsd, synthesize } = vi.hoisted(() => ({
   send: vi.fn(),
   isJarvisEnabled: vi.fn(),
   writeAudit: vi.fn(async (_event: unknown) => {}),
@@ -20,6 +20,14 @@ const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwi
   isKillSwitchActive: vi.fn(async (_name: string) => ({ active: false })),
   recordUsage: vi.fn(async () => true),
   getDailyCostUsd: vi.fn(async () => 0),
+  // Polly is mocked so the narration path is hermetic: it returns a tiny PCM
+  // buffer the text turn base64-encodes into an `audio` SSE frame.
+  synthesize: vi.fn(async () => ({
+    bytes: Buffer.from([1, 0, 2, 0]),
+    contentType: 'audio/pcm',
+    format: 'pcm' as const,
+    sampleRate: 16000,
+  })),
 }));
 
 vi.mock('../../lib/bedrock/client.js', () => ({ bedrockClient: () => ({ send }) }));
@@ -34,6 +42,7 @@ vi.mock('../../lib/state/kill-switches-repo.js', async () => {
   return { ...actual, isKillSwitchActive };
 });
 vi.mock('../../lib/audit/audit-writer.js', () => ({ writeAudit }));
+vi.mock('../../lib/polly/synth.js', async (o) => ({ ...(await o<object>()), synthesize }));
 vi.mock('../../lib/auth/dashboard-auth.js', () => ({
   authenticateDashboardToken,
   extractBearerToken: (h?: string) => (h ? h.replace(/^Bearer\s+/i, '') : ''),
@@ -101,6 +110,8 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     isJarvisEnabled.mockReset();
     isKillSwitchActive.mockReset();
     isKillSwitchActive.mockResolvedValue({ active: false });
+    synthesize.mockClear();
+    delete process.env.CCE_TTS_ENABLED;
     process.env.BEDROCK_DEFAULT_MODEL = 'us.anthropic.claude-sonnet-4-6-v1:0';
   });
 
@@ -295,5 +306,67 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe('jarvis_disabled');
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('narrates each committed sentence as an audio frame when speak:true (guided routine)', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+    send.mockResolvedValueOnce(streamOf([{ text: 'We begin at the Overview.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'run the demo walkthrough', speak: true }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    // The committed sentence was synthesized and streamed as a base64 PCM frame.
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(synthesize.mock.calls[0][0]).toMatchObject({ text: 'We begin at the Overview.', format: 'pcm' });
+    expect(sse).toContain('event: audio');
+    expect(sse).toContain('"b64":"AQACAA=="'); // Buffer([1,0,2,0]) base64
+    expect(sse).toContain('"rate":16000');
+  });
+
+  it('stays silent (no synth, no audio frame) when speak is absent', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+    send.mockResolvedValueOnce(streamOf([{ text: 'Two agents are healthy.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'how are the agents' }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(sse).not.toContain('event: audio');
+  });
+
+  it('drops narration when the tts_disabled kill switch is active (one switch governs all audio)', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+    isKillSwitchActive.mockImplementation(async (name: string) => ({ active: name === 'tts_disabled' }));
+    send.mockResolvedValueOnce(streamOf([{ text: 'We begin at the Overview.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'run the demo walkthrough', speak: true }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+
+    // Text still reached the user; audio did not.
+    expect(sse).toContain('event: transcript');
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(sse).not.toContain('event: audio');
+  });
+
+  it('does not narrate when CCE_TTS_ENABLED is unset, even with speak:true', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    // CCE_TTS_ENABLED deliberately left unset (deleted in beforeEach).
+    send.mockResolvedValueOnce(streamOf([{ text: 'We begin at the Overview.' }], 'end_turn'));
+
+    const router = buildJarvisRouter();
+    const res = await router.request(req({ text: 'run the demo walkthrough', speak: true }));
+    expect(res.status).toBe(200);
+    const sse = await res.text();
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(sse).not.toContain('event: audio');
   });
 });

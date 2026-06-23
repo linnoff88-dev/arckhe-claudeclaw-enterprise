@@ -118,10 +118,11 @@ import {
   type NovaSonicCallbacks,
   type NovaSonicUsage,
 } from '../../lib/voice/nova-sonic.js';
-// Polly is used ONLY to synthesize the short greeting "kick" fed to Nova at
-// session start (Nova greets first only in response to detected speech). It is
-// never played to the user — Nova's native voice handles the whole conversation.
+// Polly synthesizes (a) the short greeting "kick" fed to Nova at session start
+// (never played to the user — Nova's native voice handles the voice path) and
+// (b) the spoken narration for guided text-path routines (narrateSentence).
 import { synthesize } from '../../lib/polly/synth.js';
+import type { Engine, LanguageCode, VoiceId } from '@aws-sdk/client-polly';
 import { lookupToken, isExpired, seedRootToken } from '../../lib/state/tokens-repo.js';
 import { isRootTokenHash } from '../../lib/auth/dashboard-auth.js';
 import { getCurrentPanicState } from '../../lib/state/panic-state-repo.js';
@@ -197,7 +198,7 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
   router.post('/text-turn', async (c) => {
     const principal = c.get('principal') as TokenPrincipal;
     const body = await c.req
-      .json<{ text?: string; history?: unknown; view?: unknown; model?: unknown }>()
+      .json<{ text?: string; history?: unknown; view?: unknown; model?: unknown; speak?: unknown }>()
       .catch(() => null);
     const text = (body?.text ?? '').trim();
     if (!text) return c.json({ error: 'missing_text' }, 400);
@@ -207,7 +208,11 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     const history = sanitizeHistory(body?.history);
     const view = sanitizeView(body?.view);
     const model = typeof body?.model === 'string' ? body.model.trim() : '';
-    return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view, model));
+    // Opt-in spoken narration for the guided routine chips (Demo Walkthrough,
+    // Morning brief): only THOSE callers ask to be read aloud, so a typed Q&A
+    // stays silent. The server still gates emission on the audio kill switches.
+    const speak = body?.speak === true;
+    return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view, model, speak));
   });
 
   // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
@@ -468,10 +473,25 @@ async function runTextTurn(
   history: HistoryTurn[] = [],
   view: ClientView | null = null,
   modelOverride = '',
+  speak = false,
 ): Promise<void> {
   const sessionId = randomUUID();
   const startedAt = Date.now();
   const counts = { turnCount: 0, queryCount: 0, navigateCount: 0 };
+
+  // Spoken narration (text path): when a guided routine asked to be read aloud,
+  // synthesize each committed sentence with Polly and stream it as `audio`
+  // frames the browser plays back-to-back. Same enable gates as the WebSocket
+  // voice path — jarvis_voice_disabled OR tts_disabled silences it — so ONE
+  // switch governs all Jarvis audio. CCE_TTS_ENABLED is the deploy master flag.
+  let narrate = speak && process.env.CCE_TTS_ENABLED === '1' && isJarvisLaunchEnabled();
+  if (narrate) {
+    const [voiceOff, ttsOff] = await Promise.all([
+      isKillSwitchActive('jarvis_voice_disabled'),
+      isKillSwitchActive('tts_disabled'),
+    ]);
+    if (voiceOff.active || ttsOff.active) narrate = false;
+  }
 
   void writeAudit({
     action: 'jarvis_session_start',
@@ -771,6 +791,10 @@ async function runTextTurn(
           event: 'transcript',
           data: JSON.stringify({ text: assistantText, role: 'assistant', final: true }),
         });
+        // Speak the committed sentence (guided routines only). Awaited so the
+        // tour paces itself and the audio frame precedes this iteration's
+        // navigate; never fatal — a synth failure just leaves the turn text-only.
+        if (narrate) await narrateSentence(stream, sessionId, assistantText);
         // Cross-session memory (WRITE): persist the committed assistant turn,
         // DLP-redacted (NEVER raw). Fire-and-forget so it never delays the loop.
         void (async () => {
@@ -827,6 +851,36 @@ async function runTextTurn(
     });
     emitJarvisMetric('JarvisSessionClose', 1, { dimensions: { Mode: 'text' } });
     await stream.writeSSE({ event: 'done', data: endResult });
+  }
+}
+
+/**
+ * Synthesize one committed sentence to PCM and stream it to the browser as an
+ * `audio` SSE frame (base64, signed-16 LE @16kHz — what the client's PCM player
+ * decodes). Uses the Jarvis voice (JARVIS_TTS_* env, the British "Brian" by
+ * default), matching the persona of the WebSocket voice path. Best-effort:
+ * narration is an enhancement layered on text that already reached the user, so
+ * a synth/stream failure is logged and swallowed, never failing the turn.
+ */
+async function narrateSentence(stream: SSEStream, sessionId: string, text: string): Promise<void> {
+  const clip = text.trim();
+  if (!clip) return;
+  try {
+    const res = await synthesize({
+      text: clip,
+      format: 'pcm',
+      sampleRate: '16000',
+      engine: (process.env.JARVIS_TTS_ENGINE as Engine | undefined) ?? 'neural',
+      voiceId: (process.env.JARVIS_TTS_VOICE_ID as VoiceId | undefined) ?? 'Brian',
+      languageCode: (process.env.JARVIS_TTS_LANGUAGE as LanguageCode | undefined) ?? 'en-GB',
+    });
+    if (stream.aborted) return;
+    await stream.writeSSE({
+      event: 'audio',
+      data: JSON.stringify({ b64: res.bytes.toString('base64'), rate: res.sampleRate }),
+    });
+  } catch (err) {
+    logger.warn({ err: errMsg(err), sessionId }, 'jarvis text narration synth failed');
   }
 }
 

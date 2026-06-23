@@ -68,11 +68,106 @@ function scheduleNavigate(toolName: string, input: Record<string, unknown>): voi
   });
 }
 
-export async function runJarvisTextTurn(text: string): Promise<void> {
+// ── Spoken narration (text path) ────────────────────────────────────
+// Guided routine chips ask the server (speak:true) to narrate each sentence;
+// the server streams `audio` SSE frames (base64 PCM @16kHz). We decode and play
+// them back-to-back through one AudioContext so a tour is narrated, not silent.
+// Mirrors voiceClient.playback; the text path otherwise has no audio stage. The
+// context must be created/resumed inside the chip-click gesture (ensureAudioCtx
+// is called synchronously at turn start) or the browser blocks autoplay.
+let audioCtx: AudioContext | null = null;
+let playbackUntil = 0; // ctx.currentTime up to which audio is already scheduled
+let pendingClips = 0; // queued clips not yet finished — keeps the orb 'speaking'
+const activeSources = new Set<AudioBufferSourceNode>();
+
+function ensureAudioCtx(): AudioContext | null {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    return audioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/** True while text-path narration is still queued or playing. Lets the orb tell
+ *  a text-narration 'speaking' state apart from a live voice session. */
+export function isNarrating(): boolean {
+  return pendingClips > 0;
+}
+
+/** Public stop used by the orb: halt narration and settle the orb to idle.
+ *  (The internal stopNarration is state-agnostic — turn-start/error set their
+ *  own next state — so this wrapper owns the 'speaking' → idle transition.) */
+export function stopJarvisNarration(): void {
+  stopNarration();
+  if (jarvisState.value === 'speaking') jarvisState.value = 'idle';
+}
+
+/** Stop + drop all scheduled narration immediately (a new turn supersedes it). */
+function stopNarration(): void {
+  for (const s of activeSources) {
+    try {
+      s.stop();
+    } catch {
+      /* already stopped */
+    }
+  }
+  activeSources.clear();
+  playbackUntil = 0;
+  pendingClips = 0;
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function playNarration(b64: string, sampleRate: number): void {
+  const ctx = ensureAudioCtx();
+  if (!ctx) return;
+  const bytes = fromBase64(b64);
+  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+  if (pcm.length === 0) return;
+  // Native rate = source rate; the AudioContext resamples to the device, so the
+  // 16kHz Polly PCM plays correctly when tagged.
+  const buf = ctx.createBuffer(1, pcm.length, sampleRate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  const start = Math.max(ctx.currentTime, playbackUntil);
+  src.start(start);
+  playbackUntil = start + buf.duration;
+  pendingClips += 1;
+  activeSources.add(src);
+  // Glow the orb while narration plays; settle to idle when the last clip ends.
+  jarvisState.value = 'speaking';
+  src.onended = () => {
+    activeSources.delete(src);
+    if (--pendingClips <= 0) {
+      pendingClips = 0;
+      if (jarvisState.value === 'speaking') jarvisState.value = 'idle';
+    }
+  };
+}
+
+export async function runJarvisTextTurn(text: string, opts: { speak?: boolean } = {}): Promise<void> {
   const prompt = text.trim();
   if (!prompt) return;
+  const speak = opts.speak === true;
 
   resetJarvisStream();
+  // A new turn supersedes any narration still playing from the previous one.
+  stopNarration();
+  // Unlock audio inside the originating click gesture (routine chips), before
+  // the awaited fetch — otherwise the browser's autoplay policy mutes playback.
+  if (speak) ensureAudioCtx();
   jarvisState.value = 'thinking';
   jarvisCaption.value = '';
   lastNavAt = 0; // new turn → its first navigate fires immediately
@@ -107,6 +202,9 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
         text: prompt,
         history: priorHistory,
         view,
+        // Ask for spoken narration (guided routine chips only); the server still
+        // gates on the audio kill switches before emitting any `audio` frame.
+        ...(speak ? { speak: true } : {}),
         // '' = deploy default; the server validates any explicit choice.
         ...(jarvisTextModel.value ? { model: jarvisTextModel.value } : {}),
       }),
@@ -153,7 +251,9 @@ export async function runJarvisTextTurn(text: string): Promise<void> {
   }
 
   resetJarvisStream();
-  if (jarvisState.value === 'thinking') jarvisState.value = 'idle';
+  // Don't snap to idle while narration is still playing — the clip's onended
+  // settles the orb. Only a turn with no pending audio goes idle here.
+  if (jarvisState.value === 'thinking') jarvisState.value = pendingClips > 0 ? 'speaking' : 'idle';
 
   // Commit this turn to the carried history only if it produced a reply (a failed
   // turn is not recorded, so a retry sees the same prior context). The user prompt
@@ -220,8 +320,21 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
       }
       break;
     }
+    case 'audio': {
+      // Spoken narration frame (base64 PCM @16kHz). Decode + enqueue; the player
+      // paces clips back-to-back. Malformed/empty frames are skipped silently.
+      try {
+        const a = JSON.parse(data) as { b64?: string; rate?: number };
+        if (a.b64) playNarration(a.b64, typeof a.rate === 'number' ? a.rate : 16000);
+      } catch {
+        /* ignore malformed frame */
+      }
+      break;
+    }
     case 'error': {
       resetJarvisStream();
+      // An error supersedes any narration that was already queued for this turn.
+      stopNarration();
       jarvisState.value = 'error';
       // Render plain English while keeping the raw code for support (debug log).
       // The friendly text lands in the caption; the code is what the server sent.

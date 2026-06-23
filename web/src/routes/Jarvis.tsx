@@ -28,7 +28,7 @@ import {
 } from '../lib/jarvis/tools';
 import { Select } from '../components/Select';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
-import { runJarvisTextTurn } from '../lib/jarvis/textClient';
+import { runJarvisTextTurn, isNarrating, stopJarvisNarration } from '../lib/jarvis/textClient';
 import { OrbCanvas } from '../components/OrbCanvas';
 import { JarvisSpotlight, JarvisCardLayer } from '../components/JarvisHud';
 import { Toggle } from '../components/Toggle';
@@ -104,18 +104,23 @@ export function Jarvis() {
   function onOrb() {
     const c = clientRef.current;
     if (!c || !enabled) return;
-    if (state === 'idle' || state === 'error' || state === 'disabled') c.requestMic();
+    // A 'speaking' orb can mean text-path narration (a guided routine reading
+    // aloud) OR a live voice session. Stop narration directly; only barge in on
+    // an actual voice session, so the orb never pokes a closed socket.
+    if (state === 'speaking' && isNarrating()) stopJarvisNarration();
     else if (state === 'speaking') c.bargein();
+    else if (state === 'idle' || state === 'error' || state === 'disabled') c.requestMic();
     else c.disconnect();
   }
 
-  // Single send path for both the input form and the example pills, so a pill
-  // submits exactly like typing the question and pressing Send.
-  async function sendPrompt(text: string) {
+  // Single send path for the input form, example pills, and routine chips so a
+  // pill submits exactly like typing. Routine chips pass speak:true so the
+  // guided tour is narrated aloud; typed/pill turns stay silent.
+  async function sendPrompt(text: string, opts: { speak?: boolean } = {}) {
     const t = text.trim();
     if (!t || !enabled || state === 'thinking') return;
     setInput('');
-    await runJarvisTextTurn(t);
+    await runJarvisTextTurn(t, opts);
   }
 
   async function submitText(e: Event) {
@@ -189,7 +194,7 @@ export function Jarvis() {
               class="jarvis-hero-pill jarvis-routine-chip"
               title={r.prompt}
               disabled={!enabled || state === 'thinking'}
-              onClick={() => void sendPrompt(r.prompt)}
+              onClick={() => void sendPrompt(r.prompt, { speak: true })}
             >
               <Play class="w-3 h-3" />
               {r.name}
@@ -454,7 +459,7 @@ function RoutinesCard(): preact.JSX.Element | null {
                 class="p-1.5 rounded-lg text-muted hover:text-primary"
                 aria-label={`Run ${r.name}`}
                 title="Run now"
-                onClick={() => void runJarvisTextTurn(r.prompt)}
+                onClick={() => void runJarvisTextTurn(r.prompt, { speak: true })}
               >
                 <Play class="w-4 h-4" />
               </button>
