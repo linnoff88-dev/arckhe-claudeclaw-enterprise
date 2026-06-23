@@ -33,7 +33,17 @@ interface Stop {
 const DEMO_WALKTHROUGH: Stop[] = [
   {
     route: '/',
-    line: 'Welcome back, Mark. Let me catch you up. This is your whole operation at a glance, and all of it runs inside your own AWS account.',
+    line: 'Welcome back, Mark. Let me catch you up. While you were out, your team kept moving.',
+  },
+  {
+    // Stay on Overview and walk through what the agents have been up to. Mirrors
+    // the seeded fleet activity (Research pricing, Ops rollout, Main coordinating).
+    route: null,
+    line: 'Research wrapped the competitor pricing, Ops staged the v1.2 rollout, and I pulled it all together.',
+  },
+  {
+    route: null,
+    line: 'That is your whole operation at a glance, three agents working, and all of it inside your own AWS account.',
   },
   {
     route: '/security-posture',
