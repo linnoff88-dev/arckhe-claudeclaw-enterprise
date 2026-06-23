@@ -309,17 +309,20 @@ export async function runJarvisTextTurn(text: string, opts: { speak?: boolean } 
       }),
     });
   } catch {
+    stopNarration();
     jarvisState.value = 'error';
     jarvisCaption.value = friendlyJarvisError('connection_failed');
     return;
   }
 
   if (res.status === 503) {
+    stopNarration();
     jarvisState.value = 'disabled';
     jarvisCaption.value = 'Jarvis is disabled.';
     return;
   }
   if (!res.ok || !res.body) {
+    stopNarration();
     jarvisState.value = 'error';
     jarvisCaption.value = 'Request failed.';
     return;
@@ -344,6 +347,10 @@ export async function runJarvisTextTurn(text: string, opts: { speak?: boolean } 
       }
     }
   } catch {
+    // A mid-stream network drop must also tear down narration, or queued reveal
+    // timers would still fire (rogue tab navigation + caption changes) under the
+    // error state. stopNarration clears the timers, watchdog, and audio.
+    stopNarration();
     resetJarvisStream();
     jarvisState.value = 'error';
     ctx.errored = true;
@@ -470,7 +477,16 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     }
     case 'done': {
       resetJarvisStream();
-      if (data === 'error') {
+      // A final sentence whose audio clip never arrived (e.g. a sign-off, or a
+      // mid-tour synth failure) is still held in pendingStepText. Flush it so the
+      // last line is never silently dropped.
+      if (!ctx.errored && data !== 'error' && narrationTurn && !narrationFallback && pendingStepText) {
+        jarvisCaption.value = pendingStepText;
+        streamJarvisTurn(pendingStepText, true);
+        pendingStepText = '';
+      }
+      if (data === 'error' || ctx.errored) {
+        // Honor an error already raised this turn; don't reset the orb to idle.
         stopNarration();
         jarvisState.value = 'error';
         ctx.errored = true;
