@@ -68,56 +68,73 @@ function scheduleNavigate(toolName: string, input: Record<string, unknown>): voi
   });
 }
 
-// ── Narration-paced navigation (speak turns) ────────────────────────
-// On a narrated routine the tabs must advance IN STEP with the speech, not on a
-// blind fixed timer (which made tabs outrun the slower voice). So during a
-// narration turn we queue navigates and fire the next one when the current
-// narration clip ENDS — page N appears exactly as its sentence begins. Until
-// audio is confirmed flowing we pace by NAV_DWELL_MS (so a kill-switched/failed
-// synth still advances), and once clips drive it a longer guard only trips if a
-// clip stalls. Reset per turn.
-const NAV_STALL_GUARD_MS = 9000;
+// ── Narrated step pacing (speak turns) ──────────────────────────────
+// On a narrated routine the caption TEXT, the tab switch, and the spoken VOICE
+// for each stop must land together. The server streams each stop as
+// transcript(final) then audio then navigate, but the text/navigate arrive in a
+// burst while the audio plays slowly, so showing them on arrival made the
+// caption race ahead and the tabs outrun the voice. Instead we buffer each stop
+// as a step and REVEAL it (set the caption, commit the bubble, fire its
+// navigate) at the exact moment its audio clip begins. If audio never shows up
+// (synth off or failed) we fall back to showing text immediately and pacing the
+// tabs on the old fixed dwell, so a silent tour still works. Reset per turn.
+const AUDIO_WAIT_MS = 3000;
+interface NarrationStep {
+  text: string;
+  nav: Record<string, unknown> | null;
+  revealed: boolean;
+}
 let narrationTurn = false;
-const narrationNavQueue: Array<{ toolName: string; input: Record<string, unknown> }> = [];
-let narrationNavStarted = false;
 let sawNarrationAudio = false;
-let navFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingStepText = ''; // committed sentence awaiting its clip
+let lastStep: NarrationStep | null = null; // most recent clip step, awaiting its navigate
+let narrationFallback = false; // audio unavailable -> show text now, time the tabs
+let audioWatchdog: ReturnType<typeof setTimeout> | null = null;
+const revealTimers = new Set<ReturnType<typeof setTimeout>>();
 
-function clearNavFallback(): void {
-  if (navFallbackTimer !== null) {
-    clearTimeout(navFallbackTimer);
-    navFallbackTimer = null;
+function clearAudioWatchdog(): void {
+  if (audioWatchdog !== null) {
+    clearTimeout(audioWatchdog);
+    audioWatchdog = null;
   }
 }
 
-// Fire the next queued navigate, then arm the fallback for the one after it. The
-// dwell is short before audio is confirmed (mimic the old pacing so a silent
-// tour still moves) and a long stall-guard once clips are driving the pace.
-function advanceNarrationNav(): void {
-  clearNavFallback();
-  const next = narrationNavQueue.shift();
-  if (next) dispatchToolCall(next.toolName, next.input);
-  if (narrationNavQueue.length > 0) {
-    const dwell = sawNarrationAudio ? NAV_STALL_GUARD_MS : NAV_DWELL_MS;
-    navFallbackTimer = setTimeout(advanceNarrationNav, dwell);
-  }
+// Land a stop: its caption + bubble appear and its tab turns, all on the beat
+// the clip starts. The navigate may bind a touch after the reveal (it streams
+// just after the audio), so reveal also fires a nav that arrives late.
+function revealStep(step: NarrationStep): void {
+  step.revealed = true;
+  jarvisCaption.value = step.text;
+  streamJarvisTurn(step.text, true);
+  if (step.nav) dispatchToolCall('navigate', step.nav);
 }
 
-function enqueueNarrationNav(input: Record<string, unknown>): void {
-  narrationNavQueue.push({ toolName: 'navigate', input });
-  // The first stop fires as soon as it arrives so the tour starts immediately;
-  // every later stop waits for its clip to end (or the fallback).
-  if (!narrationNavStarted) {
-    narrationNavStarted = true;
-    advanceNarrationNav();
+// Audio never arrived: stop holding text/navigates, show what we have, and
+// revert to plain typed-tour behavior (live caption, fixed-dwell tabs).
+function tripNarrationFallback(): void {
+  if (narrationFallback) return;
+  narrationFallback = true;
+  clearAudioWatchdog();
+  if (pendingStepText) {
+    jarvisCaption.value = pendingStepText;
+    streamJarvisTurn(pendingStepText, true);
+    pendingStepText = '';
   }
+  if (lastStep && lastStep.nav && !lastStep.revealed) {
+    scheduleNavigate('navigate', lastStep.nav);
+    lastStep.revealed = true;
+  }
+  lastStep = null;
 }
 
-function resetNarrationNav(): void {
-  clearNavFallback();
-  narrationNavQueue.length = 0;
-  narrationNavStarted = false;
+function resetNarration(): void {
+  clearAudioWatchdog();
+  for (const t of revealTimers) clearTimeout(t);
+  revealTimers.clear();
   sawNarrationAudio = false;
+  pendingStepText = '';
+  lastStep = null;
+  narrationFallback = false;
 }
 
 // ── Spoken narration (text path) ────────────────────────────────────
@@ -170,7 +187,7 @@ function stopNarration(): void {
   activeSources.clear();
   playbackUntil = 0;
   pendingClips = 0;
-  resetNarrationNav();
+  resetNarration();
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -180,17 +197,19 @@ function fromBase64(b64: string): Uint8Array {
   return bytes;
 }
 
-function playNarration(b64: string, sampleRate: number): void {
+// Decode + schedule one PCM clip. `step` (when present) is revealed exactly as
+// this clip begins, so its caption, bubble, and tab land in time with the voice.
+function playNarration(b64: string, sampleRate: number, step: NarrationStep | null): void {
   const ctx = ensureAudioCtx();
   if (!ctx) return;
   const bytes = fromBase64(b64);
   const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
   if (pcm.length === 0) return;
-  // Audio is confirmed flowing: cancel the pre-audio fast fallback so clip-ends
-  // (not a blind timer) drive the tab advance from here on.
+  // Audio is confirmed flowing: cancel the no-audio watchdog so we don't fall
+  // back to showing text early.
   if (!sawNarrationAudio) {
     sawNarrationAudio = true;
-    clearNavFallback();
+    clearAudioWatchdog();
   }
   // Native rate = source rate; the AudioContext resamples to the device, so the
   // 16kHz Polly PCM plays correctly when tagged.
@@ -205,13 +224,20 @@ function playNarration(b64: string, sampleRate: number): void {
   playbackUntil = start + buf.duration;
   pendingClips += 1;
   activeSources.add(src);
+  // Reveal this stop's caption + tab on the beat the clip starts, so text and
+  // voice stay in lockstep instead of the text racing ahead.
+  if (step) {
+    const delayMs = Math.max(0, (start - ctx.currentTime) * 1000);
+    const timer = setTimeout(() => {
+      revealTimers.delete(timer);
+      revealStep(step);
+    }, delayMs);
+    revealTimers.add(timer);
+  }
   // Glow the orb while narration plays; settle to idle when the last clip ends.
   jarvisState.value = 'speaking';
   src.onended = () => {
     activeSources.delete(src);
-    // Each finished clip advances the tour to the next stop, so the page turns
-    // exactly as the next sentence starts (tabs no longer outrun the voice).
-    if (narrationTurn) advanceNarrationNav();
     if (--pendingClips <= 0) {
       pendingClips = 0;
       if (jarvisState.value === 'speaking') jarvisState.value = 'idle';
@@ -227,12 +253,20 @@ export async function runJarvisTextTurn(text: string, opts: { speak?: boolean } 
   resetJarvisStream();
   // A new turn supersedes any narration still playing from the previous one.
   stopNarration();
-  // Only a narration (speak) turn paces its tabs off the audio clips; a plain
-  // typed tour keeps the fixed-dwell pacing.
+  // Only a narration (speak) turn holds its caption/tabs for the audio clips; a
+  // plain typed tour shows text live and paces tabs on the fixed dwell.
   narrationTurn = speak;
   // Unlock audio inside the originating click gesture (routine chips), before
   // the awaited fetch — otherwise the browser's autoplay policy mutes playback.
-  if (speak) ensureAudioCtx();
+  // Arm a watchdog: if no clip arrives shortly, fall back to live text + timed
+  // tabs so a silent (synth off/failed) tour still works.
+  if (speak) {
+    ensureAudioCtx();
+    audioWatchdog = setTimeout(() => {
+      audioWatchdog = null;
+      if (!sawNarrationAudio) tripNarrationFallback();
+    }, AUDIO_WAIT_MS);
+  }
   jarvisState.value = 'thinking';
   jarvisCaption.value = '';
   lastNavAt = 0; // new turn → its first navigate fires immediately
@@ -360,13 +394,18 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
       try {
         const t = JSON.parse(data) as { text: string; role?: string; final?: boolean };
         if (t.text) {
-          jarvisCaption.value = t.text;
-          // Partials arrive final:false (cumulative); the closing frame is final:true.
-          // A frame with no `final` (any legacy full-text transcript) commits at once.
-          streamJarvisTurn(t.text, t.final !== false);
-          // Track the latest cumulative assistant text for history. The model may
-          // emit multiple committed text blocks across a tool loop; keep the last.
+          // Always track the latest cumulative assistant text for history.
           ctx.assistantText = t.text;
+          if (narrationTurn && !narrationFallback) {
+            // Hold this stop's sentence; it is revealed when its clip starts so
+            // the caption never races ahead of the voice. Partials are ignored.
+            if (t.final !== false) pendingStepText = t.text;
+          } else {
+            jarvisCaption.value = t.text;
+            // Partials arrive final:false (cumulative); the closing frame is final:true.
+            // A frame with no `final` (any legacy full-text transcript) commits at once.
+            streamJarvisTurn(t.text, t.final !== false);
+          }
         }
       } catch {
         /* ignore malformed frame */
@@ -376,12 +415,20 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     case 'tool_call': {
       try {
         const tc = JSON.parse(data) as { toolUseId: string; toolName: string; input?: Record<string, unknown> };
-        // Navigations are paced so a multi-stop tour dwells on each page. On a
-        // narration turn the dwell is the spoken clip itself (queue + clip-end);
-        // otherwise a fixed timer. Everything else dispatches as it streams.
+        // On a narration turn the navigate belongs to the stop just spoken: bind
+        // it to that step so it fires when the step is revealed (on the clip's
+        // beat). If the step already revealed, fire now (the navigate streamed a
+        // beat late). Outside narration, the old fixed-dwell pacing applies.
         if (tc.toolName === 'navigate') {
-          if (narrationTurn) enqueueNarrationNav(tc.input ?? {});
-          else scheduleNavigate(tc.toolName, tc.input ?? {});
+          if (narrationTurn && !narrationFallback) {
+            if (lastStep && lastStep.nav === null) {
+              lastStep.nav = tc.input ?? {};
+              if (lastStep.revealed) dispatchToolCall('navigate', lastStep.nav);
+            } else {
+              // No step to bind to (navigate before any clip); dwell-pace it.
+              scheduleNavigate('navigate', tc.input ?? {});
+            }
+          } else scheduleNavigate(tc.toolName, tc.input ?? {});
         } else dispatchToolCall(tc.toolName, tc.input ?? {});
       } catch {
         /* ignore malformed frame */
@@ -389,11 +436,21 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
       break;
     }
     case 'audio': {
-      // Spoken narration frame (base64 PCM @16kHz). Decode + enqueue; the player
-      // paces clips back-to-back. Malformed/empty frames are skipped silently.
+      // Spoken narration frame (base64 PCM @16kHz). On a narration turn it opens
+      // a new step carrying the held sentence, revealed when this clip starts.
       try {
         const a = JSON.parse(data) as { b64?: string; rate?: number };
-        if (a.b64) playNarration(a.b64, typeof a.rate === 'number' ? a.rate : 16000);
+        if (a.b64) {
+          const rate = typeof a.rate === 'number' ? a.rate : 16000;
+          if (narrationTurn && !narrationFallback) {
+            const step: NarrationStep = { text: pendingStepText, nav: null, revealed: false };
+            pendingStepText = '';
+            lastStep = step;
+            playNarration(a.b64, rate, step);
+          } else {
+            playNarration(a.b64, rate, null);
+          }
+        }
       } catch {
         /* ignore malformed frame */
       }
