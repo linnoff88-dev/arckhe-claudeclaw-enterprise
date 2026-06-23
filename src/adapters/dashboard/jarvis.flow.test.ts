@@ -104,6 +104,14 @@ function req(body: unknown) {
   });
 }
 
+function reqPath(path: string, body: unknown) {
+  return new Request(`http://local${path}`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer test', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
   beforeEach(() => {
     send.mockReset();
@@ -378,5 +386,50 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     const sse = await res.text();
     expect(synthesize).not.toHaveBeenCalled();
     expect(sse).not.toContain('event: audio');
+  });
+
+  // ── Scripted Demo Walkthrough endpoint (POST /narrate) ──────────────
+  it('POST /narrate returns base64 PCM for a line when narration is enabled', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+
+    const router = buildJarvisRouter();
+    const res = await router.request(reqPath('/narrate', { text: 'Welcome back, Mark.' }));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { b64: string; rate: number };
+    expect(body).toMatchObject({ b64: 'AQACAA==', rate: 16000 });
+    // Synthesized as SSML with the generative voice (same path as the text turn).
+    expect(synthesize.mock.calls[0][0]).toMatchObject({ ssml: true, engine: 'generative' });
+    expect(synthesize.mock.calls[0][0].text).toContain('Welcome back, Mark.');
+    expect(send).not.toHaveBeenCalled(); // no model call on this path
+  });
+
+  it('POST /narrate is 403 when CCE_TTS_ENABLED is unset', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    const router = buildJarvisRouter();
+    const res = await router.request(reqPath('/narrate', { text: 'hello' }));
+    expect(res.status).toBe(403);
+    expect(synthesize).not.toHaveBeenCalled();
+  });
+
+  it('POST /narrate is 403 when the tts_disabled kill switch is active', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+    isKillSwitchActive.mockImplementation(async (name: string) => ({ active: name === 'tts_disabled' }));
+    const router = buildJarvisRouter();
+    const res = await router.request(reqPath('/narrate', { text: 'hello' }));
+    expect(res.status).toBe(403);
+    expect(synthesize).not.toHaveBeenCalled();
+  });
+
+  it('POST /narrate rejects missing and over-long text', async () => {
+    isJarvisEnabled.mockResolvedValue(true);
+    process.env.CCE_TTS_ENABLED = '1';
+    const router = buildJarvisRouter();
+    const empty = await router.request(reqPath('/narrate', { text: '   ' }));
+    expect(empty.status).toBe(400);
+    const long = await router.request(reqPath('/narrate', { text: 'x'.repeat(601) }));
+    expect(long.status).toBe(400);
+    expect(synthesize).not.toHaveBeenCalled();
   });
 });

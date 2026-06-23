@@ -29,6 +29,12 @@ import {
 import { Select } from '../components/Select';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { runJarvisTextTurn, isNarrating, stopJarvisNarration } from '../lib/jarvis/textClient';
+import {
+  runDemoWalkthrough,
+  stopDemoWalkthrough,
+  isWalkthroughRunning,
+  DEMO_WALKTHROUGH_ROUTINE_ID,
+} from '../lib/jarvis/walkthrough';
 import { OrbCanvas } from '../components/OrbCanvas';
 import { JarvisSpotlight, JarvisCardLayer } from '../components/JarvisHud';
 import { Toggle } from '../components/Toggle';
@@ -104,10 +110,11 @@ export function Jarvis() {
   function onOrb() {
     const c = clientRef.current;
     if (!c || !enabled) return;
-    // A 'speaking' orb can mean text-path narration (a guided routine reading
-    // aloud) OR a live voice session. Stop narration directly; only barge in on
-    // an actual voice session, so the orb never pokes a closed socket.
-    if (state === 'speaking' && isNarrating()) stopJarvisNarration();
+    // A 'speaking' orb can mean the scripted walkthrough, text-path narration,
+    // or a live voice session. Stop whichever is actually running; only barge in
+    // on a real voice session, so the orb never pokes a closed socket.
+    if (isWalkthroughRunning()) stopDemoWalkthrough();
+    else if (state === 'speaking' && isNarrating()) stopJarvisNarration();
     else if (state === 'speaking') c.bargein();
     else if (state === 'idle' || state === 'error' || state === 'disabled') c.requestMic();
     else c.disconnect();
@@ -194,7 +201,11 @@ export function Jarvis() {
               class="jarvis-hero-pill jarvis-routine-chip"
               title={r.prompt}
               disabled={!enabled || state === 'thinking'}
-              onClick={() => void sendPrompt(r.prompt, { speak: true })}
+              onClick={() =>
+                r.id === DEMO_WALKTHROUGH_ROUTINE_ID
+                  ? void runDemoWalkthrough()
+                  : void sendPrompt(r.prompt, { speak: true })
+              }
             >
               <Play class="w-3 h-3" />
               {r.name}
@@ -459,7 +470,11 @@ function RoutinesCard(): preact.JSX.Element | null {
                 class="p-1.5 rounded-lg text-muted hover:text-primary"
                 aria-label={`Run ${r.name}`}
                 title="Run now"
-                onClick={() => void runJarvisTextTurn(r.prompt, { speak: true })}
+                onClick={() =>
+                  r.id === DEMO_WALKTHROUGH_ROUTINE_ID
+                    ? void runDemoWalkthrough()
+                    : void runJarvisTextTurn(r.prompt, { speak: true })
+                }
               >
                 <Play class="w-4 h-4" />
               </button>

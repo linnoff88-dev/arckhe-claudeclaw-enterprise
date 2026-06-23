@@ -215,6 +215,23 @@ export function buildJarvisRouter(): Hono<JarvisEnv> {
     return streamSSE(c, (stream) => runTextTurn(stream, principal, text, history, view, model, speak));
   });
 
+  // Synthesize one short line to base64 PCM for the SCRIPTED Demo Walkthrough
+  // (the client drives navigate -> render -> speak in lockstep, so it asks for
+  // each stop's audio here). Authenticated + jarvis-enabled by the middleware
+  // above; gated again on the audio kill switches. Read-only, no model call.
+  router.post('/narrate', async (c) => {
+    const principal = c.get('principal') as TokenPrincipal;
+    if (!(await narrationEnabled())) return c.json({ error: 'narration_disabled' }, 403);
+    const body = await c.req.json<{ text?: string }>().catch(() => null);
+    const text = (body?.text ?? '').trim();
+    if (!text) return c.json({ error: 'missing_text' }, 400);
+    // A walkthrough line is one or two sentences; cap to keep Polly spend bounded.
+    if (text.length > 600) return c.json({ error: 'text_too_long' }, 400);
+    const clip = await synthNarrationClip(text, `narrate ${principal.hashPrefix16}`);
+    if (!clip) return c.json({ error: 'synth_failed' }, 502);
+    return c.json(clip);
+  });
+
   // H10: mint a short-lived, single-use, Jarvis-scoped WS ticket over the
   // authenticated HTTPS path. The browser puts ONLY this ticket in the WS
   // subprotocol — the raw token never rides the socket.
@@ -480,18 +497,9 @@ async function runTextTurn(
   const counts = { turnCount: 0, queryCount: 0, navigateCount: 0 };
 
   // Spoken narration (text path): when a guided routine asked to be read aloud,
-  // synthesize each committed sentence with Polly and stream it as `audio`
-  // frames the browser plays back-to-back. Same enable gates as the WebSocket
-  // voice path — jarvis_voice_disabled OR tts_disabled silences it — so ONE
-  // switch governs all Jarvis audio. CCE_TTS_ENABLED is the deploy master flag.
-  let narrate = speak && process.env.CCE_TTS_ENABLED === '1' && isJarvisLaunchEnabled();
-  if (narrate) {
-    const [voiceOff, ttsOff] = await Promise.all([
-      isKillSwitchActive('jarvis_voice_disabled'),
-      isKillSwitchActive('tts_disabled'),
-    ]);
-    if (voiceOff.active || ttsOff.active) narrate = false;
-  }
+  // synthesize each committed sentence and stream it as `audio` frames the
+  // browser plays back-to-back. Gated by the shared narration switches.
+  const narrate = speak && (await narrationEnabled());
 
   void writeAudit({
     action: 'jarvis_session_start',
@@ -854,6 +862,21 @@ async function runTextTurn(
   }
 }
 
+/**
+ * Whether spoken narration may be emitted at all. CCE_TTS_ENABLED is the deploy
+ * master flag; the jarvis_voice_disabled / tts_disabled kill switches govern ALL
+ * Jarvis audio (voice path AND text/scripted narration), so one flip silences
+ * everything. Shared by the text turn and the scripted-walkthrough endpoint.
+ */
+async function narrationEnabled(): Promise<boolean> {
+  if (process.env.CCE_TTS_ENABLED !== '1' || !isJarvisLaunchEnabled()) return false;
+  const [voiceOff, ttsOff] = await Promise.all([
+    isKillSwitchActive('jarvis_voice_disabled'),
+    isKillSwitchActive('tts_disabled'),
+  ]);
+  return !voiceOff.active && !ttsOff.active;
+}
+
 /** Escape the five XML entities so a spoken sentence is safe inside SSML. */
 function escapeSsml(s: string): string {
   return s
@@ -865,18 +888,20 @@ function escapeSsml(s: string): string {
 }
 
 /**
- * Synthesize one committed sentence to PCM and stream it to the browser as an
- * `audio` SSE frame (base64, signed-16 LE @16kHz — what the client's PCM player
- * decodes). Uses the Jarvis voice (JARVIS_TTS_* env: en-GB female "Amy" on the
- * GENERATIVE engine by default, so it sounds warm and natural rather than robotic,
- * matching the Nova persona 'amy' on the voice path). The line is wrapped in SSML
- * with a prosody rate (JARVIS_TTS_RATE) so narration is brisk, not slow.
- * Best-effort: narration is an enhancement layered on text that already reached
- * the user, so a synth/stream failure is logged and swallowed, never failing the turn.
+ * Synthesize one line to base64 PCM (signed-16 LE @16kHz) in the Jarvis voice
+ * (JARVIS_TTS_* env: en-GB female "Amy" on the GENERATIVE engine by default, so
+ * it sounds warm and natural rather than robotic, matching the Nova persona
+ * 'amy' on the voice path). Wrapped in SSML with a prosody rate (JARVIS_TTS_RATE)
+ * so narration is brisk, not slow. Shared by the streamed text path and the
+ * scripted-walkthrough endpoint. Returns null on failure (callers degrade to
+ * text-only); never throws.
  */
-async function narrateSentence(stream: SSEStream, sessionId: string, text: string): Promise<void> {
+async function synthNarrationClip(
+  text: string,
+  ctx: string,
+): Promise<{ b64: string; rate: number } | null> {
   const clip = text.trim();
-  if (!clip) return;
+  if (!clip) return null;
   try {
     const rate = process.env.JARVIS_TTS_RATE ?? '116%';
     const res = await synthesize({
@@ -888,14 +913,18 @@ async function narrateSentence(stream: SSEStream, sessionId: string, text: strin
       voiceId: (process.env.JARVIS_TTS_VOICE_ID as VoiceId | undefined) ?? 'Amy',
       languageCode: (process.env.JARVIS_TTS_LANGUAGE as LanguageCode | undefined) ?? 'en-GB',
     });
-    if (stream.aborted) return;
-    await stream.writeSSE({
-      event: 'audio',
-      data: JSON.stringify({ b64: res.bytes.toString('base64'), rate: res.sampleRate }),
-    });
+    return { b64: res.bytes.toString('base64'), rate: res.sampleRate };
   } catch (err) {
-    logger.warn({ err: errMsg(err), sessionId }, 'jarvis text narration synth failed');
+    logger.warn({ err: errMsg(err), ctx }, 'jarvis narration synth failed');
+    return null;
   }
+}
+
+/** Stream one committed sentence to the browser as an `audio` SSE frame (text path). */
+async function narrateSentence(stream: SSEStream, sessionId: string, text: string): Promise<void> {
+  const clip = await synthNarrationClip(text, `text-turn ${sessionId}`);
+  if (!clip || stream.aborted) return;
+  await stream.writeSSE({ event: 'audio', data: JSON.stringify(clip) });
 }
 
 interface ToolDispatchResult {

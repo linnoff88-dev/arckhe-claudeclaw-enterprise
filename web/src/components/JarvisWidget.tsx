@@ -23,6 +23,7 @@ import {
 } from '../lib/jarvis/tools';
 import { jarvisRoutines, loadJarvisRoutines } from '../lib/jarvis/routines';
 import { runJarvisTextTurn } from '../lib/jarvis/textClient';
+import { runDemoWalkthrough, DEMO_WALKTHROUGH_ROUTINE_ID } from '../lib/jarvis/walkthrough';
 import { getVoiceClient, type VoiceClient } from '../lib/jarvis/voiceClient';
 import { JarvisSpotlight, JarvisCardLayer, suggestionsForRoute } from './JarvisHud';
 import { OrbCanvas } from './OrbCanvas';
@@ -243,7 +244,8 @@ export function JarvisWidget(): preact.JSX.Element | null {
                   title={r.prompt}
                   onClick={() => {
                     setHovered(false);
-                    void runJarvisTextTurn(r.prompt, { speak: true });
+                    if (r.id === DEMO_WALKTHROUGH_ROUTINE_ID) void runDemoWalkthrough();
+                    else void runJarvisTextTurn(r.prompt, { speak: true });
                   }}
                 >
                   <Play class="w-3 h-3" />
