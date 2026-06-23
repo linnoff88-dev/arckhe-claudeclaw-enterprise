@@ -376,11 +376,14 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // Polly is NO LONGER Nova's voice (Nova speaks natively), but it IS the
         // voice for spoken narration on the text path (guided routine chips) and
         // the Telegram voice adapter. This MUST be a FEMALE en-GB Polly voice
-        // matching the Nova persona 'amy' above — 'Amy' is Polly's en-GB female
-        // neural voice. A male voice here (e.g. Brian) mismatches the persona.
+        // matching the Nova persona 'amy' above. 'Amy' on the GENERATIVE engine
+        // sounds warm and natural (neural is more robotic); a male voice (e.g.
+        // Brian) mismatches the persona. JARVIS_TTS_RATE is the SSML prosody rate
+        // that keeps narration brisk rather than slow.
         JARVIS_TTS_VOICE_ID: process.env.JARVIS_TTS_VOICE_ID ?? 'Amy',
-        JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'neural',
+        JARVIS_TTS_ENGINE: process.env.JARVIS_TTS_ENGINE ?? 'generative',
         JARVIS_TTS_LANGUAGE: process.env.JARVIS_TTS_LANGUAGE ?? 'en-GB',
+        JARVIS_TTS_RATE: process.env.JARVIS_TTS_RATE ?? '116%',
         // The opening line Nova is scripted to speak (greet-first). Name-templated
         // so it honors profile/first_name; buildGreetingLine ignores any STATIC
         // override, so the configured name (not a hardcoded honorific) drives it.

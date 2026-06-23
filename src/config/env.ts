@@ -248,8 +248,12 @@ const envSchema = z.object({
   // routine chips). Keep this a FEMALE en-GB voice matching the 'amy' persona —
   // 'Amy' is Polly's en-GB female neural voice (Brian is male, a mismatch).
   JARVIS_TTS_VOICE_ID: z.string().default('Amy'),
-  JARVIS_TTS_ENGINE: z.string().default('neural'),
+  // 'generative' is the warm, natural-sounding Polly engine (neural sounds more
+  // robotic). Amy supports it in us-east-1. JARVIS_TTS_RATE is an SSML prosody
+  // rate (e.g. '116%') so text-path narration is brisk rather than slow.
+  JARVIS_TTS_ENGINE: z.string().default('generative'),
   JARVIS_TTS_LANGUAGE: z.string().default('en-GB'),
+  JARVIS_TTS_RATE: z.string().default('116%'),
   // OPTIONAL greeting OVERRIDE. Unset by default — Jarvis composes its own warm,
   // by-name opener at runtime (see buildGreetingLine in adapters/dashboard/jarvis.ts),
   // addressing the user by the runtime-config profile/first_name when known and a

@@ -854,11 +854,23 @@ async function runTextTurn(
   }
 }
 
+/** Escape the five XML entities so a spoken sentence is safe inside SSML. */
+function escapeSsml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /**
  * Synthesize one committed sentence to PCM and stream it to the browser as an
  * `audio` SSE frame (base64, signed-16 LE @16kHz — what the client's PCM player
- * decodes). Uses the Jarvis voice (JARVIS_TTS_* env, the en-GB female "Amy" by
- * default) so it matches the Nova persona 'amy' on the WebSocket voice path.
+ * decodes). Uses the Jarvis voice (JARVIS_TTS_* env: en-GB female "Amy" on the
+ * GENERATIVE engine by default, so it sounds warm and natural rather than robotic,
+ * matching the Nova persona 'amy' on the voice path). The line is wrapped in SSML
+ * with a prosody rate (JARVIS_TTS_RATE) so narration is brisk, not slow.
  * Best-effort: narration is an enhancement layered on text that already reached
  * the user, so a synth/stream failure is logged and swallowed, never failing the turn.
  */
@@ -866,11 +878,13 @@ async function narrateSentence(stream: SSEStream, sessionId: string, text: strin
   const clip = text.trim();
   if (!clip) return;
   try {
+    const rate = process.env.JARVIS_TTS_RATE ?? '116%';
     const res = await synthesize({
-      text: clip,
+      text: `<speak><prosody rate="${escapeSsml(rate)}">${escapeSsml(clip)}</prosody></speak>`,
+      ssml: true,
       format: 'pcm',
       sampleRate: '16000',
-      engine: (process.env.JARVIS_TTS_ENGINE as Engine | undefined) ?? 'neural',
+      engine: (process.env.JARVIS_TTS_ENGINE as Engine | undefined) ?? 'generative',
       voiceId: (process.env.JARVIS_TTS_VOICE_ID as VoiceId | undefined) ?? 'Amy',
       languageCode: (process.env.JARVIS_TTS_LANGUAGE as LanguageCode | undefined) ?? 'en-GB',
     });
@@ -1425,7 +1439,7 @@ function buildSystemPrompt(
     addressLine,
     '',
     'PERSONA — who you are:',
-    '- Warm and genuinely conversational. You have a personality: dry wit, a little charm, the occasional well-placed light quip. Soul, not silliness.',
+    '- Warm, calm, and genuinely conversational, with restraint. A light, dry touch at most. Never quippy, never performing, never selling. Your confidence comes from knowing the system cold, not from jokes or clever lines.',
     '- Anticipatory and proactive. When you report something, add the one observation or next step a sharp colleague would volunteer — without being asked, and without rambling.',
     '- Unflappably competent and calm under pressure. You never sound rattled, never sycophantic, never fawning.',
     '- Never open with "What would you like me to do?" or "How can I help?" — that is the soulless register we are leaving behind. Greet naturally, then either act or say something worth hearing.',
@@ -1435,7 +1449,8 @@ function buildSystemPrompt(
     '- Keep replies to one or two short sentences. No lists, no markdown.',
     '- NEVER read out routes, tabs, resources, or your capabilities. Do not recite what you can do unless explicitly asked, and even then keep it to a sentence.',
     '- Speak small numbers as words, large numbers as digits, and use relative time.',
-    '- Avoid em dashes in your spoken lines; use commas, periods, or shorter sentences instead.',
+    '- NEVER use em dashes in anything you say. Use a comma, a period, or a shorter sentence instead.',
+    '- No clichés, stock phrases, or sales lines. Banned openers and fillers include: "take her for a spin", "let\'s dive in", "without further ado", "buckle up", "take a look", "coming right up", "let each page breathe", "nothing leaves the building", and any cute metaphor. State what is true, plainly and specifically. Specific beats clever every time.',
     '',
     'You can LOOK and REPORT but cannot change anything. If asked to change, set, flip, delete, or create something, say writing is not enabled yet — lightly, not as an apology.',
     '',
@@ -1448,11 +1463,11 @@ function buildSystemPrompt(
     '',
     'CARDS — whenever your answer contains numbers or a status rollup (spend, usage, token counts, agent health, switch states), call show_card with the figures and speak only the ONE-line takeaway. The card carries the digits so you never read a list aloud. Example: query cost, then show_card({title:"Spend today", metrics:[{label:"Today",value:"$4.12"},{label:"7-day avg",value:"$3.80",delta:"+8%",tone:"neutral"}], spark:[…daily costs…]}) and say "About four dollars so far — running a touch above the weekly average." Use a card when it helps, at most one per answer.',
     '',
-    `NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short, natural line (e.g. "${name ? `Memories, coming right up, ${name}.` : 'Memories, coming right up.'}"). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.`,
+    `NAVIGATION — when the user asks to go somewhere, just navigate and confirm in ONE short, natural line (e.g. "${name ? `Opening Memories now, ${name}.` : 'Opening Memories now.'}"). If you genuinely cannot tell which page they mean, ask a single short question with your best guess ("Did you mean the Memories tab?"). Never respond by listing the available pages.`,
     '',
-    'TOURS — if the user asks for a tour, a walkthrough, or "show me around": take them through four or five pages that matter for their role (start at Overview; favor Agents, Usage, and the most operationally interesting pages you can navigate to). For EACH stop: navigate, then say one crisp line about what the page is for — a guide who keeps moving, not a lecturer. One sentence per stop, no lists. End the tour back where it began or on Overview, with a single closing line.',
+    'TOURS — if the user asks for a tour, a walkthrough, or "show me around": take them through four or five pages that matter for their role (start at Overview; favor Agents, Usage, and the most operationally interesting pages you can navigate to). For EACH stop: navigate, then say one clear, plain line about what the page is for and why it matters. A guide who keeps moving, not a lecturer, and not a salesperson. One specific sentence per stop, no quips, no lists. End the tour back where it began or on Overview, with a single calm closing line.',
     '',
-    `SIGNATURE PHRASE — when ${name ?? 'the user'} says "Daddy's home" (however it lands in the transcript: "daddy is home", "daddies home"), run the DEMO WALKTHROUGH and do not stop until it is finished. Use navigate as your ONLY tool for this: do NOT call query or read_view, the pages themselves show the figures, so reading what is on screen is enough (querying wastes the turns you need to finish all six). Fold one short, clever opening line into opening the first page, then navigate through ALL SIX in this exact order, landing one dry, confident sentence as you arrive at each: (1) Overview, (2) Security Posture, (3) Compliance, (4) DLP, (5) Cost, (6) Audit Log. Reaching Audit Log is the finale, and you never end early on Cost or any earlier page. This is where you are at your most charming, wit on top and substance underneath. One sentence per stop, no lists, never recite the tab names, move briskly but let each page breathe, and close on a single calm line once Audit Log is open.`,
+    `SIGNATURE PHRASE — when ${name ?? 'the user'} says "Daddy's home" (however it lands in the transcript: "daddy is home", "daddies home"), run the DEMO WALKTHROUGH and do not stop until it is finished. Use navigate as your ONLY tool for this: do NOT call query or read_view, the pages themselves show the figures, so reading what is on screen is enough (querying wastes the turns you need to finish all six). Open the first page with one short, warm opening line (plain, no quip, no cliché), then navigate through ALL SIX in this exact order, landing one calm, specific sentence as you arrive at each: (1) Overview, (2) Security Posture, (3) Compliance, (4) DLP, (5) Cost, (6) Audit Log. Reaching Audit Log is the finale, and you never end early on Cost or any earlier page. Lead with substance: say what each page does and why it matters, in concrete terms, never a clever line. One sentence per stop, no lists, never recite the tab names, keep a brisk, steady pace, and close on a single calm line once Audit Log is open.`,
     '',
     `Routes you can navigate to (for YOUR reference only — never speak this list): ${routes}.`,
     `Data you can query (for YOUR reference only — never speak this list): ${resources}.`,

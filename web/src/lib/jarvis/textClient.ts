@@ -68,6 +68,58 @@ function scheduleNavigate(toolName: string, input: Record<string, unknown>): voi
   });
 }
 
+// ── Narration-paced navigation (speak turns) ────────────────────────
+// On a narrated routine the tabs must advance IN STEP with the speech, not on a
+// blind fixed timer (which made tabs outrun the slower voice). So during a
+// narration turn we queue navigates and fire the next one when the current
+// narration clip ENDS — page N appears exactly as its sentence begins. Until
+// audio is confirmed flowing we pace by NAV_DWELL_MS (so a kill-switched/failed
+// synth still advances), and once clips drive it a longer guard only trips if a
+// clip stalls. Reset per turn.
+const NAV_STALL_GUARD_MS = 9000;
+let narrationTurn = false;
+const narrationNavQueue: Array<{ toolName: string; input: Record<string, unknown> }> = [];
+let narrationNavStarted = false;
+let sawNarrationAudio = false;
+let navFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearNavFallback(): void {
+  if (navFallbackTimer !== null) {
+    clearTimeout(navFallbackTimer);
+    navFallbackTimer = null;
+  }
+}
+
+// Fire the next queued navigate, then arm the fallback for the one after it. The
+// dwell is short before audio is confirmed (mimic the old pacing so a silent
+// tour still moves) and a long stall-guard once clips are driving the pace.
+function advanceNarrationNav(): void {
+  clearNavFallback();
+  const next = narrationNavQueue.shift();
+  if (next) dispatchToolCall(next.toolName, next.input);
+  if (narrationNavQueue.length > 0) {
+    const dwell = sawNarrationAudio ? NAV_STALL_GUARD_MS : NAV_DWELL_MS;
+    navFallbackTimer = setTimeout(advanceNarrationNav, dwell);
+  }
+}
+
+function enqueueNarrationNav(input: Record<string, unknown>): void {
+  narrationNavQueue.push({ toolName: 'navigate', input });
+  // The first stop fires as soon as it arrives so the tour starts immediately;
+  // every later stop waits for its clip to end (or the fallback).
+  if (!narrationNavStarted) {
+    narrationNavStarted = true;
+    advanceNarrationNav();
+  }
+}
+
+function resetNarrationNav(): void {
+  clearNavFallback();
+  narrationNavQueue.length = 0;
+  narrationNavStarted = false;
+  sawNarrationAudio = false;
+}
+
 // ── Spoken narration (text path) ────────────────────────────────────
 // Guided routine chips ask the server (speak:true) to narrate each sentence;
 // the server streams `audio` SSE frames (base64 PCM @16kHz). We decode and play
@@ -118,6 +170,7 @@ function stopNarration(): void {
   activeSources.clear();
   playbackUntil = 0;
   pendingClips = 0;
+  resetNarrationNav();
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -133,6 +186,12 @@ function playNarration(b64: string, sampleRate: number): void {
   const bytes = fromBase64(b64);
   const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
   if (pcm.length === 0) return;
+  // Audio is confirmed flowing: cancel the pre-audio fast fallback so clip-ends
+  // (not a blind timer) drive the tab advance from here on.
+  if (!sawNarrationAudio) {
+    sawNarrationAudio = true;
+    clearNavFallback();
+  }
   // Native rate = source rate; the AudioContext resamples to the device, so the
   // 16kHz Polly PCM plays correctly when tagged.
   const buf = ctx.createBuffer(1, pcm.length, sampleRate);
@@ -150,6 +209,9 @@ function playNarration(b64: string, sampleRate: number): void {
   jarvisState.value = 'speaking';
   src.onended = () => {
     activeSources.delete(src);
+    // Each finished clip advances the tour to the next stop, so the page turns
+    // exactly as the next sentence starts (tabs no longer outrun the voice).
+    if (narrationTurn) advanceNarrationNav();
     if (--pendingClips <= 0) {
       pendingClips = 0;
       if (jarvisState.value === 'speaking') jarvisState.value = 'idle';
@@ -165,6 +227,9 @@ export async function runJarvisTextTurn(text: string, opts: { speak?: boolean } 
   resetJarvisStream();
   // A new turn supersedes any narration still playing from the previous one.
   stopNarration();
+  // Only a narration (speak) turn paces its tabs off the audio clips; a plain
+  // typed tour keeps the fixed-dwell pacing.
+  narrationTurn = speak;
   // Unlock audio inside the originating click gesture (routine chips), before
   // the awaited fetch — otherwise the browser's autoplay policy mutes playback.
   if (speak) ensureAudioCtx();
@@ -311,10 +376,13 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     case 'tool_call': {
       try {
         const tc = JSON.parse(data) as { toolUseId: string; toolName: string; input?: Record<string, unknown> };
-        // Navigations are paced (a multi-stop tour must dwell on each page);
-        // everything else dispatches as it streams.
-        if (tc.toolName === 'navigate') scheduleNavigate(tc.toolName, tc.input ?? {});
-        else dispatchToolCall(tc.toolName, tc.input ?? {});
+        // Navigations are paced so a multi-stop tour dwells on each page. On a
+        // narration turn the dwell is the spoken clip itself (queue + clip-end);
+        // otherwise a fixed timer. Everything else dispatches as it streams.
+        if (tc.toolName === 'navigate') {
+          if (narrationTurn) enqueueNarrationNav(tc.input ?? {});
+          else scheduleNavigate(tc.toolName, tc.input ?? {});
+        } else dispatchToolCall(tc.toolName, tc.input ?? {});
       } catch {
         /* ignore malformed frame */
       }
@@ -345,8 +413,18 @@ function handleBlock(raw: string, ctx: { assistantText: string; errored: boolean
     }
     case 'done': {
       resetJarvisStream();
-      jarvisState.value = data === 'error' ? 'error' : 'idle';
-      if (data === 'error') ctx.errored = true;
+      if (data === 'error') {
+        stopNarration();
+        jarvisState.value = 'error';
+        ctx.errored = true;
+      } else if (pendingClips > 0) {
+        // The server finished streaming but narration clips are still playing;
+        // keep the orb 'speaking' so it doesn't blink to idle mid-sentence. The
+        // last clip's onended settles it (and advances the final nav stops).
+        jarvisState.value = 'speaking';
+      } else {
+        jarvisState.value = 'idle';
+      }
       break;
     }
     default:

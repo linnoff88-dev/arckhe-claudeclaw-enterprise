@@ -80,6 +80,7 @@ describe('env.ts', () => {
       JARVIS_TTS_VOICE_ID: 'Brian',
       JARVIS_TTS_ENGINE: 'neural',
       JARVIS_TTS_LANGUAGE: 'en-GB',
+      JARVIS_TTS_RATE: '116%',
       JARVIS_GREETING: 'How are you, sir? What can I do for you?',
       NOVA_HTTP2_TIMEOUT_MS: 470_000,
     };

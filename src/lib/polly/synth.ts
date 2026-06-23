@@ -40,6 +40,9 @@ export interface SynthInput {
   languageCode?: LanguageCode;
   /** PCM sample rate as a string ('8000' | '16000'); Polly default applies for non-PCM. */
   sampleRate?: string;
+  /** When true, `text` is SSML (e.g. <speak><prosody rate="116%">…</prosody></speak>)
+   *  and is sent with TextType:'ssml'. The caller owns valid, escaped SSML. */
+  ssml?: boolean;
 }
 
 export interface SynthResult {
@@ -57,7 +60,9 @@ function contentTypeFor(format: OutputFormat): string {
 }
 
 export async function synthesize(input: SynthInput): Promise<SynthResult> {
-  const text = input.text.length > MAX_CHARS
+  // Never truncate SSML — slicing mid-tag yields invalid markup that Polly
+  // rejects. SSML callers pass short, self-built documents, so the cap is moot.
+  const text = !input.ssml && input.text.length > MAX_CHARS
     ? input.text.slice(0, MAX_CHARS - 1) + '…'
     : input.text;
   const format: OutputFormat = input.format ?? 'ogg_vorbis';
@@ -70,6 +75,7 @@ export async function synthesize(input: SynthInput): Promise<SynthResult> {
   const resp = await polly().send(
     new SynthesizeSpeechCommand({
       Text: text,
+      ...(input.ssml ? { TextType: 'ssml' as const } : {}),
       OutputFormat: format,
       Engine: engine,
       VoiceId: voice,

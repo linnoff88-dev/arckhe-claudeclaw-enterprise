@@ -23,7 +23,7 @@ const { send, isJarvisEnabled, writeAudit, authenticateDashboardToken, isKillSwi
   // Polly is mocked so the narration path is hermetic: it returns a tiny PCM
   // buffer the text turn base64-encodes into an `audio` SSE frame. The typed
   // input param keeps `synthesize.mock.calls[0][0]` accessible under tsc.
-  synthesize: vi.fn(async (_input: { text: string; format?: string; voiceId?: string }) => ({
+  synthesize: vi.fn(async (_input: { text: string; ssml?: boolean; format?: string; voiceId?: string; engine?: string }) => ({
     bytes: Buffer.from([1, 0, 2, 0]),
     contentType: 'audio/pcm',
     format: 'pcm' as const,
@@ -113,6 +113,11 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     isKillSwitchActive.mockResolvedValue({ active: false });
     synthesize.mockClear();
     delete process.env.CCE_TTS_ENABLED;
+    // Let narrateSentence fall back to its code defaults (generative / Amy / 116%)
+    // so the narration assertions are independent of any ambient env.
+    delete process.env.JARVIS_TTS_ENGINE;
+    delete process.env.JARVIS_TTS_VOICE_ID;
+    delete process.env.JARVIS_TTS_RATE;
     process.env.BEDROCK_DEFAULT_MODEL = 'us.anthropic.claude-sonnet-4-6-v1:0';
   });
 
@@ -319,9 +324,13 @@ describe('jarvis text-turn flow (Phase 0 exit criterion)', () => {
     expect(res.status).toBe(200);
     const sse = await res.text();
 
-    // The committed sentence was synthesized and streamed as a base64 PCM frame.
+    // The committed sentence was synthesized (as SSML, generative voice) and
+    // streamed as a base64 PCM frame.
     expect(synthesize).toHaveBeenCalledTimes(1);
-    expect(synthesize.mock.calls[0][0]).toMatchObject({ text: 'We begin at the Overview.', format: 'pcm' });
+    const synthInput = synthesize.mock.calls[0][0];
+    expect(synthInput).toMatchObject({ ssml: true, format: 'pcm', engine: 'generative' });
+    expect(synthInput.text).toContain('We begin at the Overview.');
+    expect(synthInput.text).toContain('<prosody rate=');
     expect(sse).toContain('event: audio');
     expect(sse).toContain('"b64":"AQACAA=="'); // Buffer([1,0,2,0]) base64
     expect(sse).toContain('"rate":16000');

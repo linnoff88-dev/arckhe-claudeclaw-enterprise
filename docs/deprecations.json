@@ -509,6 +509,11 @@
     },
     {
       "surface": "env",
+      "id": "JARVIS_TTS_RATE",
+      "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
       "id": "JARVIS_GREETING",
       "introduced": "0.0.1"
     },
