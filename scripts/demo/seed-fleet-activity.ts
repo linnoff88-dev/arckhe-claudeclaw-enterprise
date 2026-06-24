@@ -33,7 +33,12 @@ import {
 import { recordUsage } from '../../src/lib/usage/token-tracker.js';
 import type { AgentMetadata } from '../../src/lib/agents/types.js';
 
-const MODEL = 'us.anthropic.claude-sonnet-4-6-v1:0';
+// Bedrock cross-region inference-profile id — NO foundation-model `-v1:0`
+// suffix (that variant doesn't exist and Bedrock rejects it with "The provided
+// model identifier is invalid"). Matches the canonical default in
+// src/lib/agents/agent-manager.ts. A prior `-v1:0` value here got seeded onto
+// the live main/ops/research rows and broke every Slack/Telegram turn.
+const MODEL = 'us.anthropic.claude-sonnet-4-6';
 const NOW = Math.floor(Date.now() / 1000);
 const H = 3600;
 
