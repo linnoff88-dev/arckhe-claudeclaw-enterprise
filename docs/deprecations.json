@@ -819,6 +819,11 @@
       "surface": "env",
       "id": "CCE_TRIPWIRE_INSTALL_ID",
       "introduced": "0.0.1"
+    },
+    {
+      "surface": "env",
+      "id": "CCE_SES_CONFIG_SET",
+      "introduced": "0.0.1"
     }
   ]
 }

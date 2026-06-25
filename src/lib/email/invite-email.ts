@@ -223,6 +223,10 @@ export async function sendMagicLinkEmail(
   // 3. Config — sender + dashboard URL both come from server env, not headers.
   const from = (process.env.CCE_EMAIL_FROM ?? '').trim();
   const link = buildMagicLink(purpose, rawToken);
+  // Optional SES configuration set. When set, all magic-link sends route
+  // through it so bounce/complaint events publish to SNS and offending
+  // addresses are auto-suppressed (config-set + account suppression list).
+  const configSet = (process.env.CCE_SES_CONFIG_SET ?? '').trim();
   if (!from || !link) {
     logger.warn(
       { purpose, hasFrom: Boolean(from), hasLink: Boolean(link) },
@@ -252,6 +256,7 @@ export async function sendMagicLinkEmail(
       new SendEmailCommand({
         FromEmailAddress: from,
         Destination: { ToAddresses: [to] },
+        ...(configSet ? { ConfigurationSetName: configSet } : {}),
         Content: {
           Simple: {
             Subject: { Data: subject, Charset: 'UTF-8' },

@@ -93,6 +93,8 @@ const envSchema = z.object({
   CCE_IMAGE_GEN_ENABLED: z.string().optional(),
   CCE_TTS_ENABLED: z.string().optional(),
   CCE_EMAIL_FROM: z.string().optional(),
+  CCE_DASHBOARD_URL: z.string().optional(),
+  CCE_SES_CONFIG_SET: z.string().optional(),
   CCE_CANARY_ENABLED: z.string().optional(),
 
   // ── Update discovery (IaC readiness item 46) ─────────────────────

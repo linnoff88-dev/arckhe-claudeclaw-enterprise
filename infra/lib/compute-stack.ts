@@ -335,6 +335,9 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // drops it and every magic-link send skips with reason "unconfigured" —
         // the user still sees "check your email" but nothing is sent.
         CCE_DASHBOARD_URL: process.env.CCE_DASHBOARD_URL ?? '',
+        // Optional SES configuration set magic-link sends route through, so
+        // bounce/complaint events publish to SNS + addresses auto-suppress.
+        CCE_SES_CONFIG_SET: process.env.CCE_SES_CONFIG_SET ?? '',
         CCE_IMAGE_GEN_ENABLED: process.env.CCE_IMAGE_GEN_ENABLED ?? '1',
         CCE_TTS_ENABLED: process.env.CCE_TTS_ENABLED ?? '1',
         TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,
