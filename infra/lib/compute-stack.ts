@@ -330,6 +330,11 @@ export class ComputeStack extends Stack implements ComputeOutputs {
         // placeholders are normalized to "unset" by src/config/env.ts and
         // the tool registry skips registration.
         CCE_EMAIL_FROM: process.env.CCE_EMAIL_FROM ?? '',
+        // Base URL for magic-link login/invite emails (buildMagicLink reads
+        // CCE_DASHBOARD_URL ?? DASHBOARD_URL). MUST be wired here or a cdk deploy
+        // drops it and every magic-link send skips with reason "unconfigured" —
+        // the user still sees "check your email" but nothing is sent.
+        CCE_DASHBOARD_URL: process.env.CCE_DASHBOARD_URL ?? '',
         CCE_IMAGE_GEN_ENABLED: process.env.CCE_IMAGE_GEN_ENABLED ?? '1',
         CCE_TTS_ENABLED: process.env.CCE_TTS_ENABLED ?? '1',
         TABLE_SESSIONS: RESOURCE_NAMES.ddb.sessions,

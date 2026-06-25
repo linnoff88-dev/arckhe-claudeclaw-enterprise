@@ -121,7 +121,11 @@ export async function analyzeControl(
     modelId: MODEL,
     systemPrompt: SYSTEM,
     userText,
-    maxTokens: 1200,
+    // Sonnet 4.6 emits ~2.1k output tokens for this multi-field JSON. The old
+    // 1200 cap truncated the response mid-string (stopReason=max_tokens), so it
+    // never parsed and every control showed "model did not return valid JSON".
+    // 4096 leaves comfortable headroom while staying well under the model limit.
+    maxTokens: 4096,
     temperature: 0,
   });
 
