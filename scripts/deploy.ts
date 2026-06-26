@@ -80,6 +80,7 @@ import {
   extractGuardrailOutputs,
   hashStackTemplates,
   imageInspectHasArm64,
+  imageJsonHasArm64,
   populateSecretsV2,
   resolveRuntimeConfigTable,
   SecretWriteFailure,
@@ -879,20 +880,32 @@ async function verifyImageArchitecture(env: EnvBag, tag: string): Promise<void> 
     stop(fail(`docker buildx imagetools inspect failed: ${r.stderr.trim()}`));
     throw new DeployAbort('could not inspect the pushed image manifest to verify its architecture');
   }
-  if (!imageInspectHasArm64(r.stdout)) {
-    stop(fail('pushed image manifest does NOT include linux/arm64'));
-    // eslint-disable-next-line no-console
-    console.log(
-      warn(
-        '  The Fargate task runtime is ARM64 (Graviton); this image would crash-loop with\n' +
-          '  "exec format error". This usually means a default x86 `docker build` produced\n' +
-          '  an amd64 image. Rebuild with: docker buildx build --platform linux/arm64 ...\n' +
-          '  (the deploy script does this — check for a Docker context/builder override).',
-      ),
-    );
-    throw new DeployAbort('image architecture mismatch: linux/arm64 required');
+  // Index/manifest-list case: the default output lists linux/arm64 directly.
+  if (imageInspectHasArm64(r.stdout)) {
+    stop(ok('image manifest architecture verified: linux/arm64'));
+    return;
   }
-  stop(ok('image manifest architecture verified: linux/arm64'));
+  // Single-manifest case: the default output omits the platform line, so fall
+  // back to the structured form and read .image.architecture.
+  const j = await capture('docker', [
+    'buildx', 'imagetools', 'inspect', imageRef, '--format', '{{json .}}',
+  ]);
+  if (j.code === 0 && imageJsonHasArm64(j.stdout)) {
+    stop(ok('image manifest architecture verified: linux/arm64'));
+    return;
+  }
+  // Only fail when BOTH the index check and the JSON check miss.
+  stop(fail('pushed image manifest does NOT include linux/arm64'));
+  // eslint-disable-next-line no-console
+  console.log(
+    warn(
+      '  The Fargate task runtime is ARM64 (Graviton); this image would crash-loop with\n' +
+        '  "exec format error". This usually means a default x86 `docker build` produced\n' +
+        '  an amd64 image. Rebuild with: docker buildx build --platform linux/arm64 ...\n' +
+        '  (the deploy script does this — check for a Docker context/builder override).',
+    ),
+  );
+  throw new DeployAbort('image architecture mismatch: linux/arm64 required');
 }
 
 // ─────────────────────────────────────────────────────────────────────

@@ -849,9 +849,21 @@ exports.handler = async () => {
     if (domainName && domainName.length > 0) {
       const parts = domainName.split('.');
       const apex = parts.slice(-2).join('.'); // e.g. example.com
-      const hostedZone = HostedZone.fromLookup(this, 'HostedZone', {
-        domainName: apex,
-      });
+      // When HOSTED_ZONE_ID is set, reference the zone directly instead of
+      // looking it up by the 2-segment apex. This supports the delegated-
+      // subzone case (apex lives elsewhere; only cce.<domain> is in this
+      // account's Route 53) where the zone's apex is NOT the 2-segment apex.
+      const hostedZoneId = process.env.HOSTED_ZONE_ID;
+      const hostedZoneName = process.env.HOSTED_ZONE_NAME;
+      const zoneName = hostedZoneId ? (hostedZoneName ?? apex) : apex;
+      const hostedZone = hostedZoneId
+        ? HostedZone.fromHostedZoneAttributes(this, 'HostedZone', {
+            hostedZoneId,
+            zoneName,
+          })
+        : HostedZone.fromLookup(this, 'HostedZone', {
+            domainName: apex,
+          });
       // At T3 we also expose the ALB under origin.<apex> so the
       // CloudFront distribution in security-stack can hit it via a
       // properly-certificated hostname (CloudFront origin needs SSL
@@ -917,7 +929,16 @@ exports.handler = async () => {
       // A record (alias) pointing the user-facing FQDN at the ALB.
       // For apex records (e.g., claudeclaw-enterprise.com), recordName
       // must be undefined; the zone's apex is the implicit target.
-      const sub = parts.slice(0, parts.length - 2).join('.');
+      // Subdomain relative to the hosted zone's own apex (zoneName), so the
+      // record name is correct whether R53 holds the whole zone (zoneName ===
+      // 2-segment apex) or only a delegated subzone (zoneName === cce.<domain>,
+      // where the FQDN equals the zone apex → recordName must be undefined).
+      const sub =
+        domainName === zoneName
+          ? ''
+          : domainName.endsWith(`.${zoneName}`)
+            ? domainName.slice(0, -(zoneName.length + 1))
+            : parts.slice(0, parts.length - 2).join('.'); // misconfig fallback
       new ARecord(this, 'AliasRecord', {
         zone: hostedZone,
         recordName: sub.length > 0 ? sub : undefined,

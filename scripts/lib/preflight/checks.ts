@@ -855,6 +855,56 @@ const domainTls: PreflightCheck = {
   async run(ctx) {
     const domain = realValue(ctx.env, 'DOMAIN_NAME');
     if (!domain) {
+      // Bring-your-own-cert path: the operator imports an ISSUED cert by ARN and
+      // manages DNS themselves (e.g. apex hosted on Cloudflare with a delegated
+      // subdomain in Route 53). Earn the pass by validating the ARN is an ISSUED
+      // cert in the deploy region; CDK imports it at deploy time (compute-stack.ts
+      // ACM_CERT_ARN branch). ACM certs are regional, so a wrong-region ARN can't
+      // be attached to the ALB here.
+      const certArn = realValue(ctx.env, 'ACM_CERT_ARN');
+      if (certArn) {
+        const arnRegion = certArn.split(':')[3];
+        if (arnRegion && arnRegion !== ctx.region) {
+          return {
+            id: this.id,
+            title: this.title,
+            status: 'fail',
+            detail: `ACM_CERT_ARN (${certArn}) is in region ${arnRegion}, but the deploy region is ${ctx.region}. ACM certificates are regional.`,
+            remediation: `Provide an ISSUED ACM cert ARN in ${ctx.region}, or set DOMAIN_NAME for the auto-DNS path (which issues a cert in-region).`,
+          };
+        }
+        try {
+          const out = (await ctx.clients.acm.send({
+            action: 'describe-certificate',
+            args: ['--certificate-arn', certArn],
+          } satisfies CliCommand)) as { Certificate?: { Status?: string; DomainName?: string } };
+          const status = out.Certificate?.Status;
+          if (status === 'ISSUED') {
+            return {
+              id: this.id,
+              title: this.title,
+              status: 'pass',
+              detail: `ACM_CERT_ARN (${certArn}) is ISSUED in ${ctx.region} (bring-your-own-cert path; DNS managed by the operator).`,
+            };
+          }
+          return {
+            id: this.id,
+            title: this.title,
+            status: 'fail',
+            detail: `ACM_CERT_ARN (${certArn}) Status is ${status ?? 'unknown'} (must be ISSUED).`,
+            remediation: `Provide an ISSUED ACM cert ARN in ${ctx.region}, or set DOMAIN_NAME for the auto-DNS path.`,
+          };
+        } catch (err) {
+          // Transient/permissions error — don't hard-fail; the cert ARN is
+          // validated again when CDK imports it at deploy time.
+          return {
+            id: this.id,
+            title: this.title,
+            status: 'warn',
+            detail: `ACM_CERT_ARN provided (${certArn}); could not verify ISSUED status (${errMessage(err)}) — it will be validated at deploy-time import.`,
+          };
+        }
+      }
       // appliesTo guarantees mode === 'chat' here.
       return {
         id: this.id,

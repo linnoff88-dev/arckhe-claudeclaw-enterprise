@@ -16,6 +16,8 @@
  *    pinned X-Ray sidecar at tier >= 2).
  *  - imageInspectHasArm64 — item 9's architecture gate over
  *    `docker buildx imagetools inspect` output.
+ *  - imageJsonHasArm64 — single-manifest fallback for that gate, over
+ *    `imagetools inspect --format '{{json .}}'` (.image.architecture).
  *  - resolveRuntimeConfigTable — same resolution rule as scripts/seed.ts
  *    (duplicated here because importing seed.ts would run its CLI main()).
  */
@@ -541,6 +543,23 @@ export function buildImageRecords(opts: BuildImageRecordsOptions): ContainerImag
  */
 export function imageInspectHasArm64(inspectOutput: string): boolean {
   return /linux\/arm64/.test(inspectOutput);
+}
+
+/**
+ * True when `docker buildx imagetools inspect --format '{{json .}}'` output
+ * shows a single-manifest arm64 image. The default (non-JSON) inspect output
+ * lists `linux/arm64` only for a multi-arch index; a lone manifest exposes its
+ * architecture solely in the structured form at `.image.architecture` (proven
+ * on the live arm64 image — top-level keys name/manifest/image). Malformed or
+ * non-JSON input → false (the caller already covers the index case).
+ */
+export function imageJsonHasArm64(jsonOutput: string): boolean {
+  try {
+    const parsed = JSON.parse(jsonOutput) as { image?: { architecture?: string } };
+    return parsed.image?.architecture === 'arm64';
+  } catch {
+    return false;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────

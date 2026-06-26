@@ -588,6 +588,22 @@ const dashboardEndpoint: VerifyCheck = {
     }
     const domain = realValue(ctx.env, 'DOMAIN_NAME');
     if (!domain) {
+      const certArn = realValue(ctx.env, 'ACM_CERT_ARN');
+      if (certArn) {
+        // Bring-your-own-cert path (ACM_CERT_ARN set, DOMAIN_NAME blank): the
+        // operator manages DNS (e.g. an alias to the ALB), so there is no public
+        // URL derived from .env to probe here. Skip the public-URL probe rather
+        // than fail; the cert/endpoint are verified manually / at deploy time.
+        return {
+          id: this.id,
+          title: this.title,
+          status: 'skip',
+          detail:
+            'ACM_CERT_ARN provided (bring-your-own-cert path) but DOMAIN_NAME is not set, ' +
+            'so there is no public URL to probe here. The operator manages DNS (e.g. an alias ' +
+            'to the ALB); verify the cert and endpoint manually.',
+        };
+      }
       return {
         id: this.id,
         title: this.title,

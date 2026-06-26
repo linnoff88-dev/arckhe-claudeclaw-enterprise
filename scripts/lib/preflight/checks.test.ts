@@ -466,6 +466,64 @@ describe('domain-tls', () => {
     const result = await checkById('domain-tls').run(ctx);
     expect(result.status).toBe('pass');
   });
+
+  it('passes bring-your-own-cert when ACM_CERT_ARN is ISSUED in-region (DOMAIN_NAME blank)', async () => {
+    const ctx = makeCtx(
+      { ACM_CERT_ARN: 'arn:aws:acm:us-east-1:123456789012:certificate/abc' },
+      {
+        acm: {
+          send: async () => ({
+            Certificate: { Status: 'ISSUED', DomainName: 'claw.example.com' },
+          }),
+        },
+      },
+    );
+    const result = await checkById('domain-tls').run(ctx);
+    expect(result.status).toBe('pass');
+    expect(result.detail).toContain('ISSUED');
+    expect(result.detail).toContain('us-east-1');
+  });
+
+  it('fails bring-your-own-cert when the cert is not ISSUED (DOMAIN_NAME blank)', async () => {
+    const ctx = makeCtx(
+      { ACM_CERT_ARN: 'arn:aws:acm:us-east-1:123456789012:certificate/abc' },
+      {
+        acm: {
+          send: async () => ({ Certificate: { Status: 'PENDING_VALIDATION' } }),
+        },
+      },
+    );
+    const result = await checkById('domain-tls').run(ctx);
+    expect(result.status).toBe('fail');
+    expect(result.remediation).toContain('ISSUED');
+  });
+
+  it('fails bring-your-own-cert when the cert ARN is in the wrong region (DOMAIN_NAME blank)', async () => {
+    // acm stays deny(): the region check returns before any ACM call is made.
+    const ctx = makeCtx({
+      ACM_CERT_ARN: 'arn:aws:acm:us-west-2:123456789012:certificate/abc',
+    });
+    const result = await checkById('domain-tls').run(ctx);
+    expect(result.status).toBe('fail');
+    expect(result.detail).toContain('us-west-2');
+    expect(result.detail).toContain('us-east-1');
+  });
+
+  it('warns (not fails) when describe-certificate throws (DOMAIN_NAME blank)', async () => {
+    const ctx = makeCtx(
+      { ACM_CERT_ARN: 'arn:aws:acm:us-east-1:123456789012:certificate/abc' },
+      {
+        acm: {
+          send: async () => {
+            throw awsError('AccessDeniedException', 'denied');
+          },
+        },
+      },
+    );
+    const result = await checkById('domain-tls').run(ctx);
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('deploy-time');
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────

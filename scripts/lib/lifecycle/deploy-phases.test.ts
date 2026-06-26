@@ -7,6 +7,7 @@ import {
   extractGuardrailOutputs,
   hashStackTemplates,
   imageInspectHasArm64,
+  imageJsonHasArm64,
   KEEP_DEPLOY_LABELS,
   planSecretWrites,
   populateSecretsV2,
@@ -500,6 +501,26 @@ describe('imageInspectHasArm64', () => {
   });
   it('rejects amd64-only output (the default x86 docker build failure)', () => {
     expect(imageInspectHasArm64('Platform: linux/amd64')).toBe(false);
+  });
+});
+
+describe('imageJsonHasArm64', () => {
+  it('accepts a single-manifest image with image.architecture arm64', () => {
+    expect(imageJsonHasArm64('{"image":{"architecture":"arm64"}}')).toBe(true);
+  });
+  it('rejects a single-manifest image with image.architecture amd64', () => {
+    expect(imageJsonHasArm64('{"image":{"architecture":"amd64"}}')).toBe(false);
+  });
+  it('rejects index-shaped JSON without a top-level image.architecture', () => {
+    // The regex path handles indexes; the JSON path is the single-manifest
+    // fallback, so an index shape must not match here.
+    expect(
+      imageJsonHasArm64('{"manifest":[{"platform":{"architecture":"arm64"}}]}'),
+    ).toBe(false);
+  });
+  it('rejects empty and non-JSON input', () => {
+    expect(imageJsonHasArm64('')).toBe(false);
+    expect(imageJsonHasArm64('not json')).toBe(false);
   });
 });
 
