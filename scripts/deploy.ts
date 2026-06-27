@@ -977,6 +977,19 @@ function cdkEnvBag(env: EnvBag, imageTag: string): NodeJS.ProcessEnv {
     // Optional domain name. If set, CDK auto-issues cert + DNS record
     // via Route 53 (requires the apex zone to be in Route 53).
     DOMAIN_NAME: env.DOMAIN_NAME ?? '',
+    // Magic-link email config + Jarvis greeting. compute-stack reads these
+    // from process.env (CCE_EMAIL_FROM/CCE_DASHBOARD_URL/CCE_SES_CONFIG_SET
+    // default to '', JARVIS_GREETING to a generic line). Without forwarding
+    // them here a deploy blanks the email vars — every magic-link send skips
+    // with reason "unconfigured" — and resets the greeting. The same vars are
+    // mirrored in .github/workflows/cdk-drift.yml (from repo Variables) so the
+    // drift check synthesizes the deployed values instead of flagging them.
+    CCE_EMAIL_FROM: env.CCE_EMAIL_FROM ?? '',
+    CCE_DASHBOARD_URL: env.CCE_DASHBOARD_URL ?? '',
+    CCE_SES_CONFIG_SET: env.CCE_SES_CONFIG_SET ?? '',
+    // Only forward the greeting when set: compute-stack has a non-empty
+    // default and forwarding '' would override it with a blank greeting.
+    ...(env.JARVIS_GREETING ? { JARVIS_GREETING: env.JARVIS_GREETING } : {}),
     // CI enablement is two independent opt-in paths, both default OFF:
     // GitHub Actions OIDC (CCE_CICD_ENABLED) and CodeBuild tag deploys
     // (CCE_CODEBUILD_ENABLED). Either one requires an EXPLICIT GitHub

@@ -12,8 +12,10 @@ name: CDK drift check
 #   - Variables (Settings > Variables): DOMAIN_NAME, BEDROCK_OPUS_MODEL,
 #       BEDROCK_SONNET_MODEL, BEDROCK_HAIKU_MODEL, BEDROCK_DEFAULT_MODEL,
 #       BEDROCK_EMBED_MODEL, CCE_COST_ALERT_EMAIL, CCE_MONTHLY_BUDGET_USD,
-#       CCE_ANOMALY_MONITOR_ARN  — the same values deploy.ts forwards, so synth
-#       reproduces the deployed state (esp. DOMAIN_NAME for the HTTPS edge).
+#       CCE_ANOMALY_MONITOR_ARN, CCE_EMAIL_FROM, CCE_DASHBOARD_URL,
+#       CCE_SES_CONFIG_SET, JARVIS_GREETING  — the same values deploy.ts
+#       forwards, so synth reproduces the deployed state (esp. DOMAIN_NAME for
+#       the HTTPS edge and the email vars for the magic-link task-def env).
 # Note: CCE_DAILY_COST_CAP_USD is intentionally NOT set (the cap comes from the
 # tier default + runtime-config; see compute-stack).
 
@@ -75,4 +77,11 @@ jobs:
           CCE_COST_ALERT_EMAIL: ${{ vars.CCE_COST_ALERT_EMAIL }}
           CCE_MONTHLY_BUDGET_USD: ${{ vars.CCE_MONTHLY_BUDGET_USD }}
           CCE_ANOMALY_MONITOR_ARN: ${{ vars.CCE_ANOMALY_MONITOR_ARN }}
+          # Magic-link email config + Jarvis greeting (deploy.ts forwards these
+          # same vars). Without them synth emits the code defaults and the diff
+          # flags the deployed task-def env on every run.
+          CCE_EMAIL_FROM: ${{ vars.CCE_EMAIL_FROM }}
+          CCE_DASHBOARD_URL: ${{ vars.CCE_DASHBOARD_URL }}
+          CCE_SES_CONFIG_SET: ${{ vars.CCE_SES_CONFIG_SET }}
+          JARVIS_GREETING: ${{ vars.JARVIS_GREETING }}
         run: npx cdk diff "CCE-*" --fail
