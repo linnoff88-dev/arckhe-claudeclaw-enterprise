@@ -44,12 +44,14 @@ jobs:
         with:
           role-to-assume: ${{ secrets.CDK_DIFF_ROLE_ARN }}
           aws-region: us-east-1
-      # Task definitions pin the per-deploy image tag (never `latest`), so
-      # synth must use the DEPLOYED tag or the diff would flag the image
-      # line on every commit. Resolved read-only from the live service;
-      # falls back to empty (compute-stack then uses the local git sha)
-      # if the role can't read ECS.
-      - name: Resolve deployed image tag
+      # This is an INFRA-drift check, not an app-version check. The task def
+      # pins two per-deploy stamps that legitimately differ from the local
+      # checkout — the image tag and DEPLOY_SHA — so we resolve BOTH read-only
+      # from the live service and feed them to synth. Otherwise the diff flags
+      # them on every commit that isn't redeployed (the historical red). Needs
+      # ecs:DescribeTaskDefinition on the role; if it can't read ECS, both fall
+      # back to the local git sha (and the check may red until a redeploy).
+      - name: Resolve deployed image tag + DEPLOY_SHA
         id: live
         run: |
           IMAGE=$(aws ecs describe-task-definition \
@@ -61,6 +63,17 @@ jobs:
           if [ "$TAG" = "$IMAGE" ] || [ -z "$TAG" ]; then TAG=""; fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "deployed image tag: ${TAG:-<unresolved>}"
+          SHA=$(aws ecs describe-task-definition \
+            --task-definition claudeclaw-orchestrator \
+            --region us-east-1 \
+            --query 'taskDefinition.containerDefinitions[?name==`orchestrator`]|[0].environment[?name==`DEPLOY_SHA`]|[0].value' \
+            --output text 2>/dev/null || true)
+          if [ -n "$SHA" ] && [ "$SHA" != "None" ]; then
+            echo "DEPLOY_SHA=$SHA" >> "$GITHUB_ENV"
+            echo "deployed DEPLOY_SHA: $SHA"
+          else
+            echo "deployed DEPLOY_SHA: <unresolved, synth uses local gitSha()>"
+          fi
       - name: cdk diff (fail on drift)
         env:
           CCE_IMAGE_TAG: ${{ steps.live.outputs.tag }}
