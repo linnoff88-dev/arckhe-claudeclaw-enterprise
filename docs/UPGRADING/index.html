@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Upgrading</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>> Plain English: this file is the human-readable record of what each</p>
+<p>> release changes about the operator contract, the env vars, CLI flags,</p>
+<p>> runtime-config keys, and file formats you actually touch. The</p>
+<p>> machine-readable version of the same facts lives in</p>
+<p>> <a href="deprecations.json">deprecations.json</a>, and the tooling trusts that</p>
+<p>> file, not this prose. If this file and the JSON ever disagree, the JSON</p>
+<p>> wins and the disagreement is a bug to fix.</p>
+<h2>House rules</h2>
+<ul>
+<li>Every release APPENDS a section here, newest first, even when the</li>
+</ul>
+<p>honest content is "no contract changes".</p>
+<ul>
+<li>The machine-readable metadata in [deprecations.json](deprecations.json)</li>
+</ul>
+<p>is AUTHORITATIVE; this prose is courtesy. The updater and dashboard</p>
+<p>consume the metadata (and the signed release metadata of item 44),</p>
+<p>never this file.</p>
+<ul>
+<li>Every removal or rename of a contract element MUST be named here, in</li>
+</ul>
+<p>the section of the release that removes it, with its replacement.</p>
+<p><code>scripts/release/contract-check.mjs</code> fails the release otherwise.</p>
+<ul>
+<li>Warn-then-remove, never surprise-remove: anything removed ships at</li>
+</ul>
+<p>least one prior release as a working deprecation with a doctor/verify</p>
+<p>warning. The support-window policy lives in</p>
+<p><a href="release-pipeline.md">release-pipeline.md</a>.</p>
+<ul>
+<li>New env vars ship with working defaults. The only exception is a</li>
+</ul>
+<p>security boundary that must fail closed, and that exception is flagged</p>
+<p><code>security-boundary</code> in the element's <code>notes</code> in</p>
+<p><a href="deprecations.json">deprecations.json</a>.</p>
+<h2>0.0.1 (baseline, pre-release)</h2>
+<p>The registry baseline. Everything in <a href="deprecations.json">deprecations.json</a></p>
+<p>with <code>introduced: "0.0.1"</code> is the public surface as it existed before the</p>
+<p>first public tag: the zod env schema keys in <code>src/config/env.ts</code>, the CLI</p>
+<p>flags of <code>setup</code> / <code>deploy</code> / <code>rollback</code> / <code>teardown</code> / <code>status</code> /</p>
+<p><code>doctor</code> / <code>seed</code>, the seeded runtime-config keys, the flat <code>agent.yaml</code></p>
+<p>keys, and the updater-critical formats (deploy manifest, app schema,</p>
+<p>journal, release metadata, artifact manifest, signature artifact,</p>
+<p>promotion attestation, key-rotation metadata).</p>
+<p>Nothing is deprecated and nothing is removed at this baseline. The</p>
+<p>per-element introduction history before this point is not</p>
+<p>reconstructible, and we do not invent it.</p>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

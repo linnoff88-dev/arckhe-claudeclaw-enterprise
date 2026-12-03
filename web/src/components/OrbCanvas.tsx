@@ -1,6 +1,6 @@
 /**
  * The arc-reactor HUD ring canvas. A leaf that reads glowDriveRef each frame
- * (no signals) and renders the cinematic Jarvis HUD via drawHud. `state` drives
+ * (no signals) and renders the carckhetic Jarvis HUD via drawHud. `state` drives
  * the accent + spin and is read through a ref so the rAF loop never restarts.
  * `size` scales the whole HUD — 132px for the floating widget, large for the
  * /jarvis hero orb. Shared by both so the look stays identical.

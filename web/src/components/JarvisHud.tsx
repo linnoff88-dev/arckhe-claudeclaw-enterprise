@@ -1,5 +1,5 @@
 /**
- * Jarvis HUD layers: the cinematic spotlight (highlight tool), the floating
+ * Jarvis HUD layers: the carckhetic spotlight (highlight tool), the floating
  * insight-card stack (show_card tool), and the contextual suggestion chips.
  *
  * Everything here is DISPLAY-ONLY. Card and label content arrives from the
@@ -79,7 +79,7 @@ function resolveSpotlightTarget(target: string): Element | null {
   return partial ?? fuzzy;
 }
 
-// ── Spotlight (cinematic highlight) ─────────────────────────────────
+// ── Spotlight (carckhetic highlight) ─────────────────────────────────
 /**
  * Dims the whole page through a cutout over the target and frames it with a
  * glowing reticle + corner brackets + optional label tag. Scrolls the target

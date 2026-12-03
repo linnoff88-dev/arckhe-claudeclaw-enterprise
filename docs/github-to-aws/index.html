@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Github To Aws — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Github To Aws</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>> Plain English: you do not need any GitHub-to-AWS connection to run this</p>
+<p>> product, the default is deploying from your laptop with <code>npm run deploy</code></p>
+<p>> and that is a complete, supported setup. If you want pushes or tags to</p>
+<p>> deploy for you, there are exactly two optional accelerators: GitHub</p>
+<p>> Actions assuming an AWS role with no stored keys, or AWS CodeBuild</p>
+<p>> watching your repo for a special deploy tag. Whichever you pick, the rule</p>
+<p>> that keeps you safe is the same: be precise about WHO can trigger a deploy</p>
+<p>> and WHICH branch or tag is trusted, because a deploy trigger is deploy</p>
+<p>> authority over your AWS account.</p>
+<p>This guide covers the single most-asked operational question: "how do I hook</p>
+<p>my GitHub repo to my AWS account?" The honest answer has three tiers, and</p>
+<p>two of them are optional. Nothing in tiers (b) or (c) is a prerequisite for</p>
+<p>anything else in this repo; the product deploys fully without either.</p>
+<h2>The three tiers</h2>
+<table>
+<tr><th>Tier</th><th>Name</th><th>Flag</th><th>What triggers a deploy</th><th>AWS credentials involved</th></tr>
+<tr><th>(a)</th><th>No CI (default)</th><th>none</th><th>You, running `npm run deploy`</th><th>Your local AWS CLI credentials</th></tr>
+<tr><th>(b)</th><th>GitHub Actions OIDC</th><th>`CCE_CICD_ENABLED=1`</th><th>A workflow run in YOUR fork</th><th>Short-lived role assumption, no stored keys</th></tr>
+<tr><th>(c)</th><th>CodeBuild tag deploys</th><th>`CCE_CODEBUILD_ENABLED=1`</th><th>Pushing a deploy tag (`deploy/v*`)</th><th>None in GitHub at all; AWS pulls from GitHub</th></tr>
+</table>
+<h3>Decision table</h3>
+<table>
+<tr><th>You are...</th><th>Pick</th><th>Why</th></tr>
+<tr><th>A solo operator</th><th>(a)</th><th>Zero extra setup, zero extra trust surface. Your laptop, your credentials, the deploy lock serializes you against yourself.</th></tr>
+<tr><th>A team that lives in GitHub Actions</th><th>(b)</th><th>Reviewed merges to a protected branch (or a GitHub Environment with required reviewers) become deploys. No long-lived AWS keys stored anywhere in GitHub.</th></tr>
+<tr><th>Under an org policy of &quot;no cloud access from GitHub runners&quot; or &quot;no secrets in GitHub&quot;</th><th>(c)</th><th>GitHub never holds AWS credentials and never assumes an AWS role. AWS holds a read credential for GitHub instead, and builds inside your account when a deploy tag appears.</th></tr>
+</table>
+<p>Tiers (b) and (c) can coexist, but most installs should pick one or none.</p>
+<p>---</p>
+<h2>Tier (a): no CI, deploy from your laptop (the default)</h2>
+<p>Plain English: you run one command, it builds the image on your machine,</p>
+<p>pushes it to your account's private registry, and updates the running</p>
+<p>service. Nothing in GitHub can touch your AWS account.</p>
+<p>Technical: <code>npm run deploy</code> runs the full phased pipeline described in</p>
+<p><a href="lifecycle.md">lifecycle.md</a> and</p>
+<p><a href="diagrams/deploy-pipeline.md">diagrams/deploy-pipeline.md</a>: read-only</p>
+<p>preflight, bootstrap of the state bucket / lock table / ECR repo, then the</p>
+<p>mandatory DynamoDB lease lock with heartbeat before any mutation</p>
+<p>(<code>scripts/lib/lifecycle/lock.ts</code>), image build with an arm64 gate, CDK</p>
+<p>stacks, secret population, seeding, verification, and an atomically promoted</p>
+<p>deploy manifest.</p>
+<pre>
+flowchart LR
+  DEV[&quot;You, on your laptop&quot;] --&gt; CMD[&quot;npm run deploy&quot;]
+  CMD --&gt; LOCK[&quot;Acquire deploy lock&quot;]
+  LOCK --&gt; BUILD[&quot;docker build (arm64)&quot;]
+  BUILD --&gt; ECR[&quot;Push to your private ECR&quot;]
+  ECR --&gt; CDK[&quot;cdk deploy + service roll&quot;]
+  CDK --&gt; VERIFY[&quot;npm run verify&quot;]
+</pre>
+<p>Trust scope: whatever your local AWS credentials can do. GitHub is just a</p>
+<p>place the code lives.</p>
+<p>---</p>
+<h2>Tier (b): GitHub Actions OIDC deploys</h2>
+<p>Plain English: GitHub proves to AWS "this workflow run is really from THIS</p>
+<p>repository, on THIS branch", and AWS hands it a short-lived badge to deploy.</p>
+<p>No AWS password or access key is ever saved in GitHub, so there is nothing</p>
+<p>in GitHub to steal.</p>
+<p>Technical: the workflow requests an OIDC token from GitHub's token service</p>
+<p>and exchanges it for temporary credentials via <code>sts:AssumeRoleWithWebIdentity</code></p>
+<p>against a deploy role in your account. You create the OIDC identity provider</p>
+<p>once with a CLI one-liner (see the out-of-band catalog's</p>
+<p><code>github-oidc-provider</code> entry in <a href="out-of-band-catalog.md">out-of-band-catalog.md</a>),</p>
+<p>then enable the path at synth time:</p>
+<pre>
+CCE_CICD_ENABLED=1
+CCE_GITHUB_OWNER=&lt;your-org-or-user&gt;          # required, no default
+CCE_GITHUB_REPO=&lt;your-fork&gt;                  # required, no default
+CCE_GITHUB_DEPLOY_REFS=refs/heads/main       # and/or...
+CCE_GITHUB_DEPLOY_ENVIRONMENTS=production
+</pre>
+<pre>
+flowchart LR
+  PUSH[&quot;Merge to protected branch&quot;] --&gt; WF[&quot;GitHub Actions workflow&quot;]
+  WF --&gt; TOKEN[&quot;OIDC token (sub = repo + ref)&quot;]
+  TOKEN --&gt; STS[&quot;AWS STS: AssumeRoleWithWebIdentity&quot;]
+  STS --&gt; COND{&quot;Trust policy: sub + aud match?&quot;}
+  COND --&gt;|&quot;no&quot;| DENY[&quot;AccessDenied&quot;]
+  COND --&gt;|&quot;yes&quot;| ROLE[&quot;Short-lived deploy credentials&quot;]
+  ROLE --&gt; DEPLOY[&quot;Build, push, cdk deploy&quot;]
+</pre>
+<h3>Where the control lives</h3>
+<p>The IAM deploy role's TRUST POLICY, and nowhere else. The trust resolution</p>
+<p>is fail-closed in <a href="../infra/lib/github-oidc.ts">../infra/lib/github-oidc.ts</a>:</p>
+<ul>
+<li><code>CCE_GITHUB_OWNER</code> and <code>CCE_GITHUB_REPO</code> have NO defaults; synth errors if</li>
+</ul>
+<p>they are missing. A default would grant the upstream repository deploy</p>
+<p>authority into your account the moment you flipped CI on.</p>
+<ul>
+<li>The trust uses <code>StringEquals</code> (exact match, never <code>StringLike</code>) on</li>
+</ul>
+<p><code>token.actions.githubusercontent.com:sub</code>, pinned to the exact subjects</p>
+<p>you list: <code>repo:<owner>/<repo>:ref:refs/heads/main</code> for each entry in</p>
+<p><code>CCE_GITHUB_DEPLOY_REFS</code>, and <code>repo:<owner>/<repo>:environment:<name></code> for</p>
+<p>each entry in <code>CCE_GITHUB_DEPLOY_ENVIRONMENTS</code>. A repo-wide</p>
+<p><code>repo:owner/name:*</code> subject is never produced, and inputs containing</p>
+<p>wildcards are rejected.</p>
+<ul>
+<li>The trust also requires</li>
+</ul>
+<p><code>token.actions.githubusercontent.com:aud == sts.amazonaws.com</code>, so a token</p>
+<p>minted for some other audience cannot assume the role.</p>
+<p>Exact trust scope: only a workflow run in your named repo, on a ref or</p>
+<p>GitHub Environment you listed, can assume the role. A pull-request context,</p>
+<p>a feature branch, or any other repository simply is not a trusted subject.</p>
+<p>Pair the trusted ref with branch protection (or required Environment</p>
+<p>reviewers) on the GitHub side, otherwise "trusted branch" only means</p>
+<p>"whoever can push to it".</p>
+<p>---</p>
+<h2>Tier (c): CodeBuild tag deploys</h2>
+<p>Plain English: you push a tag named like <code>deploy/v1.2.3</code> and AWS notices,</p>
+<p>checks out the code, builds it inside your own account, and rolls the</p>
+<p>service. GitHub never holds any AWS credential, not even a temporary one;</p>
+<p>instead AWS holds a GitHub credential that can read your repo.</p>
+<p>Technical: a CodeBuild project in your account subscribes to your repo via a</p>
+<p>webhook. Enabling it needs two out-of-band steps AWS cannot infer: issue a</p>
+<p>GitHub PAT or App credential [EXTERNAL], then register it account-wide with</p>
+<p><code>aws codebuild import-source-credentials</code> [CLI]. Then synth with:</p>
+<pre>
+CCE_CODEBUILD_ENABLED=1
+CCE_GITHUB_OWNER=&lt;your-org-or-user&gt;   # required, no default
+CCE_GITHUB_REPO=&lt;your-fork&gt;           # required, no default
+CCE_DEPLOY_TAG_PATTERN=deploy/v*      # optional, this is the default
+</pre>
+<pre>
+flowchart LR
+  TAG[&quot;git push origin deploy/v1.2.3&quot;] --&gt; WH[&quot;GitHub webhook&quot;]
+  WH --&gt; FILT{&quot;CodeBuild filter: EVENT=PUSH and HEAD_REF matches ^refs/tags/deploy/v.*$ ?&quot;}
+  FILT --&gt;|&quot;no&quot;| IGNORE[&quot;Ignored (e.g. upstream v1.2.3)&quot;]
+  FILT --&gt;|&quot;yes&quot;| BUILD[&quot;CodeBuild in YOUR account&quot;]
+  BUILD --&gt; GUARD{&quot;buildspec re-checks the tag pattern&quot;}
+  GUARD --&gt;|&quot;no&quot;| REFUSE[&quot;Build fails loudly&quot;]
+  GUARD --&gt;|&quot;yes&quot;| SHIP[&quot;Build image, push to ECR, roll service&quot;]
+</pre>
+<h3>The tag namespace split</h3>
+<p>Upstream releases and "deploy to my account" use DIFFERENT tag namespaces,</p>
+<p>on purpose:</p>
+<ul>
+<li><code>v*</code> (e.g. <code>v1.2.3</code>) is the UPSTREAM RELEASE namespace. Release notes,</li>
+</ul>
+<p>changelogs, and version pins live here. Pushing or fetching one of these</p>
+<p>tags must never deploy anything.</p>
+<ul>
+<li><code>deploy/v*</code> (e.g. <code>deploy/v1.2.3</code>) is the DEPLOY TRIGGER namespace,</li>
+</ul>
+<p>configurable via <code>CCE_DEPLOY_TAG_PATTERN</code>. Only these tags ship.</p>
+<p>Without the split, syncing your fork with an upstream release tag could</p>
+<p>deploy unreviewed code to your AWS account. With it, taking <code>v1.2.3</code> from</p>
+<p>upstream is inert; you deploy it by deliberately tagging <code>deploy/v1.2.3</code>.</p>
+<p>The pattern has ONE source of truth:</p>
+<p><a href="../infra/lib/deploy-tag-pattern.ts">../infra/lib/deploy-tag-pattern.ts</a></p>
+<p>(<code>normalizeDeployTagPattern</code>). It validates the pattern (exactly one <code>*</code>, a</p>
+<p>restricted character set, and a literal prefix that cannot be empty or</p>
+<p>overlap the <code>v*</code> namespace) and derives both enforcement points:</p>
+<p>1. The CodeBuild WEBHOOK FILTER, an anchored <code>HEAD_REF</code> regex</p>
+<p>(<code>^refs/tags/deploy/v.*$</code> by default) combined with <code>EVENT=PUSH</code>, wired</p>
+<p>in <a href="../infra/lib/codebuild-stack.ts">../infra/lib/codebuild-stack.ts</a>.</p>
+<p>2. The BUILDSPEC RUNTIME REFUSAL in <a href="../buildspec.yml">../buildspec.yml</a>:</p>
+<p>webhook-triggered builds check <code>CODEBUILD_WEBHOOK_TRIGGER</code> (shape</p>
+<p><code>tag/<name></code>) against the same pattern and fail loudly on a mismatch.</p>
+<p>Manual <code>aws codebuild start-build</code> runs carry no webhook trigger and skip</p>
+<p>the check; authorizing StartBuild is IAM's job (below).</p>
+<p>Unit tests in <code>infra/lib/deploy-tag-pattern.test.ts</code> prove the two cases</p>
+<p>that matter with the default pattern: <code>refs/tags/deploy/v1.2.3</code> TRIGGERS a</p>
+<p>deploy and <code>refs/tags/v1.2.3</code> does NOT.</p>
+<h3>Tag trust, stated honestly</h3>
+<p>With tier (c), anyone who can push a deploy tag ships code to your AWS</p>
+<p>account. The webhook filter checks WHAT the tag is named, not WHO pushed it.</p>
+<p>So the people-control must live in GitHub, as repository RULESETS targeting</p>
+<p>the deploy-tag pattern:</p>
+<ul>
+<li>Restrict tag CREATE, UPDATE, and DELETE for <code>deploy/v*</code> to release</li>
+</ul>
+<p>managers (or a dedicated release App), not to everyone with write access.</p>
+<ul>
+<li>Block force-updates and deletions of deploy tags, so a tag cannot be</li>
+</ul>
+<p>quietly moved to different code after review.</p>
+<ul>
+<li>Require signed tags where your org supports it. Note the limit honestly:</li>
+</ul>
+<p>a signed release alone does NOT stop an authorized user from moving or</p>
+<p>re-creating a tag; the ruleset's update/delete restrictions are what stop</p>
+<p>that.</p>
+<p>If you change <code>CCE_DEPLOY_TAG_PATTERN</code>, change the ruleset target to match.</p>
+<p>The module, the webhook filter, the buildspec guard, and your rulesets must</p>
+<p>all describe the same namespace.</p>
+<h3>Where each control lives</h3>
+<table>
+<tr><th>Control</th><th>Lives in</th><th>Enforced by</th></tr>
+<tr><th>Who may create/move/delete deploy tags</th><th>GitHub repository rulesets</th><th>GitHub, at push time</th></tr>
+<tr><th>Which tags trigger a build</th><th>CodeBuild webhook filter (`EVENT=PUSH` + anchored `HEAD_REF`)</th><th>AWS, at webhook delivery</th></tr>
+<tr><th>Belt-and-suspenders tag check</th><th>`buildspec.yml` pre_build refusal</th><th>The build itself, at runtime</th></tr>
+<tr><th>Who may start a build manually</th><th>IAM: restrict `codebuild:StartBuild` on the project ARN to deploy operators</th><th>AWS IAM, at API call</th></tr>
+</table>
+<p>One thing CodeBuild cannot do: the project's service role trust is for the</p>
+<p>CodeBuild SERVICE (<code>codebuild.amazonaws.com</code>) to assume the role, it cannot</p>
+<p>filter git refs or tag names. Do not look for a tag condition in the role</p>
+<p>trust policy; the ref filtering lives only in the webhook filter and the</p>
+<p>buildspec guard, and the human filtering lives only in GitHub rulesets plus</p>
+<p>a restricted <code>codebuild:StartBuild</code>.</p>
+<p>---</p>
+<h2>The lifecycle lock, stated honestly</h2>
+<p>Local <code>npm run deploy</code>, rollback, seed, and teardown all acquire the</p>
+<p>mandatory DynamoDB lease lock (<code>scripts/lib/lifecycle/lock.ts</code>) before</p>
+<p>mutating anything, so concurrent operations refuse to interleave.</p>
+<p>The CI paths do NOT take that lock today:</p>
+<ul>
+<li>Tier (c): <code>buildspec.yml</code> pushes to ECR and rolls the ECS service without</li>
+</ul>
+<p>acquiring the lock. This is a known gap, marked with a loud TODO at the</p>
+<p>mutation site in <a href="../buildspec.yml">../buildspec.yml</a> and tracked under</p>
+<p>the deploy-manifest/lock work (IaC readiness item 14). Until it lands,</p>
+<p>treat tag deploys and local lifecycle operations as mutually exclusive by</p>
+<p>convention: do not push a deploy tag while a local deploy, rollback, or</p>
+<p>teardown is running, and vice versa.</p>
+<ul>
+<li>Tier (b): the Actions workflow likewise builds and runs <code>cdk deploy</code></li>
+</ul>
+<p>directly rather than through the locked pipeline; its only serialization</p>
+<p>is GitHub's own per-workflow concurrency group, which knows nothing about</p>
+<p>local deploys. Same convention applies, same item 14 fix.</p>
+<p>When item 14's unified path lands, both CI tiers will acquire the same lock</p>
+<p>as local deploys and this section will shrink to one sentence.</p>
+<p>---</p>
+<h2>Summary of trust scopes</h2>
+<table>
+<tr><th>Path</th><th>Exactly who can deploy</th></tr>
+<tr><th>(a) Laptop</th><th>Holders of AWS credentials with deploy permissions</th></tr>
+<tr><th>(b) Actions OIDC</th><th>Workflow runs in `CCE_GITHUB_OWNER/CCE_GITHUB_REPO` on a ref in `CCE_GITHUB_DEPLOY_REFS` or an environment in `CCE_GITHUB_DEPLOY_ENVIRONMENTS`, exact match, correct audience</th></tr>
+<tr><th>(c) CodeBuild tags</th><th>Anyone GitHub rulesets allow to push a `CCE_DEPLOY_TAG_PATTERN` tag, plus any principal IAM allows `codebuild:StartBuild` on the project</th></tr>
+</table>
+<p>---</p>
+<h2>Dogfooding: promote-by-deploy-tag</h2>
+<p>Plain English: when WE update our own production install, we do not get a</p>
+<p>special path. An upstream release is cut as <code>v1.2.3</code>; updating prod means</p>
+<p>PROMOTING it by pushing the corresponding deploy tag, one documented line:</p>
+<pre>
+git tag deploy/v1.2.3 &amp;&amp; git push origin deploy/v1.2.3
+</pre>
+<p>The deploy tag is an AUTHORIZATION TRIGGER ONLY, never the release</p>
+<p>identity. The buildspec NORMALIZES the deploy tag to its upstream tag by</p>
+<p>stripping the pattern's namespace prefix, defined as the literal prefix</p>
+<p>up to and including its last <code>/</code> (the whole literal prefix when it has</p>
+<p>no <code>/</code>), plus the literal suffix: with the default <code>deploy/v*</code> pattern,</p>
+<p><code>deploy/v1.2.3</code> normalizes to <code>v1.2.3</code>; with a custom <code>release/cce-*</code></p>
+<p>pattern, <code>release/cce-1.2.3</code> normalizes to <code>cce-1.2.3</code>. The pipeline then</p>
+<p>verifies the upstream signed metadata for THAT tag and ignores whatever</p>
+<p>commit the deploy tag happens to point at, so a mis-pointed (or</p>
+<p>maliciously moved) deploy tag can authorize only a real, verified</p>
+<p>release, never arbitrary code.</p>
+<p>What runs today versus what arms later: the normalization and the</p>
+<p><code>RELEASE_TAG</code> export are live in <a href="../buildspec.yml">../buildspec.yml</a></p>
+<p>now. The shim-driven update path, reading the CURRENTLY DEPLOYED version</p>
+<p>from the manifest and running that version's updater shim against the</p>
+<p>target, exactly the old-code-to-new-code path adopters exercise, is</p>
+<p>guarded behind <code>CCE_UPDATE_PIPELINE=1</code> plus the existence of</p>
+<p><code>scripts/update/shim.ts</code>, and arms when the first public release ships</p>
+<p>the shim (readiness items 42/47). Until then the legacy image build</p>
+<p>keeps running unchanged. Manual-preflight and approval-required actions</p>
+<p>make the armed build REFUSE unless an approval artifact tied to the</p>
+<p>exact target version and required-actions hash exists in the state</p>
+<p>bucket's <code>approvals/</code> prefix, so dogfooding feels the same manual pain</p>
+<p>adopters do.</p>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

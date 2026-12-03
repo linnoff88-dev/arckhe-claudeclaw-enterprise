@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Out Of Band Catalog — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Out Of Band Catalog</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>> Everything this app creates or depends on that <code>cdk destroy</code> cannot see.</p>
+<p>> The machine-readable version is <a href="./out-of-band-catalog.json"><code>out-of-band-catalog.json</code></a>;</p>
+<p>> <code>scripts/teardown.ts</code> loads that file as one of its four inventory sources</p>
+<p>> (live CloudFormation, the deploy manifest, this catalog, name-prefix scan).</p>
+<p>> If you add an out-of-band resource anywhere — a CLI runbook, a deploy-script</p>
+<p>> side effect, a runtime-created resource — it MUST get an entry here, or</p>
+<p>> teardown will strand it.</p>
+<p>Name patterns use three placeholders, resolved at teardown time:</p>
+<p><code><suffix></code> is the <code>CCE_NAME_SUFFIX</code> rendering (empty for prod, <code>-staging</code> for</p>
+<p>staging — note the leading hyphen is part of the placeholder), <code><account></code> is</p>
+<p>the AWS account id, <code><region></code> the deploy region.</p>
+<h2>App-owned (teardown deletes these)</h2>
+<table>
+<tr><th>id</th><th>kind</th><th>name / pattern</th><th>created by</th></tr>
+<tr><th>`state-bucket`</th><th>S3 bucket</th><th>`claudeclaw&lt;suffix&gt;-deploy-&lt;account&gt;-&lt;region&gt;`</th><th>bootstrap-state</th></tr>
+<tr><th>`deploy-lock-table`</th><th>DynamoDB table</th><th>`claudeclaw&lt;suffix&gt;-deploy-lock`</th><th>bootstrap-state</th></tr>
+<tr><th>`private-ecr-repo`</th><th>ECR repository</th><th>`claudeclaw&lt;suffix&gt;-orchestrator`</th><th>bootstrap-state</th></tr>
+<tr><th>`agentcore-mcp-gateways`</th><th>AgentCore MCP gateway(s)</th><th>`cce-mcp-gateway-*` + service roles</th><th>CLI runbook (`docs/mcp/`)</th></tr>
+<tr><th>`scheduler-group`</th><th>EventBridge Scheduler group</th><th>`claudeclaw&lt;suffix&gt;`</th><th>deploy script (`ensureSchedulerGroup`)</th></tr>
+<tr><th>`runtime-eventbridge-schedules`</th><th>EventBridge Scheduler schedules</th><th>`schedule/claudeclaw&lt;suffix&gt;/*`</th><th>runtime (orchestrator)</th></tr>
+<tr><th>`managed-policy-iam-copilot`</th><th>IAM managed policy</th><th>`CCE-IamCopilot`</th><th>CLI (live-attached)</th></tr>
+<tr><th>`managed-policy-playground-nonanthropic`</th><th>IAM managed policy</th><th>`CCE-Playground-NonAnthropicInvoke`</th><th>CLI (live-attached)</th></tr>
+<tr><th>`managed-policy-cost-remediation`</th><th>IAM managed policy</th><th>`CCE-CostRemediation`</th><th>CLI (live-attached)</th></tr>
+<tr><th>`managed-policy-imagegen-stability`</th><th>IAM managed policy</th><th>`CCE-ImageGen-Stability`</th><th>CLI (live-attached)</th></tr>
+</table>
+<p>Notes that matter for ordering:</p>
+<ul>
+<li>The <strong>three bootstrap primitives</strong> (state bucket, deploy-lock table, private</li>
+</ul>
+<p>ECR repo) are created by <code>scripts/lib/lifecycle/bootstrap-state.ts</code> via the</p>
+<p>SDK, outside CDK, because deploys need them before the first stack exists.</p>
+<p>Teardown deletes them <strong>last</strong>: the manifest in the state bucket and the</p>
+<p>lifecycle lock in the table are what teardown itself runs on.</p>
+<ul>
+<li><strong>The scheduler group</strong> is created idempotently by the deploy script</li>
+</ul>
+<p>(<code>ensureSchedulerGroup</code>), NOT by CloudFormation: existing installs created</p>
+<p>it out-of-band, and a CFN <code>AWS::Scheduler::ScheduleGroup</code> with the same</p>
+<p>explicit name would fail their next Messaging deploy with AlreadyExists.</p>
+<p>The Messaging stack owns only the group's *name*.</p>
+<ul>
+<li><strong>Runtime EventBridge schedules</strong>: the schedules *inside* the group are app</li>
+</ul>
+<p>data. Teardown inventories and deletes them <strong>before</strong> deleting the group</p>
+<p>itself (<code>aws scheduler delete-schedule-group</code>) so deletion cannot wedge.</p>
+<ul>
+<li>The <strong>four managed policies</strong> are detached from every entity before</li>
+</ul>
+<p>deletion (IAM refuses to delete an attached policy). Detaching is also each</p>
+<p>feature's documented kill switch, so this path doubles as revocation.</p>
+<p><code>CCE-ImageGen-Stability</code> grants the task role <code>bedrock:InvokeModel</code> on</p>
+<p><code>arn:aws:bedrock:*::foundation-model/stability.*</code> (image generation moved off</p>
+<p>the now-LEGACY Amazon Nova Canvas to an active Stability model in us-west-2);</p>
+<p>detach it to revoke image generation entirely.</p>
+<h2>App-owned but report-only</h2>
+<table>
+<tr><th>id</th><th>why teardown cannot delete it</th></tr>
+<tr><th>`telegram-webhook`</th><th>The registration lives at `api.telegram.org`, not in AWS. Deleting it requires the bot token, and by the time teardown&#x27;s final sweep runs, the Telegram secret is already schedule-deleted. The manual checklist prints the exact `curl .../deleteWebhook` command instead.</th></tr>
+</table>
+<h2>Shared account prerequisites (report-only by default)</h2>
+<p>These exist at the <strong>account</strong> level and may carry workloads that have nothing</p>
+<p>to do with this app. Deleting them from a shared account can break unrelated</p>
+<p>teams' CI. That is the WHY behind every report-only classification below: the</p>
+<p>blast radius is not knowable from this app's own state alone, so teardown</p>
+<p>refuses to guess.</p>
+<table>
+<tr><th>id</th><th>what breaks if you delete it</th></tr>
+<tr><th>`github-oidc-provider`</th><th>IAM allows ONE provider per URL per account. Every IAM role in the account that trusts `token.actions.githubusercontent.com` — including other repos&#x27; GitHub Actions deploy roles — authenticates through this single object. Deleting it kills all of them simultaneously.</th></tr>
+<tr><th>`codebuild-source-credential`</th><th>`import-source-credentials` stores ONE GitHub credential per provider for the account/region. Every CodeBuild project with a GitHub source shares it. Deleting it disconnects all of them, not just ours.</th></tr>
+<tr><th>`cdk-bootstrap-stack`</th><th>`CDKToolkit` (asset bucket, asset ECR repo, deploy/exec roles) is the substrate for EVERY CDK app in the account/region. Removing it breaks all other CDK deployments, and recreating it rotates the deploy-role ARNs other pipelines may have pinned.</th></tr>
+</table>
+<p><code>scripts/teardown.ts --delete-shared-prereqs</code> unlocks deletion of the first</p>
+<p>two ONLY after a dependents scan (IAM roles whose trust policy references the</p>
+<p>OIDC provider; CodeBuild projects with GitHub sources) prints the blast radius</p>
+<p>and the operator passes an extra typed confirmation. The CDK bootstrap stack</p>
+<p>stays report-only even then — teardown prints the removal commands and steps</p>
+<p>aside.</p>
+<h2>Deliberately NOT in this catalog</h2>
+<ul>
+<li><strong>Cost Anomaly Detection monitor, anomaly subscription, and monthly budget</strong></li>
+</ul>
+<p>— these are CDK-owned (created inside <code>infra/lib/cost-guardrails-stack.ts</code>)</p>
+<p>and are destroyed with the <code>CCE-CostGuardrails</code> stack like any other stack</p>
+<p>resource. One exception to know about: when <code>CCE_ANOMALY_MONITOR_ARN</code> was</p>
+<p>set at synth, the stack *attached to a pre-existing shared monitor instead</p>
+<p>of creating one* (AWS allows exactly one DIMENSIONAL SERVICE monitor per</p>
+<p>account). That monitor was never ours; teardown must not touch it, and stack</p>
+<p>deletion correctly removes only our subscription.</p>
+<ul>
+<li><strong>The audit-lock (WORM) bucket</strong> — CDK-owned (Storage stack, tier ≥ 2), but</li>
+</ul>
+<p>RETAIN'd and governance-locked. Teardown classifies it as an INTENTIONAL</p>
+<p>RESIDUAL and prints <code>bypass-governance-retention</code> instructions; see</p>
+<p><code>scripts/teardown.ts</code> and plan item 26.</p>
+<ul>
+<li><strong>Slack app, Telegram bot (BotFather), Bedrock model-access grants</strong> —</li>
+</ul>
+<p>external/console state no AWS API can remove. They live on teardown's</p>
+<p>closing manual checklist.</p>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code Config Contract — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Code Config Contract</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>> Plain English: the files in this repository are CODE, and everything</p>
+<p>> that makes your install yours, tokens, settings, prompts, knowledge,</p>
+<p>> lives outside the repository in your <code>.env</code> file, AWS Secrets Manager,</p>
+<p>> the runtime-config table, and the S3 config bucket. You update by</p>
+<p>> checking out a new release tag, never by editing tracked files, so an</p>
+<p>> update can never collide with your configuration. If you do change the</p>
+<p>> code itself, you have forked, and this page gives you the supported</p>
+<p>> rebase path instead of silent divergence.</p>
+<p>This is a hard rule, not a convention: **the repo is code; ALL operator</p>
+<p>state lives outside it.** It is what makes <code>npm run update</code> (item 42 of</p>
+<p>the readiness plan) a clean tag checkout instead of a three-way merge</p>
+<p>against your customizations.</p>
+<h2>Where every kind of operator state lives</h2>
+<table>
+<tr><th>State</th><th>Lives in</th><th>Written by</th><th>Never in</th></tr>
+<tr><th>Account, region, tier, domain, feature flags</th><th>`.env` (gitignored; annotated reference: [.env.reference](../.env.reference))</th><th>`npm run setup`, `npm run deploy`</th><th>tracked files</th></tr>
+<tr><th>Surface tokens, dashboard token, encryption keys, vendor API keys</th><th>AWS Secrets Manager (`/claudeclaw/*` paths)</th><th>setup/deploy secret seeding</th><th>`.env` committed anywhere, tracked files</th></tr>
+<tr><th>Live tunables (cost caps, worker toggles, MCP registry)</th><th>DynamoDB `claudeclaw-runtime-config` table</th><th>dashboard Config tab, `npm run seed`</th><th>source constants you edit</th></tr>
+<tr><th>Agent system prompts and per-agent config</th><th>S3 config bucket (`agents/&lt;id&gt;/CLAUDE.md`, `agents/&lt;id&gt;/agent.yaml`)</th><th>dashboard / S3 upload</th><th>the repo&#x27;s `examples/` (those are templates)</th></tr>
+<tr><th>Knowledge documents and vectors</th><th>S3 raw/curated/vectors buckets</th><th>knowledge ingest</th><th>the repo</th></tr>
+<tr><th>Deploy state (manifests, journal, lock)</th><th>the state bucket + lock table</th><th>the lifecycle tooling</th><th>the repo</th></tr>
+</table>
+<p>If you find yourself editing a TRACKED file to configure your install,</p>
+<p>stop: the value belongs in <code>.env</code> or runtime-config, and if the code</p>
+<p>gives you no way to set it there, that is a feature request (or a fork,</p>
+<p>below), not an edit.</p>
+<h2>How adopters clone and update</h2>
+<p>Clone with an <code>upstream</code> remote so release tags are fetchable:</p>
+<pre>
+git clone https://github.com/&lt;your-fork-or-org&gt;/claudeclaw-enterprise.git
+cd claudeclaw-enterprise
+git remote add upstream https://github.com/&lt;upstream-org&gt;/claudeclaw-enterprise.git
+git fetch upstream --tags
+</pre>
+<p>Updating is checking out a release tag, never merging configuration:</p>
+<pre>
+git fetch upstream --tags
+git checkout v1.3.0          # or: npm run update (item 42), which does this verified
+</pre>
+<p>Because no operator state is tracked, the checkout is conflict-free by</p>
+<p>construction. Your <code>.env</code>, your secrets, your runtime-config rows, and</p>
+<p>your S3 prompts are untouched by any update.</p>
+<h2>The drift check</h2>
+<p><code>npm run doctor</code> warns when tracked files are locally modified (a</p>
+<p>read-only <code>git status --porcelain</code> scan). That warning is the EARLY</p>
+<p>WARNING for future merge pain: a modified tracked file means your next</p>
+<p>tag checkout can conflict, and it usually means configuration leaked</p>
+<p>into code. Move the value to <code>.env</code> or runtime-config, restore the file,</p>
+<p>and the warning disappears.</p>
+<h2>Fork-and-modify: the supported rebase path</h2>
+<p>Changing the code is legitimate, but it is a fork, and forks get a</p>
+<p>documented rebase path instead of silent divergence:</p>
+<p>1. Keep your changes on a branch, never on detached release tags:</p>
+<pre>
+   git checkout -b my-customizations v1.2.0
+</pre>
+<p>2. When a new release ships, fetch and REBASE your branch onto the new</p>
+<p>tag (rebase, not merge, so your delta stays a readable patch series):</p>
+<pre>
+   git fetch upstream --tags
+   git rebase v1.3.0 my-customizations
+</pre>
+<p>3. Resolve conflicts in your commits only, then rebuild and deploy from</p>
+<p>YOUR code with <code>--build-local</code>. A forked tree must never run an</p>
+<p>upstream prebuilt image that does not match its code, and the updater</p>
+<p>refuses exactly that (item 42):</p>
+<pre>
+   npm run deploy -- --build-local
+</pre>
+<p>4. Re-run the gates you rely on (<code>npm test</code>, <code>npm run doctor</code>) before</p>
+<p>shipping the rebased branch.</p>
+<p>The smaller your delta, the cheaper every future rebase. If a</p>
+<p>customization is generally useful, upstream it and shrink your fork.</p>
+<h2>Related</h2>
+<ul>
+<li>[lifecycle.md](lifecycle.md), the deploy/rollback/teardown machinery</li>
+</ul>
+<p>that assumes this contract.</p>
+<ul>
+<li>[github-to-aws.md](github-to-aws.md), the deploy-tag namespace that</li>
+</ul>
+<p>keeps upstream release tags inert in your fork.</p>
+<ul>
+<li>[UPGRADING.md](UPGRADING.md) and [deprecations.json](deprecations.json),</li>
+</ul>
+<p>how contract changes are declared release over release.</p>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

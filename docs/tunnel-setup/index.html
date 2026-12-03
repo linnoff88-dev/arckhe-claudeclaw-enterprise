@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tunnel Setup — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Tunnel Setup</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>Expose the ClaudeClaw Enterprise dashboard via Cloudflare Tunnel for secure, zero-trust access without opening ports on the ALB.</p>
+<h2>Prerequisites</h2>
+<ul>
+<li><code>cloudflared</code> installed (<code>brew install cloudflared</code> on macOS)</li>
+<li>Cloudflare account with a domain</li>
+<li>ALB DNS name from the CDK deploy output</li>
+</ul>
+<h2>Setup</h2>
+<h3>1. Authenticate</h3>
+<pre>
+cloudflared tunnel login
+</pre>
+<h3>2. Create tunnel</h3>
+<pre>
+cloudflared tunnel create claudeclaw
+</pre>
+<p>Note the tunnel ID printed (e.g., <code>a1b2c3d4-...</code>).</p>
+<h3>3. Configure</h3>
+<p>Create <code>~/.cloudflared/config.yml</code>:</p>
+<pre>
+tunnel: &lt;TUNNEL_ID&gt;
+credentials-file: ~/.cloudflared/&lt;TUNNEL_ID&gt;.json
+
+ingress:
+  # Dashboard (Preact SPA + API)
+  - hostname: dashboard.yourdomain.com
+    service: http://&lt;ALB_DNS_NAME&gt;:80
+    originRequest:
+      noTLSVerify: true
+  # Catch-all
+  - service: http_status:404
+</pre>
+<p>Replace <code><TUNNEL_ID></code> and <code><ALB_DNS_NAME></code> with your values.</p>
+<h3>4. DNS routing</h3>
+<pre>
+cloudflared tunnel route dns claudeclaw dashboard.yourdomain.com
+</pre>
+<p>This creates a CNAME record pointing to your tunnel.</p>
+<h3>5. Add Cloudflare Access policy (optional but recommended)</h3>
+<p>In the Cloudflare Zero Trust dashboard:</p>
+<p>1. Go to Access > Applications > Add an application</p>
+<p>2. Type: Self-hosted, domain: <code>dashboard.yourdomain.com</code></p>
+<p>3. Add a policy: allow by email (e.g., <code>you@gmail.com</code>)</p>
+<p>4. This adds SSO-level auth on top of the bearer token</p>
+<h3>6. Run as service</h3>
+<pre>
+# macOS
+sudo cloudflared service install
+
+# Linux
+sudo cloudflared --config ~/.cloudflared/config.yml service install
+sudo systemctl enable cloudflared
+sudo systemctl start cloudflared
+</pre>
+<h2>What gets tunneled</h2>
+<table>
+<tr><th>Path</th><th>Purpose</th></tr>
+<tr><th>`/dashboard`</th><th>Preact SPA (login, agent management)</th></tr>
+<tr><th>`/dashboard/agents/*`</th><th>Agent detail pages (SPA routing)</th></tr>
+<tr><th>`/api/*`</th><th>Dashboard JSON API (bearer-token gated)</th></tr>
+<tr><th>`/dashboard/warroom`</th><th>War room page</th></tr>
+</table>
+<h2>What stays on the public ALB</h2>
+<p>Telegram and Slack webhooks must be reachable by their respective platform servers:</p>
+<table>
+<tr><th>Path</th><th>Purpose</th></tr>
+<tr><th>`/tg/:agentId/webhook`</th><th>Telegram bot webhooks</th></tr>
+<tr><th>`/slack/events`</th><th>Slack Events API</th></tr>
+<tr><th>`/slack/:agentId/events`</th><th>Per-agent Slack events</th></tr>
+</table>
+<p>These are authenticated by their own signature verification mechanisms (Telegram secret token header, Slack HMAC signing).</p>
+<h2>Troubleshooting</h2>
+<pre>
+# Test tunnel locally before installing as service
+cloudflared tunnel run claudeclaw
+
+# Check tunnel status
+cloudflared tunnel info claudeclaw
+
+# View tunnel logs
+cloudflared tunnel log claudeclaw
+</pre>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

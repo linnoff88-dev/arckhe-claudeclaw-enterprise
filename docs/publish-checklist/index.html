@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Publish Checklist — ARCKHÉ AI</title>
+<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
+.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
+.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
+.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
+.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
+.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
+.wrap p{margin:.8rem 0}
+.wrap strong{color:#AA85B1}
+pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
+code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
+th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
+td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
+.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
+.wrap li{margin:.4rem 0}
+.wrap a{color:#697B93}
+.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
+.nav a:hover{border-color:#6C67BD;color:#6C67BD}
+.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
+.rodape a{color:#697B93}
+</style>
+</head>
+<body>
+<div class="hero"><h1>Publish Checklist</h1><p>ARCKHÉ AI</p></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="wrap">
+<p>> Ordered, blocking checklist for cutting this repository to a public remote.</p>
+<p>> Two steps are automated (<code>scripts/publish/publish-gate.sh</code> and</p>
+<p>> <code>scripts/publish/orphan-export.sh</code>); everything else is a manual step that</p>
+<p>> a script cannot honestly perform for you. Do the steps in order; each one</p>
+<p>> assumes the previous ones passed.</p>
+<h2>What is automated vs manual</h2>
+<table>
+<tr><th>Step</th><th>Automated?</th><th>Tool</th></tr>
+<tr><th>1. Full-history secret + personal-value scan</th><th>YES</th><th>`scripts/publish/publish-gate.sh`</th></tr>
+<tr><th>2. Orphan-export decision + export + re-scan</th><th>YES (export + re-scan; the decision is yours)</th><th>`scripts/publish/orphan-export.sh`</th></tr>
+<tr><th>3. Secret rotation</th><th>NO (manual, external systems)</th><th>checklist below</th></tr>
+<tr><th>4. Fresh-clone smoke matrix in a scratch account</th><th>NO (manual, live AWS)</th><th>checklist below</th></tr>
+<tr><th>5. Repo settings (description, topics, Discussions)</th><th>Scriptable via `gh api` (script lands with plan item 36)</th><th>checklist below</th></tr>
+<tr><th>6. Social-preview image</th><th>NO (GitHub exposes no API for it)</th><th>checklist below</th></tr>
+</table>
+<h2>1. Full-history scan (automated)</h2>
+<pre>
+cp scripts/publish/personal-values.example.txt scripts/publish/personal-values.txt
+# fill personal-values.txt with the REAL values from the private checkout
+# (account id, domains, handles, chat ids); the file is gitignored
+scripts/publish/publish-gate.sh
+</pre>
+<ul>
+<li>Scans ALL refs, not the working tree: a secret deleted three commits ago is</li>
+</ul>
+<p>still one <code>git log -p</code> away. Uses <code>gitleaks</code> if installed, else</p>
+<p><code>trufflehog</code>, else a documented <code>git grep</code> loop over <code>git rev-list --all</code>.</p>
+<ul>
+<li>The personal-value list is scanned in every case; the generic tools cannot</li>
+</ul>
+<p>know your account id or domains.</p>
+<ul>
+<li>The gate hard-fails if <code>personal-values.txt</code> is missing or empty. A scan</li>
+</ul>
+<p>without the real values certifies nothing.</p>
+<h2>2. Orphan-export decision</h2>
+<ul>
+<li>History scan CLEAN: you may publish this repository directly. Skip to</li>
+</ul>
+<p>step 3.</p>
+<ul>
+<li>History scan has ANY hit: do NOT push this repo and do NOT attempt a</li>
+</ul>
+<p>history rewrite (filter-repo/BFG leave reflog and fork traps). Publish a</p>
+<p>fresh orphan-commit export of the current tree instead, the same way the</p>
+<p>public OS repo is cut:</p>
+<pre>
+  scripts/publish/orphan-export.sh /path/to/export-dir
+</pre>
+<p>The script exports the tracked tree at HEAD (gitignored files never</p>
+<p>travel), creates a single orphan commit, re-runs the scan on the export</p>
+<p>(with <code>personal-values.txt</code> as an extra denylist), and prints the</p>
+<p>remote-add/push commands. It never pushes anything itself.</p>
+<h2>3. Secret rotation (manual)</h2>
+<p>Anything that ever sat in a local <code>.env</code> is burned once the repo is public,</p>
+<p>even with a clean history scan, because the code documents exactly where each</p>
+<p>value is used. Rotate, then force a new ECS deployment (secrets inject at</p>
+<p>task START):</p>
+<ul>
+<li>[ ] Telegram bot token (BotFather revoke + reissue, update Secrets</li>
+</ul>
+<p>Manager, re-register the webhook)</p>
+<ul>
+<li>[ ] Dashboard token (reissue, update Secrets Manager)</li>
+<li>[ ] Encryption key (rotate per <code>docs/lifecycle.md</code>)</li>
+<li>[ ] Webhook secret (rotate, re-run Telegram <code>setWebhook</code>)</li>
+<li>[ ] Kill phrase (set a new one in runtime-config)</li>
+</ul>
+<h2>4. Fresh-clone smoke matrix (manual, scratch account)</h2>
+<p>The release matrix from plan item 38, executed from a FRESH CLONE in a</p>
+<p>scratch account. Both modes block the initial publish because the README</p>
+<p>leads with chat:</p>
+<ul>
+<li>[ ] <code>infra-only</code> mode: preflight -> deploy -> verify -> image rollback -></li>
+</ul>
+<p>secret-version rollback -> teardown (including the break-glass drill) -></p>
+<p>residuals match the documented intentional list exactly</p>
+<ul>
+<li>[ ] <code>chat</code> mode (Telegram fixture, the cheaper surface to maintain): the</li>
+</ul>
+<p>same full lifecycle with the chat surface verified end-to-end</p>
+<p>No local build artifacts may leak into the run; the point is proving the</p>
+<p>public repo alone is sufficient.</p>
+<h2>5. Repo settings (scripted half)</h2>
+<p>Description, homepage, topics, and Discussions are settable via <code>gh api</code> /</p>
+<p><code>gh repo edit</code>; the launch-settings script is plan item 36 and lands with the</p>
+<p>P7 polish work. Until it exists, set them manually and record what was set:</p>
+<ul>
+<li>[ ] Description + homepage</li>
+<li>[ ] Topics</li>
+<li>[ ] Discussions on/off decision</li>
+<li>[ ] Default branch protection / rulesets</li>
+</ul>
+<h2>6. Social-preview image (manual, always)</h2>
+<p>GitHub exposes NO API for the social-preview image. Upload it by hand under</p>
+<p>Settings -> General -> Social preview, then verify with a link expander</p>
+<p>(Slack/Twitter card preview). This step stays manual forever; do not let a</p>
+<p>file-only checklist convince you it happened.</p>
+<h2>Done</h2>
+<ul>
+<li>[ ] Steps 1-6 all checked</li>
+<li>[ ] The push to the public remote was made from the export (step 2) or the</li>
+</ul>
+<p>verified-clean repo (step 1), nothing else</p>
+</div>
+<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
+</body>
+</html>

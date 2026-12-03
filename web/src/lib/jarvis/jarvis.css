@@ -162,7 +162,7 @@
   animation: jarvis-rise 0.3s var(--ease-out, ease-out);
 }
 
-/* ── Cinematic spotlight (highlight tool) ────────────────────────── */
+/* ── Carckhetic spotlight (highlight tool) ────────────────────────── */
 @keyframes jarvis-spot-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes jarvis-spot-pulse {
   0%, 100% { box-shadow: 0 0 0 9999px rgba(2, 8, 16, 0.55), 0 0 22px rgba(43, 210, 255, 0.65), inset 0 0 14px rgba(43, 210, 255, 0.22); }

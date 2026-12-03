@@ -1,10 +1,12 @@
+[![arckhe-claudeclaw-enterprise — ARCKHÉ AI](capa/capa.png)](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/)
+
 # ClaudeClaw Enterprise
 
 ![ClaudeClaw Enterprise Mission Control dashboard, Overview tab: today's Bedrock spend, active-agent count, 24-hour session total, kill-switch status, and a recent-sessions list](docs/assets/screens/overview.png)
 
 AI agents your team talks to in Slack and Telegram, running entirely in your AWS account. One Fargate service hosts every agent; every model call goes through Amazon Bedrock; state lives in your DynamoDB and S3. An agent is configuration (a CLAUDE.md, an `agent.yaml`, a model selection), not a process, so you add agents without adding infrastructure. You deploy it with three commands, watch it from a built-in Mission Control dashboard, and nothing leaves your account except the chat platforms and vendors you explicitly connect ([the full list is one page](docs/security-model.md)).
 
-[![CI](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/claudeclaw-enterprise/actions/workflows/ci.yml) [![CDK](https://img.shields.io/badge/CDK-2.170-orange)](infra/) [![License](https://img.shields.io/badge/license-Members%20only-blue)](LICENSE)
+[![CI](https://github.com/earlyaidopters/arckhe-claudeclaw-enterprise/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/earlyaidopters/arckhe-claudeclaw-enterprise/actions/workflows/ci.yml) [![CDK](https://img.shields.io/badge/CDK-2.170-orange)](infra/) [![License](https://img.shields.io/badge/license-Members%20only-blue)](LICENSE)
 
 > **Who can use this.** ClaudeClaw Enterprise is members-only, source-available software, not open source. This **v0.x** release is licensed to every active Early AI-dopters community member, of any tier. **v1.0 and every later release is for premium members only.** If you are not an active member, you have no license to access, run, copy, or keep it. Binding terms: [LICENSE](LICENSE); plain-English summary under [License](#license).
 

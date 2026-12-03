@@ -90,7 +90,7 @@ export function assembleRelease(opts: AssembleReleaseOptions): AssembledRelease 
     supportWindow: { directFrom: opts.directFrom ?? '' },
     upgradingUrl:
       opts.upgradingUrl ??
-      `https://github.com/earlyaidopters/claudeclaw-enterprise/blob/${opts.commit}/docs/release-pipeline.md`,
+      `https://github.com/earlyaidopters/arckhe-claudeclaw-enterprise/blob/${opts.commit}/docs/release-pipeline.md`,
     images: opts.images,
     artifactManifestKey: 'artifact-manifest.json',
   };
