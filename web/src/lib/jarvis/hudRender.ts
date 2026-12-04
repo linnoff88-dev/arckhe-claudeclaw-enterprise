@@ -1,5 +1,5 @@
 /**
- * Carckhetic Jarvis HUD renderer (the "arc-reactor" orb). Drawn on a canvas
+ * Cinematic Jarvis HUD renderer (the "arc-reactor" orb). Drawn on a canvas
  * behind the mic core: a slow tick gauge, counter-rotating gyroscope arcs, an
  * audio-reactive equalizer halo (the 5 glow-engine bands), a radar sweep, a
  * pulsing core ring, and cardinal reticle ticks. Pure + framework-agnostic so

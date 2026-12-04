@@ -1,77 +1,35 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Account Migration — ARCKHÉ AI</title>
-<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
-.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
-.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
-.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
-.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
-.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
-.wrap p{margin:.8rem 0}
-.wrap strong{color:#AA85B1}
-pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
-code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
-table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
-th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
-td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
-.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
-.wrap li{margin:.4rem 0}
-.wrap a{color:#697B93}
-.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
-.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
-.nav a:hover{border-color:#6C67BD;color:#6C67BD}
-.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
-.rodape a{color:#697B93}
-</style>
-</head>
-<body>
-<div class="hero"><h1>Account Migration</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
-<div class="wrap">
-<p>> Plain English: this is the runbook for moving a whole install from one</p>
-<p>> AWS account to another, the org-change handover, which is a different</p>
-<p>> event from handing the same install to a new operator. The hard parts</p>
-<p>> are encryption and ownership, because KMS keys never leave an account</p>
-<p>> and a naive "sync the buckets" strands data that the new account cannot</p>
-<p>> decrypt or does not own. The sequence below stages everything into the</p>
-<p>> new account under the new account's keys and ownership, deploys the</p>
-<p>> same version fresh, imports the data, and only tears the old account</p>
-<p>> down after a validation gate passes.</p>
-<p>Distinct from OPERATOR handover (<code>npm run handover</code>, the same account</p>
-<p>with a new human): this runbook changes the ACCOUNT ID, so every KMS</p>
-<p>key, IAM trust, and resource ARN changes with it.</p>
-<p>Throughout, <code>111111111111</code> is the OLD account, <code>222222222222</code> is the NEW</p>
-<p>account, and <code>us-east-1</code> is the region. Real resource names come from</p>
-<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a> (prod defaults,</p>
-<p>no <code>CCE_NAME_SUFFIX</code>).</p>
-<h2>What moves, what is re-created, what stays behind</h2>
-<table>
-<tr><th>Thing</th><th>Treatment</th></tr>
-<tr><th>DynamoDB tables (`claudeclaw-sessions`, `claudeclaw-memories`, `claudeclaw-runtime-config`, ... the full `claudeclaw-*` set)</th><th>Exported to S3, imported via `ImportTable` (new-table-only, see step 6)</th></tr>
-<tr><th>S3 `claudeclaw-config-*`, `claudeclaw-raw-*`, `claudeclaw-curated-*`</th><th>Staged copy into the new account, re-encrypted under new CMKs</th></tr>
-<tr><th>S3 `claudeclaw-vectors-staging-*`</th><th>NOT migrated: ephemeral by contract (7-day expiry); vectors re-derive from curated</th></tr>
-<tr><th>ECR images (`claudeclaw-orchestrator`)</th><th>Registry-copied by digest, or re-imported from upstream when eligible (step 3)</th></tr>
-<tr><th>Secrets (`/claudeclaw/slack`, `/claudeclaw/telegram`, `/claudeclaw/dashboard`, `/claudeclaw/db-encryption`, `/claudeclaw/bedrock-guardrails`, `/claudeclaw/vendor-keys`)</th><th>RE-ENTERED BY HAND in the new account, never plaintext-exported</th></tr>
-<tr><th>EventBridge schedules (group `claudeclaw`)</th><th>REHYDRATED from the `claudeclaw-scheduled-tasks` table (derived state, step 7)</th></tr>
-<tr><th>KMS keys (`alias/claudeclaw-data`, `alias/claudeclaw-curated`, `alias/claudeclaw-logs`)</th><th>DO NOT MIGRATE. New keys are created by the fresh deploy; data is re-encrypted under them</th></tr>
-<tr><th>WORM audit history (`claudeclaw-audit-lock-*`, Object Lock, T2+)</th><th>DOES NOT MIGRATE: intentional residual in the old account until retention lapses</th></tr>
-<tr><th>CloudWatch logs/metrics/alarm history, `claudeclaw-logs-*` contents</th><th>DO NOT MIGRATE (history stays queryable in the old account until teardown)</th></tr>
-<tr><th>GitHub OIDC trust, CodeBuild source credential</th><th>DO NOT MIGRATE: re-established against the new account ID (the OIDC trust `sub` and the imported PAT are account-scoped)</th></tr>
-</table>
-<h2>0. Pre-work in the NEW account: staging bucket + roles</h2>
-<p>Create the transfer staging bucket IN THE NEW ACCOUNT with Object</p>
-<p>Ownership ENFORCED. With <code>BucketOwnerEnforced</code>, ACLs are disabled and</p>
-<p>every object written by the old account's role is owned by the new</p>
-<p>account automatically, so there are no orphaned old-account-owned</p>
-<p>objects and no <code>bucket-owner-full-control</code> ACL dance:</p>
-<pre>
+<!DOCTYPE html> <html lang="pt-BR"> <head> <script> (function () {
+    try {
+      var html = document.documentElement;
+      var DEF = { theme: 'papel', font: 'serif', fontScale: 100, lineWidth: 66 };
+      var p = clone(DEF);
+      function clone(o) { var r = {}; for (var x in o) r[x] = o[x]; return r; }
+      try {
+        var raw = localStorage.getItem('arckhe.prefs');
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            for (var k in DEF) if (parsed[k] != null) p[k] = parsed[k];
+          }
+        }
+      } catch (e) { p = clone(DEF); }
+      var THEMES = { 'papel': { attr: 'papel', cs: 'light' }, 'sepia': { attr: 'sepia', cs: 'light' }, 'escuro': { attr: 'escuro', cs: 'dark' }, 'dark': { attr: 'escuro', cs: 'dark' } };
+      var t = THEMES[p.theme] || THEMES['papel'];
+      html.setAttribute('data-theme', t.attr);
+      html.style.colorScheme = t.cs;
+      var font = (p.font === 'sans' || p.font === 'hyperlegible') ? p.font : 'serif';
+      html.setAttribute('data-font', font);
+      var s = html.style;
+      var scale = (+p.fontScale || 100);
+      s.setProperty('--fontscale', scale + '%');
+      html.setAttribute('data-fontscale', String(scale));
+      var lw = (+p.lineWidth || 66);
+      s.setProperty('--measure', lw + 'ch');
+      html.setAttribute('data-line-width', lw <= 62 ? 'estreito' : (lw >= 70 ? 'largo' : 'medio'));
+    } catch (err) {
+      try { document.documentElement.setAttribute('data-theme', 'papel'); document.documentElement.style.colorScheme = 'light'; } catch (e) {}
+    }
+  })(); </script> <meta charset="UTF-8"> <meta name="viewport" content="width=device-width,initial-scale=1"> <title>Account Migration — ARCKHÉ AI</title> <link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon"> <style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}.hero h1{font-size:2rem;background:linear-gradient(135deg,#6c67bd,#697b93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}.hero p{color:#aa85b1;margin:.5rem auto;max-width:700px}.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}.wrap h2{color:#6c67bd;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}.wrap h3{color:#aa85b1;font-size:1.05rem;margin:1rem 0 .5rem}.wrap p{margin:.8rem 0}.wrap strong{color:#aa85b1}pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#aa85b1;font-size:.9em}table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}th{background:#14141f;color:#6c67bd;text-align:left;padding:.6rem;border:1px solid #26263a}td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}.wrap ol,.wrap ul{margin:.8rem 0 .8rem 1.2rem}.wrap li{margin:.4rem 0}.wrap a{color:#697b93}.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}.nav a{color:#697b93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}.nav a:hover{border-color:#6c67bd;color:#6c67bd}.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}.rodape a{color:#697b93}/* arckhe-reading-controls */html[data-theme=papel] body{background:#F6F1E7;color:#2A2620}html[data-theme=sepia] body{background:#ECE0C9;color:#43331F}html[data-theme=escuro] body{background:#0E0D14;color:#ECE6D9}html[data-font=sans]{--serif:var(--sans)}html[data-font=hyperlegible]{--serif:"Atkinson Hyperlegible",system-ui,sans-serif;--sans:"Atkinson Hyperlegible",system-ui,sans-serif}html[data-fontscale="112"]{zoom:1.12}html[data-fontscale="125"]{zoom:1.25}html[data-fontscale="90"]{zoom:.9}html[data-font=serif] body{font-family:var(--serif,Georgia,"Times New Roman",serif)}html[data-font=sans] body{font-family:var(--sans,system-ui,Segoe UI,Roboto,sans-serif)}html[data-line-width="62"],html[data-line-width=estreito] main,html[data-line-width="62"] .wrap,html[data-line-width="62"] .container,html[data-line-width="62"] .content{max-width:54ch;margin-left:auto;margin-right:auto}html[data-line-width="70"],html[data-line-width=largo] main,html[data-line-width="70"] .wrap,html[data-line-width="70"] .container,html[data-line-width="70"] .content{max-width:78ch;margin-left:auto;margin-right:auto}.rc-panel{position:fixed;left:14px;bottom:14px;z-index:9998;display:flex;flex-wrap:wrap;gap:4px;max-width:min(560px,calc(100vw - 28px));padding:6px;border-radius:12px;background:color-mix(in srgb,var(--bg,#0E0D14) 85%,transparent);border:1px solid var(--line,#2A2637);backdrop-filter:blur(8px)}.rc-group{display:flex;overflow:hidden;border:1px solid var(--line,#2A2637);border-radius:8px}.rc-btn{background:transparent;border:0;border-right:1px solid var(--line,#2A2637);color:var(--muted,#948DA6);font:600 11px/1 var(--mono,ui-monospace,monospace);letter-spacing:.04em;padding:6px 9px;cursor:pointer}.rc-group .rc-btn:last-child{border-right:0}.rc-btn:hover{color:var(--ink,#ECE6D9);background:rgba(128,128,128,.14)}.rc-btn.is-active,.rc-btn[aria-pressed=true]{background:var(--accent,#6C67BD);color:var(--accent-ink,#FFFFFF)}@media(max-width:640px){.rc-panel{left:8px;right:8px;max-width:none}}</style> </head> <body> <div class="hero"><h1>Account Migration</h1><p>Arckhé</p></div> <div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div> <div class="wrap"> <p>> Plain English: this is the runbook for moving a whole install from one</p> <p>> AWS account to another, the org-change handover, which is a different</p> <p>> event from handing the same install to a new operator. The hard parts</p> <p>> are encryption and ownership, because KMS keys never leave an account</p> <p>> and a naive "sync the buckets" strands data that the new account cannot</p> <p>> decrypt or does not own. The sequence below stages everything into the</p> <p>> new account under the new account's keys and ownership, deploys the</p> <p>> same version fresh, imports the data, and only tears the old account</p> <p>> down after a validation gate passes.</p> <p>Distinct from OPERATOR handover (<code>npm run handover</code>, the same account</p> <p>with a new human): this runbook changes the ACCOUNT ID, so every KMS</p> <p>key, IAM trust, and resource ARN changes with it.</p> <p>Throughout, <code>111111111111</code> is the OLD account, <code>222222222222</code> is the NEW</p> <p>account, and <code>us-east-1</code> is the region. Real resource names come from</p> <p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a> (prod defaults,</p> <p>no <code>CCE_NAME_SUFFIX</code>).</p> <h2>What moves, what is re-created, what stays behind</h2> <table> <tr><th>Thing</th><th>Treatment</th></tr> <tr><th>DynamoDB tables (`claudeclaw-sessions`, `claudeclaw-memories`, `claudeclaw-runtime-config`, ... the full `claudeclaw-*` set)</th><th>Exported to S3, imported via `ImportTable` (new-table-only, see step 6)</th></tr> <tr><th>S3 `claudeclaw-config-*`, `claudeclaw-raw-*`, `claudeclaw-curated-*`</th><th>Staged copy into the new account, re-encrypted under new CMKs</th></tr> <tr><th>S3 `claudeclaw-vectors-staging-*`</th><th>NOT migrated: ephemeral by contract (7-day expiry); vectors re-derive from curated</th></tr> <tr><th>ECR images (`claudeclaw-orchestrator`)</th><th>Registry-copied by digest, or re-imported from upstream when eligible (step 3)</th></tr> <tr><th>Secrets (`/claudeclaw/slack`, `/claudeclaw/telegram`, `/claudeclaw/dashboard`, `/claudeclaw/db-encryption`, `/claudeclaw/bedrock-guardrails`, `/claudeclaw/vendor-keys`)</th><th>RE-ENTERED BY HAND in the new account, never plaintext-exported</th></tr> <tr><th>EventBridge schedules (group `claudeclaw`)</th><th>REHYDRATED from the `claudeclaw-scheduled-tasks` table (derived state, step 7)</th></tr> <tr><th>KMS keys (`alias/claudeclaw-data`, `alias/claudeclaw-curated`, `alias/claudeclaw-logs`)</th><th>DO NOT MIGRATE. New keys are created by the fresh deploy; data is re-encrypted under them</th></tr> <tr><th>WORM audit history (`claudeclaw-audit-lock-*`, Object Lock, T2+)</th><th>DOES NOT MIGRATE: intentional residual in the old account until retention lapses</th></tr> <tr><th>CloudWatch logs/metrics/alarm history, `claudeclaw-logs-*` contents</th><th>DO NOT MIGRATE (history stays queryable in the old account until teardown)</th></tr> <tr><th>GitHub OIDC trust, CodeBuild source credential</th><th>DO NOT MIGRATE: re-established against the new account ID (the OIDC trust `sub` and the imported PAT are account-scoped)</th></tr> </table> <h2>0. Pre-work in the NEW account: staging bucket + roles</h2> <p>Create the transfer staging bucket IN THE NEW ACCOUNT with Object</p> <p>Ownership ENFORCED. With <code>BucketOwnerEnforced</code>, ACLs are disabled and</p> <p>every object written by the old account's role is owned by the new</p> <p>account automatically, so there are no orphaned old-account-owned</p> <p>objects and no <code>bucket-owner-full-control</code> ACL dance:</p> <pre>
 # in the NEW account
 aws s3api create-bucket --bucket cce-migration-staging-222222222222-us-east-1 \
   --region us-east-1
@@ -81,20 +39,7 @@ aws s3api put-bucket-ownership-controls \
 aws s3api put-public-access-block \
   --bucket cce-migration-staging-222222222222-us-east-1 \
   --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-</pre>
-<p>Two migration roles, one per direction:</p>
-<ul>
-<li><code>arn:aws:iam::111111111111:role/cce-migration-copy</code> (OLD account):</li>
-</ul>
-<p>reads the old buckets, writes into the staging bucket.</p>
-<ul>
-<li><code>arn:aws:iam::222222222222:role/cce-migration-restore</code> (NEW account):</li>
-</ul>
-<p>reads the staging bucket and the old account's DDB export objects,</p>
-<p>writes into the new account's canonical buckets/tables.</p>
-<p>Staging bucket policy granting the old account's copy role write access</p>
-<p>(plus list, for multipart verification):</p>
-<pre>
+</pre> <p>Two migration roles, one per direction:</p> <ul> <li><code>arn:aws:iam::111111111111:role/cce-migration-copy</code> (OLD account):</li> </ul> <p>reads the old buckets, writes into the staging bucket.</p> <ul> <li><code>arn:aws:iam::222222222222:role/cce-migration-restore</code> (NEW account):</li> </ul> <p>reads the staging bucket and the old account's DDB export objects,</p> <p>writes into the new account's canonical buckets/tables.</p> <p>Staging bucket policy granting the old account's copy role write access</p> <p>(plus list, for multipart verification):</p> <pre>
 {
   &quot;Version&quot;: &quot;2012-10-17&quot;,
   &quot;Statement&quot;: [
@@ -114,27 +59,7 @@ aws s3api put-public-access-block \
     }
   ]
 }
-</pre>
-<h3>The KMS plan, split BY DIRECTION</h3>
-<p>The two halves of the transfer need OPPOSITE grants, and mixing them up</p>
-<p>is the classic way migrations strand data:</p>
-<ul>
-<li><strong>Source-decrypt</strong>: the NEW account's restore role must decrypt</li>
-</ul>
-<p>objects/exports encrypted under the OLD account's CMKs. Grants are</p>
-<p>created in the OLD account, on the OLD keys, for the NEW account's</p>
-<p>role.</p>
-<ul>
-<li><strong>Destination-encrypt</strong>: the OLD account's copy role must encrypt what</li>
-</ul>
-<p>it writes into the staging bucket under the NEW account's CMKs (the</p>
-<p>staging bucket should default-encrypt with the new data key). Grants</p>
-<p>are created in the NEW account, on the NEW keys, for the OLD account's</p>
-<p>role.</p>
-<p>Per key alias (run <code>describe-key</code> because grants take key IDs, not</p>
-<p>aliases; aliases are per-account so the same alias names exist on both</p>
-<p>sides after the fresh deploy):</p>
-<pre>
+</pre> <h3>The KMS plan, split BY DIRECTION</h3> <p>The two halves of the transfer need OPPOSITE grants, and mixing them up</p> <p>is the classic way migrations strand data:</p> <ul> <li><strong>Source-decrypt</strong>: the NEW account's restore role must decrypt</li> </ul> <p>objects/exports encrypted under the OLD account's CMKs. Grants are</p> <p>created in the OLD account, on the OLD keys, for the NEW account's</p> <p>role.</p> <ul> <li><strong>Destination-encrypt</strong>: the OLD account's copy role must encrypt what</li> </ul> <p>it writes into the staging bucket under the NEW account's CMKs (the</p> <p>staging bucket should default-encrypt with the new data key). Grants</p> <p>are created in the NEW account, on the NEW keys, for the OLD account's</p> <p>role.</p> <p>Per key alias (run <code>describe-key</code> because grants take key IDs, not</p> <p>aliases; aliases are per-account so the same alias names exist on both</p> <p>sides after the fresh deploy):</p> <pre>
 # OLD account: source-decrypt on the old CMKs for the new restore role
 for alias in alias/claudeclaw-data alias/claudeclaw-curated; do
   key=$(aws kms describe-key --key-id &quot;$alias&quot; --query KeyMetadata.KeyId --output text)
@@ -145,8 +70,7 @@ for alias in alias/claudeclaw-data alias/claudeclaw-curated; do
 done
 # alias/claudeclaw-logs encrypts CloudWatch/SNS in place; log history does
 # not migrate, so it needs no source grant.
-</pre>
-<pre>
+</pre> <pre>
 # NEW account: destination-encrypt on the new CMKs for the old copy role
 for alias in alias/claudeclaw-data alias/claudeclaw-curated; do
   key=$(aws kms describe-key --key-id &quot;$alias&quot; --query KeyMetadata.KeyId --output text)
@@ -155,58 +79,7 @@ for alias in alias/claudeclaw-data alias/claudeclaw-curated; do
     --operations Encrypt GenerateDataKey DescribeKey \
     --name &quot;cce-migration-dest-encrypt-${alias##*/}&quot;
 done
-</pre>
-<p>(The new-account aliases exist only AFTER step 4's fresh deploy; create</p>
-<p>the destination-encrypt grants then, or default-encrypt the staging</p>
-<p>bucket with a temporary new-account key and re-encrypt on restore.)</p>
-<p>Restore RE-ENCRYPTS everything under the NEW account's keys: S3 copies</p>
-<p>out of staging land in buckets whose default encryption is the new</p>
-<p><code>alias/claudeclaw-data</code> / <code>alias/claudeclaw-curated</code>, and <code>ImportTable</code></p>
-<p>creates tables encrypted with the new data key. Nothing in the new</p>
-<p>account remains readable only via an old-account CMK, which is what lets</p>
-<p>you eventually revoke every grant and close the old account.</p>
-<h3>Object-version semantics, per bucket (the AWS reality)</h3>
-<p>S3 <code>CopyObject</code> MINTS NEW VERSION IDS at the destination. Version IDs</p>
-<p>can never be "preserved" across accounts, full stop. So the inventory</p>
-<p>question is whether anything references a version ID:</p>
-<table>
-<tr><th>Bucket</th><th>Versioned at source?</th><th>Treatment</th></tr>
-<tr><th>`claudeclaw-config-*`</th><th>yes</th><th>latest-only copy; noncurrent versions are a non-migrated residual</th></tr>
-<tr><th>`claudeclaw-curated-*`</th><th>yes</th><th>latest-only copy; noncurrent versions are a non-migrated residual</th></tr>
-<tr><th>`claudeclaw-raw-*`</th><th>no</th><th>straight copy</th></tr>
-<tr><th>`claudeclaw-vectors-staging-*`</th><th>no</th><th>not migrated (ephemeral)</th></tr>
-<tr><th>`claudeclaw-audit-lock-*`</th><th>yes + Object Lock</th><th>not migrated (WORM residual, retention holds it in place anyway)</th></tr>
-<tr><th>`claudeclaw-logs-*`</th><th>no</th><th>not migrated (history residual)</th></tr>
-</table>
-<p><strong>Inventory result for this codebase (checked 2026-06-11):</strong> a grep of</p>
-<p><code>src/</code> finds NO S3 read that passes a <code>VersionId</code> (the only <code>VersionId</code></p>
-<p>in the tree is IAM policy-version metadata in</p>
-<p><code>src/lib/posture/iam-reader.ts</code>, unrelated to S3). The app references S3</p>
-<p>KEYS, not versions, so this is the expected case: buckets copy</p>
-<p>LATEST-ONLY, version history is declared a non-migrated residual, and no</p>
-<p>old-to-new version-ID remap is needed. If a future change ever stores an</p>
-<p>S3 version ID in DDB or runtime-config, this runbook's copy step must</p>
-<p>grow the remap-and-rewrite pass described in the readiness plan</p>
-<p>(item 48) before validation.</p>
-<p>Either way, the application-level check stands: after restore, confirm</p>
-<p>no live reference points at anything that did not migrate. Concretely:</p>
-<p>run <code>npm run verify</code>, exercise knowledge retrieval and a branding-asset</p>
-<p>fetch in the new account, and spot-check that S3 keys referenced from</p>
-<p>DDB rows (knowledge documents, agent prompts under <code>agents/<id>/</code>)</p>
-<p>resolve without <code>NoSuchKey</code>.</p>
-<h2>The sequence</h2>
-<h3>1. Old account into maintenance mode</h3>
-<p>Follow <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.2 exactly: acquire the</p>
-<p>lifecycle lock, scale <code>claudeclaw-service</code> on <code>claudeclaw-cluster</code> to</p>
-<p>zero, disable the EventBridge schedules in group <code>claudeclaw</code>, and let</p>
-<p>the queues drain to EMPTY (<code>claudeclaw-scheduled-fire</code>,</p>
-<p><code>claudeclaw-consolidation-work</code>, <code>claudeclaw-ingest</code>), letting in-flight</p>
-<p>and delayed work settle. Inspect the DLQs (<code>claudeclaw-hook-dlq</code>,</p>
-<p><code>claudeclaw-consolidation-dlq</code>) and EXPORT any non-empty DLQ to the</p>
-<p>staging bucket before proceeding; a message stranded in a deleted</p>
-<p>account is gone.</p>
-<h3>2. DDB exports + S3 staged copy</h3>
-<pre>
+</pre> <p>(The new-account aliases exist only AFTER step 4's fresh deploy; create</p> <p>the destination-encrypt grants then, or default-encrypt the staging</p> <p>bucket with a temporary new-account key and re-encrypt on restore.)</p> <p>Restore RE-ENCRYPTS everything under the NEW account's keys: S3 copies</p> <p>out of staging land in buckets whose default encryption is the new</p> <p><code>alias/claudeclaw-data</code> / <code>alias/claudeclaw-curated</code>, and <code>ImportTable</code></p> <p>creates tables encrypted with the new data key. Nothing in the new</p> <p>account remains readable only via an old-account CMK, which is what lets</p> <p>you eventually revoke every grant and close the old account.</p> <h3>Object-version semantics, per bucket (the AWS reality)</h3> <p>S3 <code>CopyObject</code> MINTS NEW VERSION IDS at the destination. Version IDs</p> <p>can never be "preserved" across accounts, full stop. So the inventory</p> <p>question is whether anything references a version ID:</p> <table> <tr><th>Bucket</th><th>Versioned at source?</th><th>Treatment</th></tr> <tr><th>`claudeclaw-config-*`</th><th>yes</th><th>latest-only copy; noncurrent versions are a non-migrated residual</th></tr> <tr><th>`claudeclaw-curated-*`</th><th>yes</th><th>latest-only copy; noncurrent versions are a non-migrated residual</th></tr> <tr><th>`claudeclaw-raw-*`</th><th>no</th><th>straight copy</th></tr> <tr><th>`claudeclaw-vectors-staging-*`</th><th>no</th><th>not migrated (ephemeral)</th></tr> <tr><th>`claudeclaw-audit-lock-*`</th><th>yes + Object Lock</th><th>not migrated (WORM residual, retention holds it in place anyway)</th></tr> <tr><th>`claudeclaw-logs-*`</th><th>no</th><th>not migrated (history residual)</th></tr> </table> <p><strong>Inventory result for this codebase (checked 2026-06-11):</strong> a grep of</p> <p><code>src/</code> finds NO S3 read that passes a <code>VersionId</code> (the only <code>VersionId</code></p> <p>in the tree is IAM policy-version metadata in</p> <p><code>src/lib/posture/iam-reader.ts</code>, unrelated to S3). The app references S3</p> <p>KEYS, not versions, so this is the expected case: buckets copy</p> <p>LATEST-ONLY, version history is declared a non-migrated residual, and no</p> <p>old-to-new version-ID remap is needed. If a future change ever stores an</p> <p>S3 version ID in DDB or runtime-config, this runbook's copy step must</p> <p>grow the remap-and-rewrite pass described in the readiness plan</p> <p>(item 48) before validation.</p> <p>Either way, the application-level check stands: after restore, confirm</p> <p>no live reference points at anything that did not migrate. Concretely:</p> <p>run <code>npm run verify</code>, exercise knowledge retrieval and a branding-asset</p> <p>fetch in the new account, and spot-check that S3 keys referenced from</p> <p>DDB rows (knowledge documents, agent prompts under <code>agents/<id>/</id></code>)</p> <p>resolve without <code>NoSuchKey</code>.</p> <h2>The sequence</h2> <h3>1. Old account into maintenance mode</h3> <p>Follow <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.2 exactly: acquire the</p> <p>lifecycle lock, scale <code>claudeclaw-service</code> on <code>claudeclaw-cluster</code> to</p> <p>zero, disable the EventBridge schedules in group <code>claudeclaw</code>, and let</p> <p>the queues drain to EMPTY (<code>claudeclaw-scheduled-fire</code>,</p> <p><code>claudeclaw-consolidation-work</code>, <code>claudeclaw-ingest</code>), letting in-flight</p> <p>and delayed work settle. Inspect the DLQs (<code>claudeclaw-hook-dlq</code>,</p> <p><code>claudeclaw-consolidation-dlq</code>) and EXPORT any non-empty DLQ to the</p> <p>staging bucket before proceeding; a message stranded in a deleted</p> <p>account is gone.</p> <h3>2. DDB exports + S3 staged copy</h3> <pre>
 # OLD account, per canonical table (PITR export, repeat for every claudeclaw-* table):
 aws dynamodb export-table-to-point-in-time \
   --table-arn arn:aws:dynamodb:us-east-1:111111111111:table/claudeclaw-sessions \
@@ -222,155 +95,63 @@ aws s3 sync s3://claudeclaw-raw-111111111111-us-east-1 \
   s3://cce-migration-staging-222222222222-us-east-1/s3/raw/
 aws s3 sync s3://claudeclaw-curated-111111111111-us-east-1 \
   s3://cce-migration-staging-222222222222-us-east-1/s3/curated/
-</pre>
-<p>Record object counts per prefix now; they feed the validation gate.</p>
-<h3>3. ECR images, registry-copied with digest verification</h3>
-<p>Every digest referenced by the deploy manifest (the <code>images[]</code> records</p>
-<p>in <code>manifests/latest.json</code> in the old state bucket) must exist in the</p>
-<p>new account's <code>claudeclaw-orchestrator</code> repo, or the same-version deploy</p>
-<p>in step 4 is impossible.</p>
-<ul>
-<li><strong>In-window upstream release, unmodified tree</strong>: you MAY re-import</li>
-</ul>
-<p>from the upstream public gallery instead (the item 41 verified-import</p>
-<p>path), since the signed digest is the same bytes.</p>
-<ul>
-<li><strong>Forked / <code>--build-local</code> installs and out-of-window versions</strong>: MUST</li>
-</ul>
-<p>registry-copy from the old account; upstream has no image matching</p>
-<p>your code.</p>
-<p>Use a registry-native, manifest-preserving copy (crane/skopeo), never</p>
-<p>docker pull/tag/push, and verify the digest survived:</p>
-<pre>
+</pre> <p>Record object counts per prefix now; they feed the validation gate.</p> <h3>3. ECR images, registry-copied with digest verification</h3> <p>Every digest referenced by the deploy manifest (the <code>images[]</code> records</p> <p>in <code>manifests/latest.json</code> in the old state bucket) must exist in the</p> <p>new account's <code>claudeclaw-orchestrator</code> repo, or the same-version deploy</p> <p>in step 4 is impossible.</p> <ul> <li><strong>In-window upstream release, unmodified tree</strong>: you MAY re-import</li> </ul> <p>from the upstream public gallery instead (the item 41 verified-import</p> <p>path), since the signed digest is the same bytes.</p> <ul> <li><strong>Forked / <code>--build-local</code> installs and out-of-window versions</strong>: MUST</li> </ul> <p>registry-copy from the old account; upstream has no image matching</p> <p>your code.</p> <p>Use a registry-native, manifest-preserving copy (crane/skopeo), never</p> <p>docker pull/tag/push, and verify the digest survived:</p> <pre>
 SRC=111111111111.dkr.ecr.us-east-1.amazonaws.com/claudeclaw-orchestrator
 DST=222222222222.dkr.ecr.us-east-1.amazonaws.com/claudeclaw-orchestrator
 DIGEST=sha256:&lt;from the manifest images[] record&gt;
 crane copy &quot;$SRC@$DIGEST&quot; &quot;$DST:migrated-$(date +%Y%m%d)&quot;
 # digest verification: the copy is only done when this equals $DIGEST
 crane digest &quot;$DST:migrated-$(date +%Y%m%d)&quot;
-</pre>
-<h3>4. Fresh quickstart deploy at the SAME version</h3>
-<p>In the NEW account, clone the repo, check out the EXACT version the old</p>
-<p>account was running (<code>gitSha</code> / <code>imageTag</code> from the old manifest), run</p>
-<p><code>npm run setup</code> then <code>npm run deploy</code>. Same version is non-negotiable: a</p>
-<p>version skew here would entangle a migration with an upgrade, and the</p>
-<p>app schema (<code>appSchemaVersion</code> in the manifest) must match the data you</p>
-<p>are about to import. This creates the new account's KMS keys, buckets,</p>
-<p>tables, queues, cluster, and state bucket under the new account ID.</p>
-<h3>5. Secrets re-entered by hand</h3>
-<p>Populate <code>/claudeclaw/slack</code>, <code>/claudeclaw/telegram</code>,</p>
-<p><code>/claudeclaw/dashboard</code>, <code>/claudeclaw/db-encryption</code>,</p>
-<p><code>/claudeclaw/bedrock-guardrails</code>, and <code>/claudeclaw/vendor-keys</code> in the</p>
-<p>new account from your password manager / the issuing vendors. Never</p>
-<p>export secret values from the old account in plaintext. Note</p>
-<p><code>db-encryption</code> specifically: the APP_ENCRYPTION_KEY must be the SAME</p>
-<p>value as the old account's, or imported rows that hold app-encrypted</p>
-<p>fields become unreadable.</p>
-<h3>6. DDB data lands: ImportTable is NEW-TABLE-ONLY</h3>
-<p><code>ImportTable</code> cannot import into an existing table, including the ones</p>
-<p>step 4 just created. So, with the NEW account's service at zero</p>
-<p>(<code>aws ecs update-service ... --desired-count 0</code>), for EACH canonical</p>
-<p>table:</p>
-<p>1. Delete the quickstart-created (empty) table:</p>
-<p><code>aws dynamodb delete-table --table-name claudeclaw-sessions</code> and wait</p>
-<p><code>table-not-exists</code>.</p>
-<p>2. Re-create it via <code>ImportTable</code> from the exported <code>data/</code> prefix</p>
-<p>(DynamoDB nests exports under <code>AWSDynamoDB/<exportId>/data/</code>):</p>
-<pre>
+</pre> <h3>4. Fresh quickstart deploy at the SAME version</h3> <p>In the NEW account, clone the repo, check out the EXACT version the old</p> <p>account was running (<code>gitSha</code> / <code>imageTag</code> from the old manifest), run</p> <p><code>npm run setup</code> then <code>npm run deploy</code>. Same version is non-negotiable: a</p> <p>version skew here would entangle a migration with an upgrade, and the</p> <p>app schema (<code>appSchemaVersion</code> in the manifest) must match the data you</p> <p>are about to import. This creates the new account's KMS keys, buckets,</p> <p>tables, queues, cluster, and state bucket under the new account ID.</p> <h3>5. Secrets re-entered by hand</h3> <p>Populate <code>/claudeclaw/slack</code>, <code>/claudeclaw/telegram</code>,</p> <p><code>/claudeclaw/dashboard</code>, <code>/claudeclaw/db-encryption</code>,</p> <p><code>/claudeclaw/bedrock-guardrails</code>, and <code>/claudeclaw/vendor-keys</code> in the</p> <p>new account from your password manager / the issuing vendors. Never</p> <p>export secret values from the old account in plaintext. Note</p> <p><code>db-encryption</code> specifically: the APP_ENCRYPTION_KEY must be the SAME</p> <p>value as the old account's, or imported rows that hold app-encrypted</p> <p>fields become unreadable.</p> <h3>6. DDB data lands: ImportTable is NEW-TABLE-ONLY</h3> <p><code>ImportTable</code> cannot import into an existing table, including the ones</p> <p>step 4 just created. So, with the NEW account's service at zero</p> <p>(<code>aws ecs update-service ... --desired-count 0</code>), for EACH canonical</p> <p>table:</p> <p>1. Delete the quickstart-created (empty) table:</p> <p><code>aws dynamodb delete-table --table-name claudeclaw-sessions</code> and wait</p> <p><code>table-not-exists</code>.</p> <p>2. Re-create it via <code>ImportTable</code> from the exported <code>data/</code> prefix</p> <p>(DynamoDB nests exports under <code>AWSDynamoDB/<exportid>/data/</exportid></code>):</p> <pre>
    aws dynamodb import-table \
      --s3-bucket-source S3Bucket=cce-migration-staging-222222222222-us-east-1,S3KeyPrefix=ddb-exports/claudeclaw-sessions/AWSDynamoDB/&lt;exportId&gt;/data/ \
      --input-format DYNAMODB_JSON \
      --table-creation-parameters &#x27;{&quot;TableName&quot;:&quot;claudeclaw-sessions&quot;,&quot;AttributeDefinitions&quot;:[{&quot;AttributeName&quot;:&quot;PK&quot;,&quot;AttributeType&quot;:&quot;S&quot;},{&quot;AttributeName&quot;:&quot;SK&quot;,&quot;AttributeType&quot;:&quot;S&quot;}],&quot;KeySchema&quot;:[{&quot;AttributeName&quot;:&quot;PK&quot;,&quot;KeyType&quot;:&quot;HASH&quot;},{&quot;AttributeName&quot;:&quot;SK&quot;,&quot;KeyType&quot;:&quot;RANGE&quot;}],&quot;BillingMode&quot;:&quot;PAY_PER_REQUEST&quot;,&quot;SSESpecification&quot;:{&quot;Enabled&quot;:true,&quot;SSEType&quot;:&quot;KMS&quot;,&quot;KMSMasterKeyId&quot;:&quot;alias/claudeclaw-data&quot;}}&#x27; \
      --no-cli-pager
-</pre>
-<p>Tables with non-PK/SK schemas or GSIs need their real schema in</p>
-<p><code>--table-creation-parameters</code>; take it from</p>
-<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>.</p>
-<p>3. CFN RE-ADOPT the table into the new account's <code>CCE-Dynamo</code> stack per</p>
-<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.5 (<code>npx cdk import CCE-Dynamo</code>,</p>
-<p>then re-enable TTL and PITR, verify GSIs/tags/KMS, and finish with a</p>
-<p>clean <code>cdk diff</code>).</p>
-<p>4. Streams rebound: per https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/ section 4.4 this codebase currently</p>
-<p>has NO DynamoDB stream consumers, so this is a verification no-op;</p>
-<p>if one has been added since, rebind its event-source mapping to the</p>
-<p>new stream ARN here.</p>
-<h3>7. EventBridge schedules REHYDRATED from the table</h3>
-<p>Runtime schedules are DERIVED state: the canonical record is the</p>
-<p><code>claudeclaw-scheduled-tasks</code> table, and the per-task one-shot schedules</p>
-<p>in scheduler group <code>claudeclaw</code> are created from it at runtime</p>
-<p>(<code>src/lib/scheduler/eb-scheduler.ts</code>). After import, start one task and</p>
-<p>let the scheduler reconcile (or trigger the rehydration path), then</p>
-<p>VERIFY the recreated set matches before cutover:</p>
-<pre>
+</pre> <p>Tables with non-PK/SK schemas or GSIs need their real schema in</p> <p><code>--table-creation-parameters</code>; take it from</p> <p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>.</p> <p>3. CFN RE-ADOPT the table into the new account's <code>CCE-Dynamo</code> stack per</p> <p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.5 (<code>npx cdk import CCE-Dynamo</code>,</p> <p>then re-enable TTL and PITR, verify GSIs/tags/KMS, and finish with a</p> <p>clean <code>cdk diff</code>).</p> <p>4. Streams rebound: per https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/ section 4.4 this codebase currently</p> <p>has NO DynamoDB stream consumers, so this is a verification no-op;</p> <p>if one has been added since, rebind its event-source mapping to the</p> <p>new stream ARN here.</p> <h3>7. EventBridge schedules REHYDRATED from the table</h3> <p>Runtime schedules are DERIVED state: the canonical record is the</p> <p><code>claudeclaw-scheduled-tasks</code> table, and the per-task one-shot schedules</p> <p>in scheduler group <code>claudeclaw</code> are created from it at runtime</p> <p>(<code>src/lib/scheduler/eb-scheduler.ts</code>). After import, start one task and</p> <p>let the scheduler reconcile (or trigger the rehydration path), then</p> <p>VERIFY the recreated set matches before cutover:</p> <pre>
 aws scheduler list-schedules --group-name claudeclaw \
   --query &#x27;Schedules[].Name&#x27; --output text --no-cli-pager
 # compare against the pending rows of claudeclaw-scheduled-tasks:
 # every due/pending task must have its schedule, and nothing extra.
-</pre>
-<h3>8. Surfaces re-pointed (DNS last)</h3>
-<p>1. Telegram: <code>setWebhook</code> for each bot token to the new account's</p>
-<p>webhook URL.</p>
-<p>2. Slack: update each app's Event Subscriptions request URL to the new</p>
-<p>endpoint (Slack re-verifies with <code>url_verification</code>).</p>
-<p>3. DNS cutover LAST, after both webhook surfaces answer in the new</p>
-<p>account: re-point the domain / hosted zone at the new ALB or</p>
-<p>CloudFront distribution. ACM in the new account needs its own</p>
-<p>validated cert before this step.</p>
-<h3>9. The validation gate (blocks teardown)</h3>
-<p>ALL of these must pass BEFORE the old account is torn down and BEFORE</p>
-<p>any KMS grant is revoked:</p>
-<ul>
-<li>S3 object counts per migrated prefix match the counts recorded in</li>
-</ul>
-<p>step 2.</p>
-<ul>
-<li>DDB item counts per table match the export manifests' item counts.</li>
-<li>Spot-check DECRYPTION in the new account: read a curated knowledge</li>
-</ul>
-<p>object, an agent prompt from the config bucket, and an app-encrypted</p>
-<p>DDB field end to end.</p>
-<ul>
-<li><code>npm run verify</code> fully green in the new account.</li>
-<li>The application-level no-live-reference check from the</li>
-</ul>
-<p>object-version section above.</p>
-<ul>
-<li>Schedules verified in step 7; a test turn on each connected surface.</li>
-</ul>
-<h3>10. Teardown old</h3>
-<p>Only now: <code>npm run teardown</code> in the old account (see its <code>--export-first</code></p>
-<p>and Object Lock semantics), revoke the migration KMS grants</p>
-<p>(<code>aws kms retire-grant</code>/<code>revoke-grant</code>), delete the migration roles, and</p>
-<p>leave the intentional residuals (WORM audit bucket until retention</p>
-<p>lapses). Re-establish CI trust against the new account: the GitHub OIDC</p>
-<p>provider + role trust (<code>scripts/oidc-provider.sh</code>, <code>CCE_GITHUB_*</code>) and</p>
-<p>the CodeBuild source credential</p>
-<p>(<code>aws codebuild import-source-credentials</code>) are new-account work, per</p>
-<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a>.</p>
-<h2>What does NOT migrate, stated plainly</h2>
-<ul>
-<li><strong>KMS keys.</strong> Keys never leave an account. Everything live is</li>
-</ul>
-<p>re-encrypted under the new account's keys; the old keys exist only to</p>
-<p>read residuals until teardown.</p>
-<ul>
-<li><strong>WORM audit history</strong> (<code>claudeclaw-audit-lock-*</code>). Object Lock</li>
-</ul>
-<p>governance retention holds it in the old account on purpose; it is an</p>
-<p>intentional residual until retention lapses.</p>
-<ul>
-<li><strong>CloudWatch history</strong> (logs, metrics, alarm state) and the</li>
-</ul>
-<p><code>claudeclaw-logs-*</code> bucket contents.</p>
-<ul>
-<li><strong>OIDC / CodeBuild trust.</strong> Account-scoped; re-established against the</li>
-</ul>
-<p>new account ID, never copied.</p>
-<ul>
-<li><strong>Noncurrent S3 object versions</strong> of the versioned buckets</li>
-</ul>
-<p>(latest-only copy, per the inventory above).</p>
-</div>
-<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
-</body>
-</html>
+</pre> <h3>8. Surfaces re-pointed (DNS last)</h3> <p>1. Telegram: <code>setWebhook</code> for each bot token to the new account's</p> <p>webhook URL.</p> <p>2. Slack: update each app's Event Subscriptions request URL to the new</p> <p>endpoint (Slack re-verifies with <code>url_verification</code>).</p> <p>3. DNS cutover LAST, after both webhook surfaces answer in the new</p> <p>account: re-point the domain / hosted zone at the new ALB or</p> <p>CloudFront distribution. ACM in the new account needs its own</p> <p>validated cert before this step.</p> <h3>9. The validation gate (blocks teardown)</h3> <p>ALL of these must pass BEFORE the old account is torn down and BEFORE</p> <p>any KMS grant is revoked:</p> <ul> <li>S3 object counts per migrated prefix match the counts recorded in</li> </ul> <p>step 2.</p> <ul> <li>DDB item counts per table match the export manifests' item counts.</li> <li>Spot-check DECRYPTION in the new account: read a curated knowledge</li> </ul> <p>object, an agent prompt from the config bucket, and an app-encrypted</p> <p>DDB field end to end.</p> <ul> <li><code>npm run verify</code> fully green in the new account.</li> <li>The application-level no-live-reference check from the</li> </ul> <p>object-version section above.</p> <ul> <li>Schedules verified in step 7; a test turn on each connected surface.</li> </ul> <h3>10. Teardown old</h3> <p>Only now: <code>npm run teardown</code> in the old account (see its <code>--export-first</code></p> <p>and Object Lock semantics), revoke the migration KMS grants</p> <p>(<code>aws kms retire-grant</code>/<code>revoke-grant</code>), delete the migration roles, and</p> <p>leave the intentional residuals (WORM audit bucket until retention</p> <p>lapses). Re-establish CI trust against the new account: the GitHub OIDC</p> <p>provider + role trust (<code>scripts/oidc-provider.sh</code>, <code>CCE_GITHUB_*</code>) and</p> <p>the CodeBuild source credential</p> <p>(<code>aws codebuild import-source-credentials</code>) are new-account work, per</p> <p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a>.</p> <h2>What does NOT migrate, stated plainly</h2> <ul> <li><strong>KMS keys.</strong> Keys never leave an account. Everything live is</li> </ul> <p>re-encrypted under the new account's keys; the old keys exist only to</p> <p>read residuals until teardown.</p> <ul> <li><strong>WORM audit history</strong> (<code>claudeclaw-audit-lock-*</code>). Object Lock</li> </ul> <p>governance retention holds it in the old account on purpose; it is an</p> <p>intentional residual until retention lapses.</p> <ul> <li><strong>CloudWatch history</strong> (logs, metrics, alarm state) and the</li> </ul> <p><code>claudeclaw-logs-*</code> bucket contents.</p> <ul> <li><strong>OIDC / CodeBuild trust.</strong> Account-scoped; re-established against the</li> </ul> <p>new account ID, never copied.</p> <ul> <li><strong>Noncurrent S3 object versions</strong> of the versioned buckets</li> </ul> <p>(latest-only copy, per the inventory above).</p> </div> <div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div> <script> (function () {
+  try {
+    var DEF = { theme: 'papel', font: 'serif', fontScale: 100, lineWidth: 66 };
+    var p = {};
+    try { var raw = localStorage.getItem('arckhe.prefs');
+      if (raw) { var j = JSON.parse(raw); if (j && typeof j === 'object') p = j; } } catch (e) {}
+    var html = document.documentElement;
+    function set(k, v) { p[k] = v; try { localStorage.setItem('arckhe.prefs', JSON.stringify(p)); } catch (e) {} apply(); }
+    function apply() {
+      var t = p.theme || DEF.theme; if (t === 'dark') t = 'escuro';
+      var f = p.font || DEF.font; var s = p.fontScale || DEF.fontScale; var w = p.lineWidth || DEF.lineWidth;
+      html.setAttribute('data-theme', t);
+      try { html.style.colorScheme = (t === 'escuro') ? 'dark' : 'light'; } catch (e) {}
+      html.setAttribute('data-font', f);
+      html.setAttribute('data-fontscale', String(s));
+      html.setAttribute('data-line-width', String(w));
+      var sel = '[data-arckhe-set-theme],[data-arckhe-set-font],[data-arckhe-set-fontscale],[data-arckhe-set-linewidth]';
+      document.querySelectorAll(sel).forEach(function (b) {
+        var key, val;
+        if (b.hasAttribute('data-arckhe-set-theme')) { key = 'theme'; val = b.getAttribute('data-arckhe-set-theme'); }
+        else if (b.hasAttribute('data-arckhe-set-font')) { key = 'font'; val = b.getAttribute('data-arckhe-set-font'); }
+        else if (b.hasAttribute('data-arckhe-set-fontscale')) { key = 'fontScale'; val = b.getAttribute('data-arckhe-set-fontscale'); }
+        else { key = 'lineWidth'; val = b.getAttribute('data-arckhe-set-linewidth'); }
+        var cur = p[key] != null ? String(p[key]) : String(DEF[key]);
+        if (key === 'theme' && cur === 'dark') cur = 'escuro';
+        var on = cur === String(val);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.classList.toggle('is-active', on);
+      });
+    }
+    document.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-arckhe-set-theme],[data-arckhe-set-font],[data-arckhe-set-fontscale],[data-arckhe-set-linewidth]');
+      if (!b) return;
+      if (b.hasAttribute('data-arckhe-set-theme')) set('theme', b.getAttribute('data-arckhe-set-theme'));
+      else if (b.hasAttribute('data-arckhe-set-font')) set('font', b.getAttribute('data-arckhe-set-font'));
+      else if (b.hasAttribute('data-arckhe-set-fontscale')) set('fontScale', +b.getAttribute('data-arckhe-set-fontscale'));
+      else set('lineWidth', +b.getAttribute('data-arckhe-set-linewidth'));
+    });
+    apply();
+  } catch (err) {}
+})(); </script>
+</body> </html> 

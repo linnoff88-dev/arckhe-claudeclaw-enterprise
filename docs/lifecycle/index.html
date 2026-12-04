@@ -1,133 +1,49 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lifecycle — ARCKHÉ AI</title>
-<link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}
-.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0%,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}
-.hero h1{font-size:2rem;background:linear-gradient(135deg,#6C67BD,#697B93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-.hero p{color:#AA85B1;margin:.5rem auto;max-width:700px}
-.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}
-.wrap h2{color:#6C67BD;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}
-.wrap h3{color:#AA85B1;font-size:1.05rem;margin:1rem 0 .5rem}
-.wrap p{margin:.8rem 0}
-.wrap strong{color:#AA85B1}
-pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}
-code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#AA85B1;font-size:.9em}
-table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}
-th{background:#14141f;color:#6C67BD;text-align:left;padding:.6rem;border:1px solid #26263a}
-td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
-.wrap ul,.wrap ol{margin:.8rem 0 .8rem 1.2rem}
-.wrap li{margin:.4rem 0}
-.wrap a{color:#697B93}
-.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}
-.nav a{color:#697B93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}
-.nav a:hover{border-color:#6C67BD;color:#6C67BD}
-.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}
-.rodape a{color:#697B93}
-</style>
-</head>
-<body>
-<div class="hero"><h1>Lifecycle</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
-<div class="wrap">
-<p>> Plain English: when a deploy goes bad you don't "roll back", you roll back</p>
-<p>> ONE of four things — the container image, the infrastructure, the</p>
-<p>> secrets/config, or the data — and each has its own blast radius. The first</p>
-<p>> three are one command (<code>npm run deploy:rollback</code>). The fourth, data</p>
-<p>> restore, is a disruptive, locked, service-at-zero operation documented</p>
-<p>> step-by-step below.</p>
-<p>Names in this doc are the real prod defaults from <code>infra/lib/constants.ts</code></p>
-<p>(<code>CCE_NAME_SUFFIX</code> empty). With a suffix, every <code>claudeclaw-...</code> name becomes</p>
-<p><code>claudeclaw-<suffix>-...</code>, and <code>CCE</code> is whatever your <code>CDK_STACK_NAME</code> is.</p>
-<table>
-<tr><th>Thing</th><th>Real name</th></tr>
-<tr><th>ECS cluster / service</th><th>`claudeclaw-cluster` / `claudeclaw-service`</th></tr>
-<tr><th>Orchestrator task family</th><th>`claudeclaw-orchestrator`</th></tr>
-<tr><th>EventBridge Scheduler group</th><th>`claudeclaw`</th></tr>
-<tr><th>DDB stack</th><th>`CCE-Dynamo` (tables: `claudeclaw-sessions`, `claudeclaw-memories`, `claudeclaw-scheduled-tasks`, ...)</th></tr>
-<tr><th>State bucket</th><th>`claudeclaw-deploy-&lt;account&gt;-&lt;region&gt;`</th></tr>
-<tr><th>Deploy-lock table</th><th>`claudeclaw-deploy-lock`</th></tr>
-</table>
-<p>Every rollback reads manifests from the state bucket:</p>
-<p><code>manifests/latest.json</code> is the live deploy; <code>deploys/<deployId>/manifest.json</code></p>
-<p>is a target. <code>npm run deploy:rollback -- --list</code> shows recent deploy ids.</p>
-<p>All mutating classes take the lifecycle lock (operation <code>rollback</code>) with a</p>
-<p>heartbeat and journal every step to <code>deploys/<opId>/journal/</code>. <code>--dry-run</code></p>
-<p>prints the full plan for any class and mutates <strong>nothing</strong> (it doesn't even</p>
-<p>acquire the lock). Every class ends the same way: <strong>run <code>npm run verify</code></strong>.</p>
-<p>---</p>
-<h2>The schema-version safety contract</h2>
-<p>Each manifest records <code>appSchemaVersion</code> — the version of the APPLICATION</p>
-<p>schema: DynamoDB item shapes, runtime-config keys, queue/scheduler payload</p>
-<p>formats. Migrations are backward-compatible by default, so rolling FORWARD</p>
-<p>is always allowed.</p>
-<p>Rolling back to a manifest with a <strong>lower</strong> <code>appSchemaVersion</code> is refused by</p>
-<p>every class, because rolling back code alone can strand the app on item</p>
-<p>shapes it can't read (the new code already wrote v2-shaped items; the old</p>
-<p>code only parses v1). The override requires BOTH flags together:</p>
-<pre>
+<!DOCTYPE html> <html lang="pt-BR"> <head> <script> (function () {
+    try {
+      var html = document.documentElement;
+      var DEF = { theme: 'papel', font: 'serif', fontScale: 100, lineWidth: 66 };
+      var p = clone(DEF);
+      function clone(o) { var r = {}; for (var x in o) r[x] = o[x]; return r; }
+      try {
+        var raw = localStorage.getItem('arckhe.prefs');
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            for (var k in DEF) if (parsed[k] != null) p[k] = parsed[k];
+          }
+        }
+      } catch (e) { p = clone(DEF); }
+      var THEMES = { 'papel': { attr: 'papel', cs: 'light' }, 'sepia': { attr: 'sepia', cs: 'light' }, 'escuro': { attr: 'escuro', cs: 'dark' }, 'dark': { attr: 'escuro', cs: 'dark' } };
+      var t = THEMES[p.theme] || THEMES['papel'];
+      html.setAttribute('data-theme', t.attr);
+      html.style.colorScheme = t.cs;
+      var font = (p.font === 'sans' || p.font === 'hyperlegible') ? p.font : 'serif';
+      html.setAttribute('data-font', font);
+      var s = html.style;
+      var scale = (+p.fontScale || 100);
+      s.setProperty('--fontscale', scale + '%');
+      html.setAttribute('data-fontscale', String(scale));
+      var lw = (+p.lineWidth || 66);
+      s.setProperty('--measure', lw + 'ch');
+      html.setAttribute('data-line-width', lw <= 62 ? 'estreito' : (lw >= 70 ? 'largo' : 'medio'));
+    } catch (err) {
+      try { document.documentElement.setAttribute('data-theme', 'papel'); document.documentElement.style.colorScheme = 'light'; } catch (e) {}
+    }
+  })(); </script> <meta charset="UTF-8"> <meta name="viewport" content="width=device-width,initial-scale=1"> <title>Lifecycle — ARCKHÉ AI</title> <link rel="icon" href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/capa/favicon.ico" type="image/x-icon"> <style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Sora,'Segoe UI',system-ui,sans-serif;background:#0a0a14;color:#e8e6e0;min-height:100vh;line-height:1.6}.hero{background:radial-gradient(ellipse at 30% 20%,#1a1a2e 0,#0a0a14 70%);padding:2.5rem 1.5rem;text-align:center;border-bottom:1px solid #26263a}.hero h1{font-size:2rem;background:linear-gradient(135deg,#6c67bd,#697b93);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}.hero p{color:#aa85b1;margin:.5rem auto;max-width:700px}.wrap{max-width:820px;margin:0 auto;padding:2rem 1.5rem}.wrap h2{color:#6c67bd;font-size:1.25rem;margin:1.5rem 0 .8rem;border-bottom:1px solid #26263a;padding-bottom:.4rem}.wrap h3{color:#aa85b1;font-size:1.05rem;margin:1rem 0 .5rem}.wrap p{margin:.8rem 0}.wrap strong{color:#aa85b1}pre{background:#14141f;border:1px solid #26263a;border-radius:8px;padding:1rem;overflow-x:auto;margin:1rem 0;font-size:.85rem;color:#d8b4fe}code{background:#1a1a2e;padding:.1rem .3rem;border-radius:4px;color:#aa85b1;font-size:.9em}table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.88rem}th{background:#14141f;color:#6c67bd;text-align:left;padding:.6rem;border:1px solid #26263a}td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}.wrap ol,.wrap ul{margin:.8rem 0 .8rem 1.2rem}.wrap li{margin:.4rem 0}.wrap a{color:#697b93}.nav{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap;padding:1rem}.nav a{color:#697b93;text-decoration:none;padding:.5rem 1rem;border:1px solid #26263a;border-radius:8px}.nav a:hover{border-color:#6c67bd;color:#6c67bd}.rodape{text-align:center;padding:2rem;color:#6b6880;font-size:.85rem}.rodape a{color:#697b93}/* arckhe-reading-controls */html[data-theme=papel] body{background:#F6F1E7;color:#2A2620}html[data-theme=sepia] body{background:#ECE0C9;color:#43331F}html[data-theme=escuro] body{background:#0E0D14;color:#ECE6D9}html[data-font=sans]{--serif:var(--sans)}html[data-font=hyperlegible]{--serif:"Atkinson Hyperlegible",system-ui,sans-serif;--sans:"Atkinson Hyperlegible",system-ui,sans-serif}html[data-fontscale="112"]{zoom:1.12}html[data-fontscale="125"]{zoom:1.25}html[data-fontscale="90"]{zoom:.9}html[data-font=serif] body{font-family:var(--serif,Georgia,"Times New Roman",serif)}html[data-font=sans] body{font-family:var(--sans,system-ui,Segoe UI,Roboto,sans-serif)}html[data-line-width="62"],html[data-line-width=estreito] main,html[data-line-width="62"] .wrap,html[data-line-width="62"] .container,html[data-line-width="62"] .content{max-width:54ch;margin-left:auto;margin-right:auto}html[data-line-width="70"],html[data-line-width=largo] main,html[data-line-width="70"] .wrap,html[data-line-width="70"] .container,html[data-line-width="70"] .content{max-width:78ch;margin-left:auto;margin-right:auto}.rc-panel{position:fixed;left:14px;bottom:14px;z-index:9998;display:flex;flex-wrap:wrap;gap:4px;max-width:min(560px,calc(100vw - 28px));padding:6px;border-radius:12px;background:color-mix(in srgb,var(--bg,#0E0D14) 85%,transparent);border:1px solid var(--line,#2A2637);backdrop-filter:blur(8px)}.rc-group{display:flex;overflow:hidden;border:1px solid var(--line,#2A2637);border-radius:8px}.rc-btn{background:transparent;border:0;border-right:1px solid var(--line,#2A2637);color:var(--muted,#948DA6);font:600 11px/1 var(--mono,ui-monospace,monospace);letter-spacing:.04em;padding:6px 9px;cursor:pointer}.rc-group .rc-btn:last-child{border-right:0}.rc-btn:hover{color:var(--ink,#ECE6D9);background:rgba(128,128,128,.14)}.rc-btn.is-active,.rc-btn[aria-pressed=true]{background:var(--accent,#6C67BD);color:var(--accent-ink,#FFFFFF)}@media(max-width:640px){.rc-panel{left:8px;right:8px;max-width:none}}</style> </head> <body> <div class="hero"><h1>Lifecycle</h1><p>Arckhé</p></div> <div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div> <div class="wrap"> <p>> Plain English: when a deploy goes bad you don't "roll back", you roll back</p> <p>> ONE of four things — the container image, the infrastructure, the</p> <p>> secrets/config, or the data — and each has its own blast radius. The first</p> <p>> three are one command (<code>npm run deploy:rollback</code>). The fourth, data</p> <p>> restore, is a disruptive, locked, service-at-zero operation documented</p> <p>> step-by-step below.</p> <p>Names in this doc are the real prod defaults from <code>infra/lib/constants.ts</code></p> <p>(<code>CCE_NAME_SUFFIX</code> empty). With a suffix, every <code>claudeclaw-...</code> name becomes</p> <p><code>claudeclaw-<suffix>-...</suffix></code>, and <code>CCE</code> is whatever your <code>CDK_STACK_NAME</code> is.</p> <table> <tr><th>Thing</th><th>Real name</th></tr> <tr><th>ECS cluster / service</th><th>`claudeclaw-cluster` / `claudeclaw-service`</th></tr> <tr><th>Orchestrator task family</th><th>`claudeclaw-orchestrator`</th></tr> <tr><th>EventBridge Scheduler group</th><th>`claudeclaw`</th></tr> <tr><th>DDB stack</th><th>`CCE-Dynamo` (tables: `claudeclaw-sessions`, `claudeclaw-memories`, `claudeclaw-scheduled-tasks`, ...)</th></tr> <tr><th>State bucket</th><th>`claudeclaw-deploy-&lt;account&gt;-&lt;region&gt;`</th></tr> <tr><th>Deploy-lock table</th><th>`claudeclaw-deploy-lock`</th></tr> </table> <p>Every rollback reads manifests from the state bucket:</p> <p><code>manifests/latest.json</code> is the live deploy; <code>deploys/<deployid>/manifest.json</deployid></code></p> <p>is a target. <code>npm run deploy:rollback -- --list</code> shows recent deploy ids.</p> <p>All mutating classes take the lifecycle lock (operation <code>rollback</code>) with a</p> <p>heartbeat and journal every step to <code>deploys/<opid>/journal/</opid></code>. <code>--dry-run</code></p> <p>prints the full plan for any class and mutates <strong>nothing</strong> (it doesn't even</p> <p>acquire the lock). Every class ends the same way: <strong>run <code>npm run verify</code></strong>.</p> <p>---</p> <h2>The schema-version safety contract</h2> <p>Each manifest records <code>appSchemaVersion</code> — the version of the APPLICATION</p> <p>schema: DynamoDB item shapes, runtime-config keys, queue/scheduler payload</p> <p>formats. Migrations are backward-compatible by default, so rolling FORWARD</p> <p>is always allowed.</p> <p>Rolling back to a manifest with a <strong>lower</strong> <code>appSchemaVersion</code> is refused by</p> <p>every class, because rolling back code alone can strand the app on item</p> <p>shapes it can't read (the new code already wrote v2-shaped items; the old</p> <p>code only parses v1). The override requires BOTH flags together:</p> <pre>
 npm run deploy:rollback -- --class=image --to=&lt;deployId&gt; \
   --accept-schema-downgrade \
   --migration-plan=&quot;run scripts/migrations/00X-revert.ts before traffic resumes&quot;
-</pre>
-<p>The <code>--migration-plan</code> text is recorded verbatim in the journal, so the</p>
-<p>audit trail shows what reversibility story the operator claimed. If you</p>
-<p>don't have a reversible migration or a data-restore plan, you don't have a</p>
-<p>rollback — you have a second incident.</p>
-<p>---</p>
-<h2>Class 1: image — &quot;the new code is bad, the infra is fine&quot;</h2>
-<p>Most common, least blast radius, fastest.</p>
-<pre>
+</pre> <p>The <code>--migration-plan</code> text is recorded verbatim in the journal, so the</p> <p>audit trail shows what reversibility story the operator claimed. If you</p> <p>don't have a reversible migration or a data-restore plan, you don't have a</p> <p>rollback — you have a second incident.</p> <p>---</p> <h2>Class 1: image — &quot;the new code is bad, the infra is fine&quot;</h2> <p>Most common, least blast radius, fastest.</p> <pre>
 npm run deploy:rollback -- --class=image --to=previous            # one deploy back
 npm run deploy:rollback -- --class=image --to=&lt;deployId&gt;          # explicit target
 npm run deploy:rollback -- --class=image --to=previous --dry-run  # plan only
-</pre>
-<p>What it does (mirrors the proven <code>buildspec.yml</code> image-swap flow):</p>
-<p>1. <strong>Preflight, before touching anything</strong>: verifies the target manifest's</p>
-<p><code>imageDigest</code> and every <code>images[]</code> digest still exist in ECR</p>
-<p>(<code>DescribeImages</code> by digest). The ECR lifecycle policy keeps the newest</p>
-<p>50 images — per-deploy tags are the only tags we push, so count-based</p>
-<p>retention IS deploy-tag retention — which means a very old target may be</p>
-<p>pruned. A pruned digest fails HERE, named, not midway through a roll.</p>
-<p>2. Clones the LIVE task definition (preserving every other container and all</p>
-<p>env vars — launch flags, voice, cost cap), swaps ONLY the orchestrator</p>
-<p>container image to <code><repo>@<digest></code> — by <strong>digest</strong>, never a tag.</p>
-<p>3. Registers a new task-definition revision, <code>update-service</code>, waits for</p>
-<p><code>services-stable</code>.</p>
-<p>Then: <code>npm run verify</code>.</p>
-<h2>Class 2: infra — &quot;a stack change broke us&quot;</h2>
-<pre>
+</pre> <p>What it does (mirrors the proven <code>buildspec.yml</code> image-swap flow):</p> <p>1. <strong>Preflight, before touching anything</strong>: verifies the target manifest's</p> <p><code>imageDigest</code> and every <code>images[]</code> digest still exist in ECR</p> <p>(<code>DescribeImages</code> by digest). The ECR lifecycle policy keeps the newest</p> <p>50 images — per-deploy tags are the only tags we push, so count-based</p> <p>retention IS deploy-tag retention — which means a very old target may be</p> <p>pruned. A pruned digest fails HERE, named, not midway through a roll.</p> <p>2. Clones the LIVE task definition (preserving every other container and all</p> <p>env vars — launch flags, voice, cost cap), swaps ONLY the orchestrator</p> <p>container image to <code><repo>@<digest></digest></repo></code> — by <strong>digest</strong>, never a tag.</p> <p>3. Registers a new task-definition revision, <code>update-service</code>, waits for</p> <p><code>services-stable</code>.</p> <p>Then: <code>npm run verify</code>.</p> <h2>Class 2: infra — &quot;a stack change broke us&quot;</h2> <pre>
 npm run deploy:rollback -- --class=infra --to=&lt;deployId&gt; --dry-run  # ALWAYS look first
 npm run deploy:rollback -- --class=infra --to=&lt;deployId&gt;
-</pre>
-<p>Reproducible from a fresh clone: the tool fetches the target's archived</p>
-<p>cloud assembly (<code>deploys/<id>/cdk.out.zip</code>, recorded as</p>
-<p><code>cdkOutArchiveKey</code>), unzips it, and <strong>always</strong> runs</p>
-<p><code>npx cdk diff --app <unzipped dir> "CCE-*"</code> as a preview. <code>--dry-run</code> stops</p>
-<p>there. Otherwise it runs</p>
-<p><code>npx cdk deploy --app <dir> --all --require-approval never</code> — a prebuilt</p>
-<p>assembly needs no synth environment, so this works on a machine that has</p>
-<p>never built the project.</p>
-<p><strong>Fallback when the archive is missing</strong> (old deploy, pruned object), gated</p>
-<p>behind <code>--rebuild-from-git</code>: checking out the recorded <code>gitSha</code> is YOUR</p>
-<p>move — the tool never moves your git tree:</p>
-<pre>
+</pre> <p>Reproducible from a fresh clone: the tool fetches the target's archived</p> <p>cloud assembly (<code>deploys/<id>/cdk.out.zip</id></code>, recorded as</p> <p><code>cdkOutArchiveKey</code>), unzips it, and <strong>always</strong> runs</p> <p><code>npx cdk diff --app <unzipped> "CCE-*"</unzipped></code> as a preview. <code>--dry-run</code> stops</p> <p>there. Otherwise it runs</p> <p><code>npx cdk deploy --app <dir> --all --require-approval never</dir></code> — a prebuilt</p> <p>assembly needs no synth environment, so this works on a machine that has</p> <p>never built the project.</p> <p><strong>Fallback when the archive is missing</strong> (old deploy, pruned object), gated</p> <p>behind <code>--rebuild-from-git</code>: checking out the recorded <code>gitSha</code> is YOUR</p> <p>move — the tool never moves your git tree:</p> <pre>
 git checkout &lt;gitSha from the manifest&gt;
 npm run deploy:rollback -- --class=infra --to=&lt;deployId&gt; --rebuild-from-git
-</pre>
-<p>The tool reconstructs the synth env from the manifest's allowlisted</p>
-<p><code>synthInputs</code> plus <code>CCE_IMAGE_TAG=<target imageTag></code> (so the task definition</p>
-<p>pins the rolled-back image) and deploys from the current tree. If</p>
-<p><code>git rev-parse HEAD</code> doesn't match the recorded sha it WARNS loudly and</p>
-<p>proceeds — you asked for a rebuild; the templates may not match the target.</p>
-<p><strong>If a stack lands in <code>UPDATE_ROLLBACK_FAILED</code></strong>, the tool detects it and</p>
-<p>prints the documented recovery — it never attempts it automatically:</p>
-<pre>
+</pre> <p>The tool reconstructs the synth env from the manifest's allowlisted</p> <p><code>synthInputs</code> plus <code>CCE_IMAGE_TAG=<target imagetag></target></code> (so the task definition</p> <p>pins the rolled-back image) and deploys from the current tree. If</p> <p><code>git rev-parse HEAD</code> doesn't match the recorded sha it WARNS loudly and</p> <p>proceeds — you asked for a rebuild; the templates may not match the target.</p> <p><strong>If a stack lands in <code>UPDATE_ROLLBACK_FAILED</code></strong>, the tool detects it and</p> <p>prints the documented recovery — it never attempts it automatically:</p> <pre>
 aws cloudformation describe-stack-events --stack-name CCE-Compute \
   --query &#x27;StackEvents[?ResourceStatus==`UPDATE_FAILED`]&#x27; --no-cli-pager
 aws cloudformation continue-update-rollback --stack-name CCE-Compute
@@ -135,61 +51,20 @@ aws cloudformation continue-update-rollback --stack-name CCE-Compute
 # retained-name conflict) — skipping makes reconciling it YOUR job:
 aws cloudformation continue-update-rollback --stack-name CCE-Compute \
   --resources-to-skip &lt;LogicalResourceId&gt;
-</pre>
-<p>Then: <code>npm run verify</code>.</p>
-<h2>Class 3: config — &quot;a secret rotation / config deploy broke us&quot;</h2>
-<pre>
+</pre> <p>Then: <code>npm run verify</code>.</p> <h2>Class 3: config — &quot;a secret rotation / config deploy broke us&quot;</h2> <pre>
 npm run deploy:rollback -- --class=config --to=&lt;deployId&gt; [--dry-run]
-</pre>
-<p>Works from any machine with AWS credentials — secret VALUES never pass</p>
-<p>through this path, only Secrets Manager version ids recorded in the</p>
-<p>manifest (durable because every deploy stamps a per-deploy staging label,</p>
-<p>so the versions are never garbage-collected while in the retention window).</p>
-<p>1. <strong>Preflight</strong>: <code>DescribeSecret</code> confirms every recorded <code>VersionId</code> still</p>
-<p>exists. A pruned version fails early, named.</p>
-<p>2. For each secret: <code>UpdateSecretVersionStage</code> moves <code>AWSCURRENT</code> to the</p>
-<p>recorded <code>VersionId</code>. The displaced version is journaled so you can</p>
-<p>re-roll-forward.</p>
-<p>3. <strong>Only after ALL secrets have moved</strong>: force a new ECS deployment of</p>
-<p><code>claudeclaw-service</code> and wait for stability — secrets are injected at</p>
-<p>task START, so restoring versions alone changes nothing for running</p>
-<p>tasks.</p>
-<p>Then: <code>npm run verify</code>.</p>
-<h2>Class 4: data — restore a DynamoDB table (DISRUPTIVE)</h2>
-<p>> Plain English: data restore is the only class where the service goes to</p>
-<p>> ZERO. Restoring a live table under running tasks and schedulers creates</p>
-<p>> split-brain state and replays stale work. Plan for real downtime.</p>
-<p>There is no <code>--class=data</code> flag on purpose. This is a runbook with typed</p>
-<p>confirmations, using <code>npm run restore:ddb</code> (see also</p>
-<p><code>docs/runbooks/restore-from-ddb-export.md</code> for the inspect-first variant</p>
-<p>that restores into a side table).</p>
-<p>Worked example below: <code>claudeclaw-sessions</code>. The same steps apply to any</p>
-<p>table in the <code>CCE-Dynamo</code> stack.</p>
-<h3>4.1 Take the lifecycle lock</h3>
-<p>Data restore is a mutating lifecycle operation like any other. Until a</p>
-<p>dedicated maintenance CLI lands, assert the lock manually so no deploy or</p>
-<p>rollback interleaves (the item self-expires with the lease; a crashed</p>
-<p>operator never wedges the pipeline):</p>
-<pre>
+</pre> <p>Works from any machine with AWS credentials — secret VALUES never pass</p> <p>through this path, only Secrets Manager version ids recorded in the</p> <p>manifest (durable because every deploy stamps a per-deploy staging label,</p> <p>so the versions are never garbage-collected while in the retention window).</p> <p>1. <strong>Preflight</strong>: <code>DescribeSecret</code> confirms every recorded <code>VersionId</code> still</p> <p>exists. A pruned version fails early, named.</p> <p>2. For each secret: <code>UpdateSecretVersionStage</code> moves <code>AWSCURRENT</code> to the</p> <p>recorded <code>VersionId</code>. The displaced version is journaled so you can</p> <p>re-roll-forward.</p> <p>3. <strong>Only after ALL secrets have moved</strong>: force a new ECS deployment of</p> <p><code>claudeclaw-service</code> and wait for stability — secrets are injected at</p> <p>task START, so restoring versions alone changes nothing for running</p> <p>tasks.</p> <p>Then: <code>npm run verify</code>.</p> <h2>Class 4: data — restore a DynamoDB table (DISRUPTIVE)</h2> <p>> Plain English: data restore is the only class where the service goes to</p> <p>> ZERO. Restoring a live table under running tasks and schedulers creates</p> <p>> split-brain state and replays stale work. Plan for real downtime.</p> <p>There is no <code>--class=data</code> flag on purpose. This is a runbook with typed</p> <p>confirmations, using <code>npm run restore:ddb</code> (see also</p> <p><code>docs/runbooks/restore-from-ddb-export.md</code> for the inspect-first variant</p> <p>that restores into a side table).</p> <p>Worked example below: <code>claudeclaw-sessions</code>. The same steps apply to any</p> <p>table in the <code>CCE-Dynamo</code> stack.</p> <h3>4.1 Take the lifecycle lock</h3> <p>Data restore is a mutating lifecycle operation like any other. Until a</p> <p>dedicated maintenance CLI lands, assert the lock manually so no deploy or</p> <p>rollback interleaves (the item self-expires with the lease; a crashed</p> <p>operator never wedges the pipeline):</p> <pre>
 aws dynamodb put-item --table-name claudeclaw-deploy-lock \
   --item &#x27;{&quot;pk&quot;:{&quot;S&quot;:&quot;deploy-lock&quot;},&quot;owner&quot;:{&quot;S&quot;:&quot;&#x27;&quot;$USER&quot;&#x27;@manual-restore&quot;},&quot;operation&quot;:{&quot;S&quot;:&quot;maintenance&quot;},&quot;expiresAt&quot;:{&quot;N&quot;:&quot;&#x27;&quot;$(($(date +%s%3N) + 3600000))&quot;&#x27;&quot;},&quot;acquiredAt&quot;:{&quot;S&quot;:&quot;&#x27;&quot;$(date -u +%FT%TZ)&quot;&#x27;&quot;},&quot;fencingToken&quot;:{&quot;N&quot;:&quot;999999&quot;}}&#x27; \
   --condition-expression &#x27;attribute_not_exists(pk) OR expiresAt &lt; :now&#x27; \
   --expression-attribute-values &#x27;{&quot;:now&quot;:{&quot;N&quot;:&quot;&#x27;&quot;$(date +%s%3N)&quot;&#x27;&quot;}}&#x27; --no-cli-pager
-</pre>
-<p>If that conditional write fails, someone else holds the lock — stop.</p>
-<h3>4.2 Enter maintenance mode</h3>
-<p>1. <strong>Service to zero</strong> (webhooks stop answering; that's the point):</p>
-<pre>
+</pre> <p>If that conditional write fails, someone else holds the lock — stop.</p> <h3>4.2 Enter maintenance mode</h3> <p>1. <strong>Service to zero</strong> (webhooks stop answering; that's the point):</p> <pre>
    aws ecs update-service --cluster claudeclaw-cluster \
      --service claudeclaw-service --desired-count 0 --no-cli-pager
    aws ecs wait services-stable --cluster claudeclaw-cluster --services claudeclaw-service
    # also confirm no one-shot consolidation-worker tasks are still running:
    aws ecs list-tasks --cluster claudeclaw-cluster --no-cli-pager   # expect []
-</pre>
-<p>2. <strong>Disable runtime EventBridge schedules.</strong> Per-task one-shot schedules</p>
-<p>live in the scheduler group <code>claudeclaw</code> (they are app DATA, created at</p>
-<p>runtime by <code>src/lib/scheduler/eb-scheduler.ts</code>, not CDK resources):</p>
-<pre>
+</pre> <p>2. <strong>Disable runtime EventBridge schedules.</strong> Per-task one-shot schedules</p> <p>live in the scheduler group <code>claudeclaw</code> (they are app DATA, created at</p> <p>runtime by <code>src/lib/scheduler/eb-scheduler.ts</code>, not CDK resources):</p> <pre>
    aws scheduler list-schedules --group-name claudeclaw \
      --query &#x27;Schedules[].Name&#x27; --output text --no-cli-pager
    # disable each (update-schedule requires re-passing the schedule&#x27;s
@@ -202,14 +77,7 @@ aws dynamodb put-item --table-name claudeclaw-deploy-lock \
        --flexible-time-window &quot;$(jq -c .FlexibleTimeWindow /tmp/sched-$s.json)&quot; \
        --target &quot;$(jq -c .Target /tmp/sched-$s.json)&quot; --no-cli-pager
    done
-</pre>
-<p>Keep the <code>/tmp/sched-*.json</code> dumps — they are how you re-enable, and how</p>
-<p>you reconcile against the <code>claudeclaw-scheduled-tasks</code> table afterwards.</p>
-<p>3. <strong>Let the queues drain.</strong> With the service at zero and schedules off, the</p>
-<p>work queues should empty; the consolidation spawner Lambda may still</p>
-<p>drain <code>claudeclaw-consolidation-work</code>, so wait for zero before deleting</p>
-<p>any table:</p>
-<pre>
+</pre> <p>Keep the <code>/tmp/sched-*.json</code> dumps — they are how you re-enable, and how</p> <p>you reconcile against the <code>claudeclaw-scheduled-tasks</code> table afterwards.</p> <p>3. <strong>Let the queues drain.</strong> With the service at zero and schedules off, the</p> <p>work queues should empty; the consolidation spawner Lambda may still</p> <p>drain <code>claudeclaw-consolidation-work</code>, so wait for zero before deleting</p> <p>any table:</p> <pre>
    for q in claudeclaw-scheduled-fire claudeclaw-consolidation-work claudeclaw-ingest; do
      url=$(aws sqs get-queue-url --queue-name $q --query QueueUrl --output text)
      aws sqs get-queue-attributes --queue-url &quot;$url&quot; \
@@ -217,16 +85,7 @@ aws dynamodb put-item --table-name claudeclaw-deploy-lock \
    done
    # inspect the DLQs too; export anything non-empty before proceeding:
    #   claudeclaw-hook-dlq, claudeclaw-consolidation-dlq
-</pre>
-<h3>4.3 Restore to the ORIGINAL name (the default path)</h3>
-<p>With zero writers, the restore lands on the canonical name, so **no IAM</p>
-<p>grants or task env vars change** — that is exactly why this is the default.</p>
-<p>An AWS reality check first: once a table is deleted, PITR can only give you</p>
-<p>back the state <strong>at the moment of deletion</strong> (DynamoDB writes a</p>
-<p><code>$DeletedTableBackup</code> system backup) — and that snapshot contains the very</p>
-<p>corruption you're escaping. So the good state must exist **in S3 before you</p>
-<p>delete**, then the import recreates the canonical table from it.</p>
-<pre>
+</pre> <h3>4.3 Restore to the ORIGINAL name (the default path)</h3> <p>With zero writers, the restore lands on the canonical name, so **no IAM</p> <p>grants or task env vars change** — that is exactly why this is the default.</p> <p>An AWS reality check first: once a table is deleted, PITR can only give you</p> <p>back the state <strong>at the moment of deletion</strong> (DynamoDB writes a</p> <p><code>$DeletedTableBackup</code> system backup) — and that snapshot contains the very</p> <p>corruption you're escaping. So the good state must exist **in S3 before you</p> <p>delete**, then the import recreates the canonical table from it.</p> <pre>
 # 1. Get the good state into S3 BEFORE deleting anything.
 #
 # Path A — a daily export already covers your restore point (BackupStack
@@ -264,74 +123,12 @@ aws dynamodb import-table \
   --no-cli-pager
 
 aws dynamodb wait table-exists --table-name claudeclaw-sessions
-</pre>
-<p>Note <code>restore:ddb</code> was built to restore into a SIDE table for inspection</p>
-<p>(see <code>docs/runbooks/restore-from-ddb-export.md</code>); when you already know the</p>
-<p>restore point — or have inspected a side-table restore first — pointing</p>
-<p><code>--as-table</code> at the canonical name with the source deleted is the</p>
-<p>original-name path. It asks you to type the table name; that is your last</p>
-<p>checkpoint. Tables with non-PK/SK schemas need their real key schema in</p>
-<p><code>--table-creation-parameters</code>.</p>
-<h3>4.4 Stream rebinding</h3>
-<p>A restored table gets a <strong>new DynamoDB Stream ARN</strong>; anything bound to the</p>
-<p>old table's stream is pointing at a dead stream after a restore.</p>
-<p>**Inventory, as of today (2026-06): this codebase has NO DynamoDB stream</p>
-<p>consumers.** A grep of <code>infra/</code> and <code>src/</code> finds no <code>StreamSpecification</code> /</p>
-<p><code>StreamViewType</code> on any table, no Lambda event-source mappings on DynamoDB</p>
-<p>streams, and no EventBridge Pipes — the SQS-triggered consolidation-spawner</p>
-<p>Lambda consumes the <code>claudeclaw-consolidation-work</code> SQS queue, not a table</p>
-<p>stream. So for the current system this step is a verification no-op, kept</p>
-<p>here as future-proofing: <strong>if</strong> a stream consumer is ever added, after a</p>
-<p>restore you must (a) list mappings (<code>aws lambda list-event-source-mappings</code></p>
-<p>filtered to the old stream ARN), (b) delete/disable them, (c) recreate them</p>
-<p>against the new ARN (`aws dynamodb describe-table --table-name ... --query</p>
-<p>'Table.LatestStreamArn'`), and (d) verify reads from the new stream before</p>
-<p>exiting maintenance.</p>
-<h3>4.5 CloudFormation re-adoption</h3>
-<p>The restored table now exists OUTSIDE stack ownership: <code>CCE-Dynamo</code> still</p>
-<p>has a resource with that name in its template, but CloudFormation no longer</p>
-<p>manages the live table (the one it created was deleted). Leaving it that</p>
-<p>way means the next <code>cdk deploy</code> can fail or, worse, replace the table.</p>
-<p>Re-adopt it with resource import:</p>
-<pre>
+</pre> <p>Note <code>restore:ddb</code> was built to restore into a SIDE table for inspection</p> <p>(see <code>docs/runbooks/restore-from-ddb-export.md</code>); when you already know the</p> <p>restore point — or have inspected a side-table restore first — pointing</p> <p><code>--as-table</code> at the canonical name with the source deleted is the</p> <p>original-name path. It asks you to type the table name; that is your last</p> <p>checkpoint. Tables with non-PK/SK schemas need their real key schema in</p> <p><code>--table-creation-parameters</code>.</p> <h3>4.4 Stream rebinding</h3> <p>A restored table gets a <strong>new DynamoDB Stream ARN</strong>; anything bound to the</p> <p>old table's stream is pointing at a dead stream after a restore.</p> <p>**Inventory, as of today (2026-06): this codebase has NO DynamoDB stream</p> <p>consumers.** A grep of <code>infra/</code> and <code>src/</code> finds no <code>StreamSpecification</code> /</p> <p><code>StreamViewType</code> on any table, no Lambda event-source mappings on DynamoDB</p> <p>streams, and no EventBridge Pipes — the SQS-triggered consolidation-spawner</p> <p>Lambda consumes the <code>claudeclaw-consolidation-work</code> SQS queue, not a table</p> <p>stream. So for the current system this step is a verification no-op, kept</p> <p>here as future-proofing: <strong>if</strong> a stream consumer is ever added, after a</p> <p>restore you must (a) list mappings (<code>aws lambda list-event-source-mappings</code></p> <p>filtered to the old stream ARN), (b) delete/disable them, (c) recreate them</p> <p>against the new ARN (`aws dynamodb describe-table --table-name ... --query</p> <p>'Table.LatestStreamArn'`), and (d) verify reads from the new stream before</p> <p>exiting maintenance.</p> <h3>4.5 CloudFormation re-adoption</h3> <p>The restored table now exists OUTSIDE stack ownership: <code>CCE-Dynamo</code> still</p> <p>has a resource with that name in its template, but CloudFormation no longer</p> <p>manages the live table (the one it created was deleted). Leaving it that</p> <p>way means the next <code>cdk deploy</code> can fail or, worse, replace the table.</p> <p>Re-adopt it with resource import:</p> <pre>
 # Preferred: cdk import maps existing resources into the stack interactively.
 npx cdk import CCE-Dynamo
 # (Alternative: CloudFormation console → CCE-Dynamo → Stack actions →
 #  Import resources into stack, with a template containing the table.)
-</pre>
-<p>Then validate the live table matches what the template declares — restores</p>
-<p>do NOT carry all of this automatically:</p>
-<ul>
-<li><strong>GSIs</strong> — <code>aws dynamodb describe-table</code> vs the template's</li>
-</ul>
-<p><code>GlobalSecondaryIndexes</code> (PITR/import recreate them only if asked).</p>
-<ul>
-<li><strong>TTL</strong> — <code>aws dynamodb describe-time-to-live --table-name ...</code>; restores</li>
-</ul>
-<p>come back with TTL <strong>disabled</strong>. Re-enable to match the template.</p>
-<ul>
-<li><strong>PITR</strong> — <code>aws dynamodb describe-continuous-backups</code>; restored tables</li>
-</ul>
-<p>come back with PITR <strong>disabled</strong>. Re-enable:</p>
-<p>`aws dynamodb update-continuous-backups --table-name claudeclaw-sessions</p>
-<p>--point-in-time-recovery-specification PointInTimeRecoveryEnabled=true`.</p>
-<ul>
-<li><strong>KMS key</strong> — the restore must use the same CMK the template declares</li>
-</ul>
-<p>(<code>alias/claudeclaw-data</code>); check <code>SSEDescription.KMSMasterKeyArn</code>.</p>
-<ul>
-<li><strong>Tags</strong> — <code>aws dynamodb list-tags-of-resource</code>; re-apply</li>
-</ul>
-<p><code>Application=claudeclaw-enterprise</code>, <code>ManagedBy=cdk</code>.</p>
-<ul>
-<li><strong>Alarms</strong> — CloudWatch alarms reference the table by NAME, so</li>
-</ul>
-<p>original-name restores keep them valid; confirm they left <code>INSUFFICIENT_DATA</code></p>
-<p>after traffic resumes.</p>
-<p>Finish with <code>npx cdk diff CCE-Dynamo</code> and expect <strong>no changes</strong> for the</p>
-<p>table. A clean diff is the proof re-adoption worked.</p>
-<h3>4.6 Exit maintenance and verify</h3>
-<pre>
+</pre> <p>Then validate the live table matches what the template declares — restores</p> <p>do NOT carry all of this automatically:</p> <ul> <li><strong>GSIs</strong> — <code>aws dynamodb describe-table</code> vs the template's</li> </ul> <p><code>GlobalSecondaryIndexes</code> (PITR/import recreate them only if asked).</p> <ul> <li><strong>TTL</strong> — <code>aws dynamodb describe-time-to-live --table-name ...</code>; restores</li> </ul> <p>come back with TTL <strong>disabled</strong>. Re-enable to match the template.</p> <ul> <li><strong>PITR</strong> — <code>aws dynamodb describe-continuous-backups</code>; restored tables</li> </ul> <p>come back with PITR <strong>disabled</strong>. Re-enable:</p> <p>`aws dynamodb update-continuous-backups --table-name claudeclaw-sessions</p> <p>--point-in-time-recovery-specification PointInTimeRecoveryEnabled=true`.</p> <ul> <li><strong>KMS key</strong> — the restore must use the same CMK the template declares</li> </ul> <p>(<code>alias/claudeclaw-data</code>); check <code>SSEDescription.KMSMasterKeyArn</code>.</p> <ul> <li><strong>Tags</strong> — <code>aws dynamodb list-tags-of-resource</code>; re-apply</li> </ul> <p><code>Application=claudeclaw-enterprise</code>, <code>ManagedBy=cdk</code>.</p> <ul> <li><strong>Alarms</strong> — CloudWatch alarms reference the table by NAME, so</li> </ul> <p>original-name restores keep them valid; confirm they left <code>INSUFFICIENT_DATA</code></p> <p>after traffic resumes.</p> <p>Finish with <code>npx cdk diff CCE-Dynamo</code> and expect <strong>no changes</strong> for the</p> <p>table. A clean diff is the proof re-adoption worked.</p> <h3>4.6 Exit maintenance and verify</h3> <pre>
 # re-enable the schedules you disabled (same read-modify-write, state ENABLED)
 # then scale back up:
 aws ecs update-service --cluster claudeclaw-cluster \
@@ -341,41 +138,47 @@ aws ecs wait services-stable --cluster claudeclaw-cluster --services claudeclaw-
 # release the lifecycle lock you took in 4.1:
 aws dynamodb delete-item --table-name claudeclaw-deploy-lock \
   --key &#x27;{&quot;pk&quot;:{&quot;S&quot;:&quot;deploy-lock&quot;}}&#x27; --no-cli-pager
-</pre>
-<p>Then, as always: <strong><code>npm run verify</code></strong>.</p>
-<h3>ADVANCED: new-name cutover (avoid unless forced)</h3>
-<p>Restoring to a NEW name (e.g. <code>claudeclaw-sessions-restore-20260611</code>) and</p>
-<p>cutting the app over is genuinely a multi-system rewiring, which is why</p>
-<p>original-name restore is the default. If you must (e.g. the canonical name</p>
-<p>is wedged in a stuck deletion), ALL of the following move together:</p>
-<p>1. <strong>Task env vars</strong> — the task definition's <code>TABLE_SESSIONS</code> (and any</p>
-<p>other reference) must point at the new name; register a new revision and</p>
-<p>roll the service. The honest way is changing the name CDK renders</p>
-<p>(constants/env) and deploying <code>CCE-Compute</code>, otherwise the next deploy</p>
-<p>reverts your hand-edit.</p>
-<p>2. <strong>IAM grants</strong> — task-role DynamoDB policies are scoped to table ARNs;</p>
-<p>the new name needs grants (table AND its indexes) or every read/write</p>
-<p>throws <code>AccessDeniedException</code> at runtime.</p>
-<p>3. <strong>Stream/consumer rewiring</strong> — none exist today (see 4.4), but any</p>
-<p>future event-source mapping must be recreated against the new table's</p>
-<p>stream ARN.</p>
-<p>4. <strong>CFN ownership</strong> — the old logical resource still exists in</p>
-<p><code>CCE-Dynamo</code>; the new table is unmanaged. Reconcile (import the new,</p>
-<p>remove/retain the old) or the stack and reality drift permanently.</p>
-<p>5. <strong>No-writer verification on the OLD table</strong> — before deleting it, prove</p>
-<p>nothing still writes there: CloudWatch <code>ConsumedWriteCapacityUnits</code> flat</p>
-<p>at zero for a full traffic cycle, and (belt-and-suspenders) CloudTrail</p>
-<p>data events if enabled. A missed writer means silent split-brain — the</p>
-<p>exact failure original-name restore exists to prevent.</p>
-<p>---</p>
-<h2>After ANY rollback</h2>
-<pre>
+</pre> <p>Then, as always: <strong><code>npm run verify</code></strong>.</p> <h3>ADVANCED: new-name cutover (avoid unless forced)</h3> <p>Restoring to a NEW name (e.g. <code>claudeclaw-sessions-restore-20260611</code>) and</p> <p>cutting the app over is genuinely a multi-system rewiring, which is why</p> <p>original-name restore is the default. If you must (e.g. the canonical name</p> <p>is wedged in a stuck deletion), ALL of the following move together:</p> <p>1. <strong>Task env vars</strong> — the task definition's <code>TABLE_SESSIONS</code> (and any</p> <p>other reference) must point at the new name; register a new revision and</p> <p>roll the service. The honest way is changing the name CDK renders</p> <p>(constants/env) and deploying <code>CCE-Compute</code>, otherwise the next deploy</p> <p>reverts your hand-edit.</p> <p>2. <strong>IAM grants</strong> — task-role DynamoDB policies are scoped to table ARNs;</p> <p>the new name needs grants (table AND its indexes) or every read/write</p> <p>throws <code>AccessDeniedException</code> at runtime.</p> <p>3. <strong>Stream/consumer rewiring</strong> — none exist today (see 4.4), but any</p> <p>future event-source mapping must be recreated against the new table's</p> <p>stream ARN.</p> <p>4. <strong>CFN ownership</strong> — the old logical resource still exists in</p> <p><code>CCE-Dynamo</code>; the new table is unmanaged. Reconcile (import the new,</p> <p>remove/retain the old) or the stack and reality drift permanently.</p> <p>5. <strong>No-writer verification on the OLD table</strong> — before deleting it, prove</p> <p>nothing still writes there: CloudWatch <code>ConsumedWriteCapacityUnits</code> flat</p> <p>at zero for a full traffic cycle, and (belt-and-suspenders) CloudTrail</p> <p>data events if enabled. A missed writer means silent split-brain — the</p> <p>exact failure original-name restore exists to prevent.</p> <p>---</p> <h2>After ANY rollback</h2> <pre>
 npm run verify
-</pre>
-<p>Verify is the gate, not the rollback's own exit code: a rollback that</p>
-<p>"completed" onto a broken target is still an incident. If verify fails,</p>
-<p>roll FORWARD (fix and <code>npm run deploy</code>) rather than stacking rollbacks.</p>
-</div>
-<div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div>
-</body>
-</html>
+</pre> <p>Verify is the gate, not the rollback's own exit code: a rollback that</p> <p>"completed" onto a broken target is still an incident. If verify fails,</p> <p>roll FORWARD (fix and <code>npm run deploy</code>) rather than stacking rollbacks.</p> </div> <div class="rodape">ARCKHÉ AI · <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">arckhe-claudeclaw-enterprise</a></div> <script> (function () {
+  try {
+    var DEF = { theme: 'papel', font: 'serif', fontScale: 100, lineWidth: 66 };
+    var p = {};
+    try { var raw = localStorage.getItem('arckhe.prefs');
+      if (raw) { var j = JSON.parse(raw); if (j && typeof j === 'object') p = j; } } catch (e) {}
+    var html = document.documentElement;
+    function set(k, v) { p[k] = v; try { localStorage.setItem('arckhe.prefs', JSON.stringify(p)); } catch (e) {} apply(); }
+    function apply() {
+      var t = p.theme || DEF.theme; if (t === 'dark') t = 'escuro';
+      var f = p.font || DEF.font; var s = p.fontScale || DEF.fontScale; var w = p.lineWidth || DEF.lineWidth;
+      html.setAttribute('data-theme', t);
+      try { html.style.colorScheme = (t === 'escuro') ? 'dark' : 'light'; } catch (e) {}
+      html.setAttribute('data-font', f);
+      html.setAttribute('data-fontscale', String(s));
+      html.setAttribute('data-line-width', String(w));
+      var sel = '[data-arckhe-set-theme],[data-arckhe-set-font],[data-arckhe-set-fontscale],[data-arckhe-set-linewidth]';
+      document.querySelectorAll(sel).forEach(function (b) {
+        var key, val;
+        if (b.hasAttribute('data-arckhe-set-theme')) { key = 'theme'; val = b.getAttribute('data-arckhe-set-theme'); }
+        else if (b.hasAttribute('data-arckhe-set-font')) { key = 'font'; val = b.getAttribute('data-arckhe-set-font'); }
+        else if (b.hasAttribute('data-arckhe-set-fontscale')) { key = 'fontScale'; val = b.getAttribute('data-arckhe-set-fontscale'); }
+        else { key = 'lineWidth'; val = b.getAttribute('data-arckhe-set-linewidth'); }
+        var cur = p[key] != null ? String(p[key]) : String(DEF[key]);
+        if (key === 'theme' && cur === 'dark') cur = 'escuro';
+        var on = cur === String(val);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.classList.toggle('is-active', on);
+      });
+    }
+    document.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-arckhe-set-theme],[data-arckhe-set-font],[data-arckhe-set-fontscale],[data-arckhe-set-linewidth]');
+      if (!b) return;
+      if (b.hasAttribute('data-arckhe-set-theme')) set('theme', b.getAttribute('data-arckhe-set-theme'));
+      else if (b.hasAttribute('data-arckhe-set-font')) set('font', b.getAttribute('data-arckhe-set-font'));
+      else if (b.hasAttribute('data-arckhe-set-fontscale')) set('fontScale', +b.getAttribute('data-arckhe-set-fontscale'));
+      else set('lineWidth', +b.getAttribute('data-arckhe-set-linewidth'));
+    });
+    apply();
+  } catch (err) {}
+})(); </script>
+</body> </html> 
