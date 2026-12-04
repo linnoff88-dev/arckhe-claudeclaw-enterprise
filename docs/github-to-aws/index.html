@@ -33,7 +33,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Github To Aws</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> Plain English: you do not need any GitHub-to-AWS connection to run this</p>
 <p>> product, the default is deploying from your laptop with <code>npm run deploy</code></p>
@@ -69,8 +69,8 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <p>pushes it to your account's private registry, and updates the running</p>
 <p>service. Nothing in GitHub can touch your AWS account.</p>
 <p>Technical: <code>npm run deploy</code> runs the full phased pipeline described in</p>
-<p><a href="lifecycle.md">lifecycle.md</a> and</p>
-<p><a href="diagrams/deploy-pipeline.md">diagrams/deploy-pipeline.md</a>: read-only</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/</a> and</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/</a>: read-only</p>
 <p>preflight, bootstrap of the state bucket / lock table / ECR repo, then the</p>
 <p>mandatory DynamoDB lease lock with heartbeat before any mutation</p>
 <p>(<code>scripts/lib/lifecycle/lock.ts</code>), image build with an arm64 gate, CDK</p>
@@ -97,7 +97,7 @@ flowchart LR
 <p>and exchanges it for temporary credentials via <code>sts:AssumeRoleWithWebIdentity</code></p>
 <p>against a deploy role in your account. You create the OIDC identity provider</p>
 <p>once with a CLI one-liner (see the out-of-band catalog's</p>
-<p><code>github-oidc-provider</code> entry in <a href="out-of-band-catalog.md">out-of-band-catalog.md</a>),</p>
+<p><code>github-oidc-provider</code> entry in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/github-to-aws/</a>),</p>
 <p>then enable the path at synth time:</p>
 <pre>
 CCE_CICD_ENABLED=1
@@ -118,7 +118,7 @@ flowchart LR
 </pre>
 <h3>Where the control lives</h3>
 <p>The IAM deploy role's TRUST POLICY, and nowhere else. The trust resolution</p>
-<p>is fail-closed in <a href="../infra/lib/github-oidc.ts">../infra/lib/github-oidc.ts</a>:</p>
+<p>is fail-closed in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>:</p>
 <ul>
 <li><code>CCE_GITHUB_OWNER</code> and <code>CCE_GITHUB_REPO</code> have NO defaults; synth errors if</li>
 </ul>
@@ -186,14 +186,14 @@ flowchart LR
 <p>deploy unreviewed code to your AWS account. With it, taking <code>v1.2.3</code> from</p>
 <p>upstream is inert; you deploy it by deliberately tagging <code>deploy/v1.2.3</code>.</p>
 <p>The pattern has ONE source of truth:</p>
-<p><a href="../infra/lib/deploy-tag-pattern.ts">../infra/lib/deploy-tag-pattern.ts</a></p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a></p>
 <p>(<code>normalizeDeployTagPattern</code>). It validates the pattern (exactly one <code>*</code>, a</p>
 <p>restricted character set, and a literal prefix that cannot be empty or</p>
 <p>overlap the <code>v*</code> namespace) and derives both enforcement points:</p>
 <p>1. The CodeBuild WEBHOOK FILTER, an anchored <code>HEAD_REF</code> regex</p>
 <p>(<code>^refs/tags/deploy/v.*$</code> by default) combined with <code>EVENT=PUSH</code>, wired</p>
-<p>in <a href="../infra/lib/codebuild-stack.ts">../infra/lib/codebuild-stack.ts</a>.</p>
-<p>2. The BUILDSPEC RUNTIME REFUSAL in <a href="../buildspec.yml">../buildspec.yml</a>:</p>
+<p>in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>.</p>
+<p>2. The BUILDSPEC RUNTIME REFUSAL in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>:</p>
 <p>webhook-triggered builds check <code>CODEBUILD_WEBHOOK_TRIGGER</code> (shape</p>
 <p><code>tag/<name></code>) against the same pattern and fail loudly on a mismatch.</p>
 <p>Manual <code>aws codebuild start-build</code> runs carry no webhook trigger and skip</p>
@@ -247,7 +247,7 @@ flowchart LR
 <li>Tier (c): <code>buildspec.yml</code> pushes to ECR and rolls the ECS service without</li>
 </ul>
 <p>acquiring the lock. This is a known gap, marked with a loud TODO at the</p>
-<p>mutation site in <a href="../buildspec.yml">../buildspec.yml</a> and tracked under</p>
+<p>mutation site in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a> and tracked under</p>
 <p>the deploy-manifest/lock work (IaC readiness item 14). Until it lands,</p>
 <p>treat tag deploys and local lifecycle operations as mutually exclusive by</p>
 <p>convention: do not push a deploy tag while a local deploy, rollback, or</p>
@@ -288,7 +288,7 @@ git tag deploy/v1.2.3 &amp;&amp; git push origin deploy/v1.2.3
 <p>maliciously moved) deploy tag can authorize only a real, verified</p>
 <p>release, never arbitrary code.</p>
 <p>What runs today versus what arms later: the normalization and the</p>
-<p><code>RELEASE_TAG</code> export are live in <a href="../buildspec.yml">../buildspec.yml</a></p>
+<p><code>RELEASE_TAG</code> export are live in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a></p>
 <p>now. The shim-driven update path, reading the CURRENTLY DEPLOYED version</p>
 <p>from the manifest and running that version's updater shim against the</p>
 <p>target, exactly the old-code-to-new-code path adopters exercise, is</p>

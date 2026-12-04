@@ -33,7 +33,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Account Migration</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> Plain English: this is the runbook for moving a whole install from one</p>
 <p>> AWS account to another, the org-change handover, which is a different</p>
@@ -49,7 +49,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <p>key, IAM trust, and resource ARN changes with it.</p>
 <p>Throughout, <code>111111111111</code> is the OLD account, <code>222222222222</code> is the NEW</p>
 <p>account, and <code>us-east-1</code> is the region. Real resource names come from</p>
-<p><a href="../infra/lib/constants.ts">../infra/lib/constants.ts</a> (prod defaults,</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a> (prod defaults,</p>
 <p>no <code>CCE_NAME_SUFFIX</code>).</p>
 <h2>What moves, what is re-created, what stays behind</h2>
 <table>
@@ -196,7 +196,7 @@ done
 <p>resolve without <code>NoSuchKey</code>.</p>
 <h2>The sequence</h2>
 <h3>1. Old account into maintenance mode</h3>
-<p>Follow <a href="lifecycle.md">lifecycle.md</a> section 4.2 exactly: acquire the</p>
+<p>Follow <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.2 exactly: acquire the</p>
 <p>lifecycle lock, scale <code>claudeclaw-service</code> on <code>claudeclaw-cluster</code> to</p>
 <p>zero, disable the EventBridge schedules in group <code>claudeclaw</code>, and let</p>
 <p>the queues drain to EMPTY (<code>claudeclaw-scheduled-fire</code>,</p>
@@ -285,12 +285,12 @@ crane digest &quot;$DST:migrated-$(date +%Y%m%d)&quot;
 </pre>
 <p>Tables with non-PK/SK schemas or GSIs need their real schema in</p>
 <p><code>--table-creation-parameters</code>; take it from</p>
-<p><a href="../infra/lib/dynamo-stack.ts">../infra/lib/dynamo-stack.ts</a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/</a>.</p>
 <p>3. CFN RE-ADOPT the table into the new account's <code>CCE-Dynamo</code> stack per</p>
-<p><a href="lifecycle.md">lifecycle.md</a> section 4.5 (<code>npx cdk import CCE-Dynamo</code>,</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a> section 4.5 (<code>npx cdk import CCE-Dynamo</code>,</p>
 <p>then re-enable TTL and PITR, verify GSIs/tags/KMS, and finish with a</p>
 <p>clean <code>cdk diff</code>).</p>
-<p>4. Streams rebound: per lifecycle.md section 4.4 this codebase currently</p>
+<p>4. Streams rebound: per https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/ section 4.4 this codebase currently</p>
 <p>has NO DynamoDB stream consumers, so this is a verification no-op;</p>
 <p>if one has been added since, rebind its event-source mapping to the</p>
 <p>new stream ARN here.</p>
@@ -346,7 +346,7 @@ aws scheduler list-schedules --group-name claudeclaw \
 <p>provider + role trust (<code>scripts/oidc-provider.sh</code>, <code>CCE_GITHUB_*</code>) and</p>
 <p>the CodeBuild source credential</p>
 <p>(<code>aws codebuild import-source-credentials</code>) are new-account work, per</p>
-<p><a href="github-to-aws.md">github-to-aws.md</a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/">https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/account-migration/</a>.</p>
 <h2>What does NOT migrate, stated plainly</h2>
 <ul>
 <li><strong>KMS keys.</strong> Keys never leave an account. Everything live is</li>

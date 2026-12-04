@@ -33,7 +33,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Launch Checklist</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> Plain English: most of this repo's quality gates are files that CI runs.</p>
 <p>> This page is the rest — repository settings, rulesets, images, and</p>
@@ -44,10 +44,10 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <p>Covers IaC readiness items 36 (GitHub-native polish), 37 (visual proof), and</p>
 <p>40 (docs CI arming). The repo-content publish gate (full-history secret scan,</p>
 <p>orphan export, secret rotation, fresh-clone smoke test) is item 30 and lives</p>
-<p>in <a href="publish-checklist.md">docs/publish-checklist.md</a> — run that FIRST; this</p>
+<p>in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/">docs/https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/</a> — run that FIRST; this</p>
 <p>page is what comes after the content is clean.</p>
 <h2>1. Scripted repo settings (`gh api` CAN set these)</h2>
-<p>Run <a href="../scripts/launch/repo-settings.sh"><code>scripts/launch/repo-settings.sh</code></a></p>
+<p>Run <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/launch/repo-settings.sh</code></a></p>
 <p>after editing the variables at the top of the script. It sets, idempotently:</p>
 <ul>
 <li>[ ] repository <strong>description</strong></li>
@@ -82,7 +82,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </ul>
 <p>owner-approval escape hatch assumes a stale review cannot satisfy it.</p>
 <ul>
-<li>[ ] <strong>Tag rulesets</strong> (per [docs/github-to-aws.md](github-to-aws.md), item 39):</li>
+<li>[ ] <strong>Tag rulesets</strong> (per [docs/https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/), item 39):</li>
 <li><code>v*</code> (release namespace): creation restricted to release maintainers;</li>
 </ul>
 <p>no deletion, no updates (tags are immutable release identities);</p>
@@ -105,7 +105,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </ul>
 <p>(deliberately NOT set until the adopter wires their own CI; the</p>
 <p>Actions OIDC deploy fails closed without it — see</p>
-<p><a href="github-to-aws.md">docs/github-to-aws.md</a>).</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/">docs/https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/</a>).</p>
 <h2>3. Screenshot capture (item 37 — launch-time work)</h2>
 <p>Marquee set: War Room, Mission Control, Knowledge, Compliance, plus one chat</p>
 <p>surface conversation. Rules (the capture tooling itself is NOT built yet —</p>
@@ -135,7 +135,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <ul>
 <li>[ ] <strong>Docs canary</strong>: execute the quickstart's runnable blocks</li>
 </ul>
-<p>(<a href="runnable-blocks.md">contract</a>) against the canary environment, AT the</p>
+<p>(<a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/launch-checklist/">contract</a>) against the canary environment, AT the</p>
 <p>tag being released — a tag's docs must describe that tag.</p>
 <ul>
 <li>[ ] <strong>Release-blocking matrix</strong> (single source for items 30 + 38): initial</li>

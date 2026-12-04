@@ -33,12 +33,12 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Cost Guide</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> Running ClaudeClaw Enterprise has a fixed monthly floor (the always-on AWS plumbing: Fargate tasks, NAT gateways, the load balancer) and a variable part (Bedrock tokens, which the built-in daily cost cap keeps bounded). The floor ranges from roughly $65 to $95 a month at the Hobby tier up to $300-plus at the Enterprise tier before any real traffic, with stated assumptions below. The numbers on this page age, so the repo ships a small recalculable estimator, <code>scripts/cost-estimate.mjs</code>, whose unit prices are an editable block at the top; trust the script over any prose snapshot.</p>
 <p><strong>As of:</strong> 2026-06. <strong>Region assumption:</strong> us-east-1. <strong>Traffic profile assumption:</strong> light (about 50 agent turns/day, ~1 ALB LCU, single-digit GB of logs). All figures USD, on-demand pricing, before taxes.</p>
 <h2>What each tier actually provisions</h2>
-<p>This table is read directly from <code>TIERS</code> in <a href="../infra/lib/constants.ts"><code>infra/lib/constants.ts</code></a>, the single source of truth CDK deploys from. The cost-relevant columns only:</p>
+<p>This table is read directly from <code>TIERS</code> in <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>infra/lib/constants.ts</code></a>, the single source of truth CDK deploys from. The cost-relevant columns only:</p>
 <table>
 <tr><th>Tier</th><th>Label</th><th>Fargate (min tasks x size)</th><th>NAT</th><th>Log retention</th><th>Flow Logs</th><th>WAF</th><th>X-Ray</th><th>CloudFront</th><th>WORM audit bucket</th><th>GuardDuty + Config</th><th>Daily cap default</th></tr>
 <tr><th>T0</th><th>Hobby</th><th>1 x 0.5 vCPU / 1 GB</th><th>1</th><th>7 days</th><th>no</th><th>no</th><th>no</th><th>no</th><th>no</th><th>no</th><th>$5</th></tr>
@@ -76,7 +76,7 @@ node scripts/cost-estimate.mjs            # all four tiers, line by line
 node scripts/cost-estimate.mjs --tier=1   # one tier
 node scripts/cost-estimate.mjs --json     # machine-readable
 </pre>
-<p>No dependencies, plain Node. Two blocks at the top of <a href="../scripts/cost-estimate.mjs"><code>scripts/cost-estimate.mjs</code></a> are meant to be edited:</p>
+<p>No dependencies, plain Node. Two blocks at the top of <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/cost-estimate.mjs</code></a> are meant to be edited:</p>
 <ul>
 <li><code>UNIT_PRICES</code>: per-resource AWS unit prices. <strong>These age.</strong> When AWS reprices (or you deploy to a pricier region), edit the block and re-run instead of trusting this page's snapshot.</li>
 <li><code>ASSUMPTIONS</code>: the usage profile (NAT data, log volume, turns/day, whether you have a domain, whether private endpoints are on).</li>

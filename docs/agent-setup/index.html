@@ -33,7 +33,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Agent Setup</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> <strong>Point your AI agent here.</strong> This is the single file to hand an AI coding</p>
 <p>> agent to drive the whole install. It is the signed, phase-ordered runbook an</p>
@@ -47,18 +47,18 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <p>> <strong>First, the AWS-side prerequisites.</strong> Before Phase 0, the human needs a</p>
 <p>> standalone AWS account, the AWS CLI v2 configured, working credentials, and</p>
 <p>> Bedrock model access. Those are steps the agent cannot perform itself.</p>
-<p>> <a href="./aws-getting-started.md"><code>aws-getting-started.md</code></a> is the handholding guide a</p>
+<p>> <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>aws-getting-started.md</code></a> is the handholding guide a</p>
 <p>> partner agent walks the operator through, step by step, with a read-only</p>
 <p>> identity check at the end. Do that first, then return here for Phase 0.</p>
 <p>This runbook is the operator-facing companion to the canonical onboarding plan</p>
 <p>(the internal planning document that carries the full invariant text) and the</p>
 <p>documentation index in</p>
-<p><a href="./README.md"><code>README.md</code></a>. Where the plan defines *why* an invariant exists,</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>README.md</code></a>. Where the plan defines *why* an invariant exists,</p>
 <p>this page tells you *what to run, in what order, and what to do when a step does</p>
 <p>not pass*. Names in this doc are the real defaults from</p>
-<p><a href="../infra/lib/constants.ts"><code>infra/lib/constants.ts</code></a>; cost figures track</p>
-<p><a href="./cost-guide.md"><code>cost-guide.md</code></a> and the rollback/teardown mechanics track</p>
-<p><a href="./lifecycle.md"><code>lifecycle.md</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>infra/lib/constants.ts</code></a>; cost figures track</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>cost-guide.md</code></a> and the rollback/teardown mechanics track</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>lifecycle.md</code></a>.</p>
 <p>---</p>
 <h2>Cold-start orientation (read this before you run anything)</h2>
 <p>You are executing a first-time install with no prior context. This section is</p>
@@ -139,7 +139,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 <p><code>verify</code>, and <code>destroy</code>, emits ONE JSON envelope. The envelope is the only thing</p>
 <p>that flows from a command to whatever drives the next step, and it is built to</p>
 <p>fail closed. The shape lives in</p>
-<p><a href="../scripts/lib/envelope/envelope.ts"><code>scripts/lib/envelope/envelope.ts</code></a> and is</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/envelope/envelope.ts</code></a> and is</p>
 <p>schema-validated by <code>validateEnvelope</code>:</p>
 <ul>
 <li>Each <code>check</code> carries a <code>status</code> in <code>{ pass, warn, fail, skip, pending }</code>, a</li>
@@ -172,7 +172,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </table>
 <p>The model ids and the console URL are not memorized here; they come from the</p>
 <p>typed <code>bedrock_access</code> check (see</p>
-<p><a href="../scripts/lib/onboarding/bedrock-access.ts"><code>scripts/lib/onboarding/bedrock-access.ts</code></a>,</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/bedrock-access.ts</code></a>,</p>
 <p>which resolves five states: <code>GRANTED</code>, <code>NOT_REQUESTED</code>, <code>PENDING</code>, <code>DENIED</code>,</p>
 <p><code>WRONG_REGION</code>). Always read the live envelope rather than assuming a model id.</p>
 <p>---</p>
@@ -242,9 +242,9 @@ npm run validate:tier1 -- --json     # consolidated machine report
 </pre>
 <p>It checks AWS identity; that the account is STANDALONE (a managed, Org, or</p>
 <p>Control-Tower account returns <code>unsupported-account-profile</code> and stops you, see</p>
-<p><a href="../scripts/lib/isolation/account-profile.ts"><code>scripts/lib/isolation/account-profile.ts</code></a></p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/isolation/account-profile.ts</code></a></p>
 <p>and I7); the read-only, deny-by-default account-wide isolation scan</p>
-<p>(<a href="../scripts/lib/isolation/scanner.ts"><code>scripts/lib/isolation/scanner.ts</code></a>);</p>
+<p>(<a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/isolation/scanner.ts</code></a>);</p>
 <p>whether OUR bootstrap already exists; Bedrock access for the selected features,</p>
 <p>probing the exact model or inference-profile ids with the five distinct states</p>
 <p>named above; region availability; the service quotas that bite (Fargate vCPU,</p>
@@ -309,16 +309,16 @@ npm run validate:tier1 -- --json     # consolidated machine report
 <p>admin SESSION POLICY that permits only the named bootstrap actions and resources</p>
 <p>and denies all forbidden classes even now (I2); (c) ARMS the TTL tripwire as</p>
 <p>its FIRST action so the bootstrap-to-deploy window is covered (I6, handler at</p>
-<p><a href="../src/lambdas/ttl-tripwire.ts"><code>src/lambdas/ttl-tripwire.ts</code></a>, stack at</p>
-<p><a href="../infra/lib/tripwire-stack.ts"><code>infra/lib/tripwire-stack.ts</code></a>); (d) creates</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>src/lambdas/ttl-tripwire.ts</code></a>, stack at</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>infra/lib/tripwire-stack.ts</code></a>); (d) creates</p>
 <p>the unique-qualifier toolkit, state bucket, lock table, and ECR repo, tagged</p>
 <p>with the install-id owner tag and recorded in the manifest, refusing a</p>
 <p>foreign or default CDKToolkit (which in a required-fresh account means the</p>
 <p>wrong account); and (e) mints the SCOPED deploy role with its permission</p>
 <p>boundary (see</p>
-<p><a href="../scripts/lib/onboarding/scoped-role.ts"><code>scripts/lib/onboarding/scoped-role.ts</code></a></p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/scoped-role.ts</code></a></p>
 <p>and the naming/tag rules in</p>
-<p><a href="../scripts/lib/onboarding/naming.ts"><code>scripts/lib/onboarding/naming.ts</code></a>).</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/naming.ts</code></a>).</p>
 <p>After bootstrap, you ASSUME the scoped role and the admin source credential is</p>
 <p>made technically unavailable to you (I2).</p>
 <ul>
@@ -411,7 +411,7 @@ npm run validate:tier1 -- --json     # consolidated machine report
 <p><code>tool_use</code> kill switch plus the per-turn ceiling are active. The cost inventory</p>
 <p>is a TYPED check (line items, timestamp, staleness). The layered check</p>
 <p>structure lives in</p>
-<p><a href="../scripts/lib/verify/checks.ts"><code>scripts/lib/verify/checks.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/verify/checks.ts</code></a>.</p>
 <ul>
 <li><strong>HUMAN GATES.</strong> None.</li>
 <li><strong>EXIT (DONE).</strong> <code>npm run verify -- --strict --json</code> returns `fail == 0 &&</li>
@@ -441,7 +441,7 @@ npm run validate:tier1 -- --json     # consolidated machine report
 <p>identifier is a destroy FAILURE even if untagged (I5). It also runs the</p>
 <p>off-account foothold sweep (I4). For the rollback classes you reach for during</p>
 <p>steady-state operation (image, infra, config, data), see</p>
-<p><a href="./lifecycle.md"><code>lifecycle.md</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>lifecycle.md</code></a>.</p>
 <ul>
 <li><strong>HUMAN GATES.</strong> None.</li>
 <li><strong>EXIT.</strong> Zero ClaudeClaw paid resources remain and no foothold exists.</li>
@@ -482,7 +482,7 @@ npm run validate:tier1 -- --json     # consolidated machine report
 <p>control plane to amortize.</p>
 <p>When you want to stop paying, run <code>npm run destroy</code>. For the full per-tier</p>
 <p>breakdown and the recalculable estimator (<code>node scripts/cost-estimate.mjs</code>), see</p>
-<p><a href="./cost-guide.md"><code>cost-guide.md</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/agent-setup/"><code>cost-guide.md</code></a>.</p>
 <p>---</p>
 <h2>What is implemented today vs what needs a live account</h2>
 <p>This runbook is accurate to code that exists, and it is honest about what only a</p>
@@ -491,40 +491,40 @@ npm run validate:tier1 -- --json     # consolidated machine report
 <ul>
 <li>The typed envelope contract (I1) and its fail-closed validator:</li>
 </ul>
-<p><a href="../scripts/lib/envelope/envelope.ts"><code>scripts/lib/envelope/envelope.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/envelope/envelope.ts</code></a>.</p>
 <ul>
 <li>The standalone-account profile check and the deny-by-default isolation scanner</li>
 </ul>
-<p>(I7): <a href="../scripts/lib/isolation/account-profile.ts"><code>scripts/lib/isolation/account-profile.ts</code></a></p>
-<p>and <a href="../scripts/lib/isolation/scanner.ts"><code>scripts/lib/isolation/scanner.ts</code></a>.</p>
+<p>(I7): <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/isolation/account-profile.ts</code></a></p>
+<p>and <a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/isolation/scanner.ts</code></a>.</p>
 <ul>
 <li>The Bedrock access prober with its five typed states (I1 human gate):</li>
 </ul>
-<p><a href="../scripts/lib/onboarding/bedrock-access.ts"><code>scripts/lib/onboarding/bedrock-access.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/bedrock-access.ts</code></a>.</p>
 <ul>
 <li>The scoped deploy role and the forbidden-foothold catalog (I2, I4):</li>
 </ul>
-<p><a href="../scripts/lib/onboarding/scoped-role.ts"><code>scripts/lib/onboarding/scoped-role.ts</code></a>,</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/scoped-role.ts</code></a>,</p>
 <p>with the ownership tags and deterministic names in</p>
-<p><a href="../scripts/lib/onboarding/naming.ts"><code>scripts/lib/onboarding/naming.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/onboarding/naming.ts</code></a>.</p>
 <ul>
 <li>The durable run-state and its typed resume classes (I5):</li>
 </ul>
-<p><a href="../scripts/lib/run-state/run-state.ts"><code>scripts/lib/run-state/run-state.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/run-state/run-state.ts</code></a>.</p>
 <ul>
 <li>The atomic, key-separated, fail-closed spend ledger (I3):</li>
 </ul>
-<p><a href="../src/lib/cost/spend-ledger.ts"><code>src/lib/cost/spend-ledger.ts</code></a> and</p>
-<p><a href="../src/lib/cost/ledger-integrity.ts"><code>src/lib/cost/ledger-integrity.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>src/lib/cost/spend-ledger.ts</code></a> and</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>src/lib/cost/ledger-integrity.ts</code></a>.</p>
 <ul>
 <li>The TTL tripwire decision core and its stack (I6):</li>
 </ul>
-<p><a href="../src/lambdas/ttl-tripwire.ts"><code>src/lambdas/ttl-tripwire.ts</code></a> and</p>
-<p><a href="../infra/lib/tripwire-stack.ts"><code>infra/lib/tripwire-stack.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>src/lambdas/ttl-tripwire.ts</code></a> and</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>infra/lib/tripwire-stack.ts</code></a>.</p>
 <ul>
 <li>The post-deploy verify check layers:</li>
 </ul>
-<p><a href="../scripts/lib/verify/checks.ts"><code>scripts/lib/verify/checks.ts</code></a>.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/"><code>scripts/lib/verify/checks.ts</code></a>.</p>
 <p><strong>Needs a live, standalone AWS account to validate end to end.</strong> The phase</p>
 <p>commands wire the modules above into real AWS calls, and only a fresh account can</p>
 <p>prove the full-path guarantees: the isolation scan running against real regions</p>

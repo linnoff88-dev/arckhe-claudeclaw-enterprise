@@ -33,7 +33,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </head>
 <body>
 <div class="hero"><h1>Handover</h1><p>ARCKHÉ AI</p></div>
-<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/prompts/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
+<div class="nav"><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Início</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/">Prompts</a><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/">Docs</a></div>
 <div class="wrap">
 <p>> Plain English: when the person running this deployment changes, "give them</p>
 <p>> the AWS login" is not a handover, because half the system's authority lives</p>
@@ -56,7 +56,7 @@ td{padding:.6rem;border:1px solid #26263a;color:#c7c2d0}
 </ul>
 <p>rotated and proof the new owner receives owner-only traffic.</p>
 <p>Do NOT use it for routine token rotation; the dashboard has a</p>
-<p><a href="runbooks/rotate-dashboard-token.md">token-rotation runbook</a> for that.</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/handover/">token-rotation runbook</a> for that.</p>
 <h2>The flow</h2>
 <pre>
 npm run handover -- --dry-run     # read everything, mutate nothing
@@ -67,7 +67,7 @@ npm run handover -- --answers=handover-answers.json   # non-interactive values
 <p>version from the manifest, the stack list, domain, feature flags, the six</p>
 <p>Secrets Manager paths, the state-bucket location, the WORM audit bucket as</p>
 <p>an intentional residual, and every out-of-band resource from</p>
-<p><a href="out-of-band-catalog.json">the catalog</a>. Secret *population* is judged</p>
+<p><a href="https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/docs/handover/">the catalog</a>. Secret *population* is judged</p>
 <p>from <code>DescribeSecret</code> metadata only (created vs last-changed dates); the</p>
 <p>inventory never reads a secret value.</p>
 <p>2. <strong>Access-transfer checklist + API checks.</strong> The checklist names the</p>
