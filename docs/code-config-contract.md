@@ -18,7 +18,7 @@ against your customizations.
 
 | State | Lives in | Written by | Never in |
 | --- | --- | --- | --- |
-| Account, region, tier, domain, feature flags | `.env` (gitignored; annotated reference: [.env.reference](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/)) | `npm run setup`, `npm run deploy` | tracked files |
+| Account, region, tier, domain, feature flags | `.env` (gitignored; annotated reference: [.env.reference](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/guia/)) | `npm run setup`, `npm run deploy` | tracked files |
 | Surface tokens, dashboard token, encryption keys, vendor API keys | AWS Secrets Manager (`/claudeclaw/*` paths) | setup/deploy secret seeding | `.env` committed anywhere, tracked files |
 | Live tunables (cost caps, worker toggles, MCP registry) | DynamoDB `claudeclaw-runtime-config` table | dashboard Config tab, `npm run seed` | source constants you edit |
 | Agent system prompts and per-agent config | S3 config bucket (`agents/<id>/CLAUDE.md`, `agents/<id>/agent.yaml`) | dashboard / S3 upload | the repo's `examples/` (those are templates) |

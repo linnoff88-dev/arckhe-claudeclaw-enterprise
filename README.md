@@ -1,4 +1,4 @@
-[![arckhe-claudeclaw-enterprise — ARCKHÉ AI](capa/capa.png)](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/)
+[![arckhe-claudeclaw-enterprise — ARCKHÉ AI](capa/capa.png)](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/guia/)
 
 # ClaudeClaw Enterprise
 
@@ -133,7 +133,7 @@ At the assumed light-traffic profile, token spend is roughly $39/month on Sonnet
 3. **Log into the dashboard.** Deploy writes `DASHBOARD_URL` into your `.env`. Sign in with the bearer `DASHBOARD_TOKEN` from setup or a magic-link session; every principal resolves to a capability profile (viewer / analyst / operator / admin / owner), and the backend, not the SPA, is the authority.
 4. **Finish chat-mode wiring.** Deploy registers the Telegram webhook itself and validates it; for Slack, paste the printed `/slack/events` URL into your app's Event Subscriptions page (the one step that must happen on Slack's side).
 5. **Create your first agent.** The [`examples/`](examples/README.md) folder has a complete worked agent (CLAUDE.md + `agent.yaml` + the registration row) and a sample MCP server entry. Agent system prompts live in the S3 config bucket (5-minute cache), so editing one is an upload, not a deploy.
-6. **Learn runtime-config.** A DynamoDB table (`claudeclaw-runtime-config`) of live-editable settings: the daily cost cap, memory cadence, MCP server registry, feature arms like `iam/apply_enabled`. Changes apply within about 30 seconds with no redeploy; every such key is tagged `[LIVE_EDITABLE]` in [`https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/`](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/), the annotated reference for every variable the system reads.
+6. **Learn runtime-config.** A DynamoDB table (`claudeclaw-runtime-config`) of live-editable settings: the daily cost cap, memory cadence, MCP server registry, feature arms like `iam/apply_enabled`. Changes apply within about 30 seconds with no redeploy; every such key is tagged `[LIVE_EDITABLE]` in [`https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/guia/](https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/guia/), the annotated reference for every variable the system reads.
 
 **Local development:** `npm run dev` runs the orchestrator locally with tsx watch. The unit suite is `npm test` (vitest; run the FULL suite before pushing) and there is a LocalStack integration suite: `npm run test:integration:all` brings the container up, runs it, and tears it down (`:up` / `:down` to manage it yourself). Playwright e2e harnesses live under `tests/e2e/` (see each directory's README).
 
@@ -342,7 +342,7 @@ scripts/                setup, doctor, deploy, status/verify, seed, teardown,
 tests/                  load/ (k6) + e2e/ (Playwright harnesses)
 docs/                   the documentation site-in-a-repo (docs/README.md is the index)
 examples/               worked agent + MCP registry samples
-https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/          annotated reference for every env var (tagged by origin)
+https://linnoff88-dev.github.io/arckhe-claudeclaw-enterprise/guia/          annotated reference for every env var (tagged by origin)
 buildspec.yml           CodeBuild image-only / unified deploy
 Dockerfile              multi-stage, ARM64, non-root, healthcheck
 ```
