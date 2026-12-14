@@ -36,6 +36,18 @@ jobs:
         run: npm run typecheck
 
       - name: Unit tests
+        env:
+          # Credenciais AWS estaticas de teste: alguns handlers (ex.: matriz de
+          # autorizacao) constroem clients AWS fora das fronteiras mockadas e
+          # resolvem a cadeia de credenciais. Sem elas, o credential-provider
+          # node falha com "Could not load credentials from any providers".
+          # Mesmas credenciais estaticas do job integration (apontam p/ LocalStack
+          # ali; aqui os clientes mockados não fazem chamadas reais).
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: "true"
         run: npm test
 
   integration:
