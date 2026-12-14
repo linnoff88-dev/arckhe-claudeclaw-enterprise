@@ -143,7 +143,7 @@ describe('runShim — happy path', () => {
     const result = await runShim(shimOpts(f, pub));
     expect(result.metadata.commit).toBe(COMMIT);
     expect(result.worktreeDir).toBe(
-      '/install/arckhe-claudeclaw-enterprise/.cce-update/worktrees/v1.1.0',
+      '/install/claudeclaw-enterprise/.cce-update/worktrees/v1.1.0',
     );
     expect(f.calls).toEqual([
       'isClean',
